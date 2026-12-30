@@ -1,0 +1,291 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-A1",
+  "gate": "F3",
+  "track": "A",
+  "owner": "assumptions_schema_owner",
+  "status": "passed",
+  "base_sha": "52c7a7f50f649f5c0d14885a38a7007f2fadaba1985f557731df63930f36ae03",
+  "branch": "t3/au-a1-port-obligations-projections",
+  "timestamp_utc": "2026-12-30T02:19:10Z",
+  "depends_on": [
+    "AU-00"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    "lean/core/WrelaCore/Assumptions/PortObligations.lean",
+    "lean/ci/WrelaCI/AuAssumptionsTests.lean",
+    "tooling/wrela-spec/src/lib.rs",
+    "tooling/wrela-spec/src/assumptions/mod.rs",
+    "tooling/wrela-spec/src/assumptions/schema.rs",
+    "tooling/wrela-spec/src/assumptions/codec.rs",
+    "tooling/wrela-spec/src/assumptions/validate.rs",
+    "tooling/wrela-spec/src/assumptions/english.rs",
+    "tooling/wrela-spec/src/assumptions/witnesses.rs",
+    "tooling/wrela-spec/tests/assumptions_a1_tests.rs",
+    "cas_seed/assumptions/a1_vectors.json",
+    ".audit/architectural-unification/au-a1.json"
+  ],
+  "public_interfaces": [
+    {
+      "name": "WrelaCore.Assumptions.PortObligations",
+      "path": "lean/core/WrelaCore/Assumptions/PortObligations.lean",
+      "sha256": "035a2b4e06a8478619b6f36f1ee358039026baea78c4209deda6887d76920c2b"
+    },
+    {
+      "name": "wrela_spec::assumptions::schema",
+      "path": "tooling/wrela-spec/src/assumptions/schema.rs",
+      "sha256": "c4e178dffea8525336fd93efd980eae51a04be36af23439179dffb9194a31439"
+    },
+    {
+      "name": "wrela_spec::assumptions::codec",
+      "path": "tooling/wrela-spec/src/assumptions/codec.rs",
+      "sha256": "e3051b1078cbafdbdbc84c50a2b91fbeea23a2d905e02031e2a236433b0e20cf"
+    },
+    {
+      "name": "wrela_spec::assumptions::validate",
+      "path": "tooling/wrela-spec/src/assumptions/validate.rs",
+      "sha256": "a6f5824cf2380b7dd265e8589e4dc47c323fb65c90b4ad5ac2598ae14e55d493"
+    },
+    {
+      "name": "wrela_spec::assumptions::english",
+      "path": "tooling/wrela-spec/src/assumptions/english.rs",
+      "sha256": "1452f5c256e9673af22cdc806e87a3360595fbfc75b13069d400313da6e3bda3"
+    },
+    {
+      "name": "wrela_spec::assumptions::witnesses",
+      "path": "tooling/wrela-spec/src/assumptions/witnesses.rs",
+      "sha256": "cd88bc2bdbc683cf3cc41c5f2de2b004bfc43bca58fbbe970228f032bfd9156b"
+    },
+    {
+      "name": "a1_vectors",
+      "path": "cas_seed/assumptions/a1_vectors.json",
+      "sha256": "9731b90e5a5c959daa90aa8b0556569ed51c4dddd5eda3557e102f68ceffe2ff"
+    }
+  ],
+  "vector_digests": {
+    "buyer_authentication": "a7ff0f943e782df9d03ffdb1febbbc0327391fd151529482f0b5f58565e698f8",
+    "storage_flush": "3b4a1694d681383ebefcbb21fa3de8d9236a652368727fc1c7d7d4bdddf554a7",
+    "receiver_deduplication": "6201fd51d8aefa4ec9981bc8644898e9cb13d65fc86c667d4a984946ea72cf8b",
+    "tick_advancement": "6cb2ed077bf8fc6590105c8d12c7981fceba52ead4da2d4dcab9ca17231f9352",
+    "tick_advancement_supplier": "ece6fc31f6c9bec48c84e16404d0cfee54b7593f230a2e433ccc6c6f578eb72e",
+    "mutate_scope_receiver_dedup": "105fba090837d6b7aa11154dc42eac7ac08cad446b0c6780f72a3a24a355bfec",
+    "mutate_correlation_key_receiver_dedup": "4cbd83be6be03aa7e5e700666a6fa4c3f247cc473f06f856cbbad92f9b157071",
+    "mutate_deadline_inclusivity_tick_advancement": "476ec1b2544d8941bc52a1f67287b9c4380e8f5fcc601667a77c8860552f4330",
+    "mutate_failure_model_storage_flush": "3d95a4fc0fdc9bdc3d642e5c199e77f12259f3b8aa129e3673c79d54f2c29d5c",
+    "mutate_direction_tick_advancement": "ece6fc31f6c9bec48c84e16404d0cfee54b7593f230a2e433ccc6c6f578eb72e",
+    "a1_vectors_json_sha256": "9731b90e5a5c959daa90aa8b0556569ed51c4dddd5eda3557e102f68ceffe2ff"
+  },
+  "positive_fixtures": [
+    {
+      "id": "a1_cargo_fmt_check",
+      "command": "cargo fmt --check",
+      "expected": "exit_code=0",
+      "observed": "exit_code=0",
+      "passed": true
+    },
+    {
+      "id": "a1_cargo_clippy_workspace",
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "expected": "exit_code=0, 0 warnings",
+      "observed": "exit_code=0, 0 warnings (8.41s)",
+      "passed": true
+    },
+    {
+      "id": "a1_cargo_nextest_wrela_spec",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-spec",
+      "expected": "all wrela-spec unit + integration tests pass",
+      "observed": "95 passed, 0 failed, 0 skipped (0.099s)",
+      "passed": true
+    },
+    {
+      "id": "a1_lake_build_port_obligations_and_tests",
+      "command": "bash scripts/run_guarded.sh lake build WrelaCore.Assumptions.PortObligations WrelaCI.AuAssumptionsTests",
+      "expected": "exit_code=0, 0 warnings, 0 errors",
+      "observed": "Build completed successfully (7 jobs), 0 warnings, 0 errors",
+      "passed": true
+    },
+    {
+      "id": "a1_lean_axioms_and_zero_rv64_imports",
+      "command": "lake env lean --stdin (#print axioms au_a1_assumptions_bundle + env.header.moduleNames check)",
+      "expected": "axioms subset of {propext, Quot.sound, Classical.choice} and 0 transitive RV64/WrelaTargets/WrelaCI imports",
+      "observed": "axioms=[propext, Classical.choice, Quot.sound]; WRELA_TRANSITIVE_MODULES=[WrelaCore.Assumptions.PortObligations]; FORBIDDEN_TRANSITIVE_IMPORTS=0",
+      "passed": true
+    },
+    {
+      "id": "a1_tcb_boundaries_strict",
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "expected": "exit_code=0, violations=0",
+      "observed": "PASS violations=0 (lean=41918, rust=29710)",
+      "passed": true
+    },
+    {
+      "id": "a1_complexity_ledger_check",
+      "command": "python3 scripts/au_complexity_ledger.py --check --package AU-A1 --allow-identity-change --json",
+      "expected": "ok=true within AU-A1 allocation (<=35 T0A Lean defs, <=45 T0A Lean theorems, 0 T0A/T1 Rust, 0 T0B)",
+      "observed": "ok=true deltas={'tier_0a_rust_non_test_delta': 0, 'tier_0a_lean_defs_delta': 32, 'tier_0a_lean_theorems_delta': 41, 'tier_0b_lean_defs_delta': 0, 'tier_0b_lean_theorems_delta': 0, 'tier_1_rust_non_test_delta': 0, 'tier_1_recovery_edges_delta': 0}",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "neg_self_assuming_success",
+      "category": "non_self_supporting",
+      "expected_first_rejection_boundary": "lean_admissibility_and_rust_static_validator",
+      "expected_rust_error_code": "self_supporting_self_success",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_self_assuming_success_rejected",
+      "passed": true
+    },
+    {
+      "id": "neg_self_assuming_progress",
+      "category": "non_self_supporting",
+      "expected_first_rejection_boundary": "lean_admissibility_and_rust_static_validator",
+      "expected_rust_error_code": "self_supporting_consumer_progress",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_self_assuming_progress_rejected",
+      "passed": true
+    },
+    {
+      "id": "neg_self_assuming_invariant",
+      "category": "non_self_supporting",
+      "expected_first_rejection_boundary": "lean_admissibility_and_rust_static_validator",
+      "expected_rust_error_code": "self_supporting_state_invariant",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_self_assuming_invariant_rejected",
+      "passed": true
+    },
+    {
+      "id": "neg_assumption_exposes_private_state",
+      "category": "non_self_supporting",
+      "expected_first_rejection_boundary": "lean_admissibility_and_rust_static_validator",
+      "expected_rust_error_code": "assumption_exposes_private_state",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_private_state_leak_assumption_rejected",
+      "passed": true
+    },
+    {
+      "id": "neg_unreachable_inverted_domain",
+      "category": "reachable_input_domain",
+      "expected_first_rejection_boundary": "lean_admissibility_and_rust_static_validator",
+      "expected_rust_error_code": "unreachable_input_domain",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_unreachable_inverted_domain_rejected",
+      "passed": true
+    },
+    {
+      "id": "neg_unreachable_empty_half_open_domain",
+      "category": "reachable_input_domain",
+      "expected_first_rejection_boundary": "lean_admissibility_and_rust_static_validator",
+      "expected_rust_error_code": "unreachable_input_domain",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_unreachable_empty_half_open_domain_rejected",
+      "passed": true
+    },
+    {
+      "id": "neg_non_vacuity_discharge",
+      "category": "non_vacuous_premise",
+      "expected_first_rejection_boundary": "lean_admissibility_and_rust_static_validator",
+      "expected_rust_error_code": "non_vacuity_discharge_forbidden",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_non_vacuity_discharge_rejected",
+      "passed": true
+    },
+    {
+      "id": "neg_contradictory_false",
+      "category": "non_vacuous_premise",
+      "expected_first_rejection_boundary": "lean_admissibility_and_rust_static_validator",
+      "expected_rust_error_code": "contradictory_premise_forbidden",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_contradictory_false_rejected",
+      "passed": true
+    },
+    {
+      "id": "neg_impossible_zero_deadline",
+      "category": "non_vacuous_premise",
+      "expected_first_rejection_boundary": "lean_admissibility_and_rust_static_validator",
+      "expected_rust_error_code": "impossible_temporal_deadline",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_impossible_zero_deadline_rejected",
+      "passed": true
+    },
+    {
+      "id": "neg_impossible_one_exclusive_deadline",
+      "category": "non_vacuous_premise",
+      "expected_first_rejection_boundary": "lean_admissibility_and_rust_static_validator",
+      "expected_rust_error_code": "impossible_temporal_deadline",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_impossible_one_exclusive_deadline_rejected",
+      "passed": true
+    },
+    {
+      "id": "neg_codec_fail_closed_tlv_and_json",
+      "category": "wire_codec_integrity",
+      "expected_first_rejection_boundary": "wrela_spec::assumptions::codec",
+      "cases": [
+        "invalid_magic",
+        "unsupported_version",
+        "trailing_bytes",
+        "truncated_eof",
+        "invalid_bool_byte",
+        "non_canonical_visible_tag_order",
+        "tampered_requirement_id",
+        "float_literal_rejected",
+        "duplicate_json_key",
+        "unknown_json_field"
+      ],
+      "passed": true
+    },
+    {
+      "id": "neg_controlled_english_label_injection_blocked",
+      "category": "audit_honesty",
+      "expected_first_rejection_boundary": "wrela_spec::assumptions::english",
+      "passed": true
+    }
+  ],
+  "proof_scope": {
+    "baseline_g4_core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+    "candidate_core_kernel_id": "a25b0aa29fc77b41b4ddabe1db35505fe4b725b2caac4124e9e5af42b4769fec",
+    "core_kernel_id_changed_expected": true,
+    "core_kernel_id_change_note": "Expected Tier 0A Lean addition (lean/core/WrelaCore/Assumptions/PortObligations.lean) per AU-A1 allocation; --allow-identity-change required until Gate F1/F3 integration refreshes baseline ledger.",
+    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+    "runtime_id_unchanged": true,
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "axioms_observed_bundle": [
+      "propext",
+      "Classical.choice",
+      "Quot.sound"
+    ],
+    "wrela_transitive_imports": [
+      "WrelaCore.Assumptions.PortObligations"
+    ],
+    "transitive_rv64_imports": 0,
+    "transitive_wrela_targets_imports": 0,
+    "transitive_wrela_ci_imports": 0
+  },
+  "complexity_delta": {
+    "tier_0a_rust_non_test_delta": 0,
+    "tier_0a_lean_defs_delta": 32,
+    "tier_0a_lean_theorems_delta": 41,
+    "tier_0b_lean_defs_delta": 0,
+    "tier_0b_lean_theorems_delta": 0,
+    "tier_1_rust_non_test_delta": 0,
+    "tier_1_recovery_edges_delta": 0,
+    "allocated_limits": {
+      "tier_0a_rust_non_test_loc_delta": 0,
+      "tier_0a_lean_non_thm_defs_delta": 35,
+      "tier_0a_lean_theorems_delta": 45,
+      "tier_0b_lean_non_thm_defs_delta": 0,
+      "tier_0b_lean_theorems_delta": 0,
+      "tier_1_rust_non_test_loc_delta": 0,
+      "new_tier_1_recovery_edges": 0
+    },
+    "within_budget": true
+  },
+  "unresolved_assumptions": [
+    "AU-A1 defines canonical port obligation descriptors, projections, semantic RequirementIds, and anti-vacuity laws; checked supplier discharge and residual computation belong to AU-A2; wrela explain and activation enforcement belong to AU-A3 / AU-X3.",
+    "Coordinator integration will import WrelaCore.Assumptions.PortObligations in lean/core/WrelaCore.lean and WrelaCI.AuAssumptionsTests in lean/ci/WrelaCI/All.lean and refresh complexity_ledger_g4.json identity baselines."
+  ],
+  "host_context": {
+    "vm_class": "ip-172-31-3-39 (wrela-aws-heavy)",
+    "vcpus": 32,
+    "ram_gib": 123,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "remote_workspace": "au-a1-impl"
+  }
+}

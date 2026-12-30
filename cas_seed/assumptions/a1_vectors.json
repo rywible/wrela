@@ -1,0 +1,522 @@
+{
+  "schema_version": "wrela.au.assumptions_a1_vectors.v1",
+  "package_id": "AU-A1",
+  "requirement_id_domain": "wrela.obligation.v1",
+  "tlv_magic_ascii": "WRLOBL\\0\\0",
+  "tlv_version": 1,
+  "witnesses": [
+    {
+      "id": "buyer_authentication",
+      "lean_symbol": "WrelaCI.AuAssumptionsTests.buyerAuthOblig",
+      "rust_constructor": "wrela_spec::assumptions::buyer_authentication_obligation",
+      "direction": "declared_external",
+      "badge": "[DECLARED EXTERNAL]",
+      "requirement_id": "a7ff0f943e782df9d03ffdb1febbbc0327391fd151529482f0b5f58565e698f8",
+      "canonical_tlv_hex": "57524c4f424c000000000000000000010200000000000000001262757965725f617574685f70726573656e74000000000000000a62757965725f6175746800000000000000127072696e636970616c5f6964656e746974790000000000000000001262757965725f617574685f70726573656e74000000000000000100000000000f424001000100000000000000000000000000000a62757965725f61757468000000000000000c7072696e636970616c5f69640000000000000001000000000000001262757965725f617574685f70726573656e740101",
+      "canonical_tlv_bytes": 216,
+      "descriptor": {
+        "schema_version": "wrela.obligation.v1",
+        "requirement_id": "a7ff0f943e782df9d03ffdb1febbbc0327391fd151529482f0b5f58565e698f8",
+        "semantic_core": {
+          "direction": "declared_external",
+          "predicate": {
+            "kind": "principal_authentic",
+            "claim_tag": "buyer_auth_present"
+          },
+          "scope": {
+            "port_id": "buyer_auth",
+            "domain": "principal_identity",
+            "scope_kind": {
+              "kind": "per_call"
+            }
+          },
+          "quantifier": {
+            "kind": "universal"
+          },
+          "trigger": {
+            "trigger_event_tag": "buyer_auth_present",
+            "lower_bound": 1,
+            "upper_bound": 1000000,
+            "upper_inclusive": true
+          },
+          "failure_model": {
+            "crash_stop": false,
+            "omission": true,
+            "duplicate": false,
+            "reorder": false,
+            "clock_skew_ticks": null,
+            "clock_stall_ticks": null
+          },
+          "temporal_basis": {
+            "domain": "timeless",
+            "epoch_fence_required": false,
+            "deadline": {
+              "kind": "none"
+            }
+          },
+          "projection": {
+            "port_id": "buyer_auth",
+            "correlation_key": "principal_id",
+            "visible_event_tags": [
+              "buyer_auth_present"
+            ],
+            "preserves_order": true,
+            "hides_private_state": true
+          }
+        },
+        "annotations": {
+          "human_label": "The principal presented as buyer is authentic",
+          "deployed_provider_name": "oidc_edge_gateway_v1",
+          "source_map": {
+            "source_file": "specs/machines/booking_service.wrela",
+            "span": {
+              "line": 14,
+              "col": 5,
+              "offset": 320,
+              "len": 92
+            },
+            "spec_item": "booking_service"
+          }
+        }
+      },
+      "invariance_rule": "Renaming human_label, deployed_provider_name, or source_map MUST leave requirement_id bit-for-bit identical."
+    },
+    {
+      "id": "storage_flush",
+      "lean_symbol": "WrelaCI.AuAssumptionsTests.storageFlushOblig",
+      "rust_constructor": "wrela_spec::assumptions::storage_flush_obligation",
+      "direction": "required_supplier",
+      "badge": "[REQUIRED SUPPLIER]",
+      "requirement_id": "3b4a1694d681383ebefcbb21fa3de8d9236a652368727fc1c7d7d4bdddf554a7",
+      "canonical_tlv_hex": "57524c4f424c000000000000000000010001000000000000000d6a6f75726e616c5f7772697465000000000000000e666c7573685f636f6d706c657465000000000000000f73746f726167655f6a6f75726e616c000000000000000f64757261626c655f73746f7261676501000000000000000574785f696404000000000000000d6a6f75726e616c5f7772697465000000000000000100000000000f424001010100000000010000000000000000000f73746f726167655f6a6f75726e616c000000000000000574785f69640000000000000002000000000000000e666c7573685f636f6d706c657465000000000000000d6a6f75726e616c5f77726974650101",
+      "canonical_tlv_bytes": 258,
+      "descriptor": {
+        "schema_version": "wrela.obligation.v1",
+        "requirement_id": "3b4a1694d681383ebefcbb21fa3de8d9236a652368727fc1c7d7d4bdddf554a7",
+        "semantic_core": {
+          "direction": "required_supplier",
+          "predicate": {
+            "kind": "ordered_persistent_flush",
+            "write_tag": "journal_write",
+            "flush_ack_tag": "flush_complete"
+          },
+          "scope": {
+            "port_id": "storage_journal",
+            "domain": "durable_storage",
+            "scope_kind": {
+              "kind": "per_key",
+              "key_space": "tx_id"
+            }
+          },
+          "quantifier": {
+            "kind": "safety_always"
+          },
+          "trigger": {
+            "trigger_event_tag": "journal_write",
+            "lower_bound": 1,
+            "upper_bound": 1000000,
+            "upper_inclusive": true
+          },
+          "failure_model": {
+            "crash_stop": true,
+            "omission": true,
+            "duplicate": false,
+            "reorder": false,
+            "clock_skew_ticks": null,
+            "clock_stall_ticks": null
+          },
+          "temporal_basis": {
+            "domain": "logical_tick",
+            "epoch_fence_required": false,
+            "deadline": {
+              "kind": "none"
+            }
+          },
+          "projection": {
+            "port_id": "storage_journal",
+            "correlation_key": "tx_id",
+            "visible_event_tags": [
+              "flush_complete",
+              "journal_write"
+            ],
+            "preserves_order": true,
+            "hides_private_state": true
+          }
+        },
+        "annotations": {
+          "human_label": "Completed storage flushes durably preserve prior ordered writes across restart",
+          "deployed_provider_name": "nvme_ext4_wal_journal",
+          "source_map": {
+            "source_file": "specs/machines/booking_service.wrela",
+            "span": {
+              "line": 28,
+              "col": 5,
+              "offset": 640,
+              "len": 120
+            },
+            "spec_item": "booking_service"
+          }
+        }
+      },
+      "invariance_rule": "Renaming human_label, deployed_provider_name, or source_map MUST leave requirement_id bit-for-bit identical."
+    },
+    {
+      "id": "receiver_deduplication",
+      "lean_symbol": "WrelaCI.AuAssumptionsTests.receiverDedupOblig",
+      "rust_constructor": "wrela_spec::assumptions::receiver_deduplication_obligation",
+      "direction": "required_supplier",
+      "badge": "[REQUIRED SUPPLIER]",
+      "requirement_id": "6201fd51d8aefa4ec9981bc8644898e9cb13d65fc86c667d4a984946ea72cf8b",
+      "canonical_tlv_hex": "57524c4f424c000000000000000000010002000000000000000f6566666563745f6469737061746368000000000000000e6c6f676963616c5f636f6d6d6974000000000000000f6566666563745f7265636569766572000000000000000f6f7574626f756e645f6566666563740100000000000000066d73675f696404000000000000000f6566666563745f64697370617463680000000000000000000000000000004000010101010000010000000000000000000f6566666563745f726563656976657200000000000000066d73675f69640000000000000002000000000000000f6566666563745f6469737061746368000000000000000e6c6f676963616c5f636f6d6d69740001",
+      "canonical_tlv_bytes": 266,
+      "descriptor": {
+        "schema_version": "wrela.obligation.v1",
+        "requirement_id": "6201fd51d8aefa4ec9981bc8644898e9cb13d65fc86c667d4a984946ea72cf8b",
+        "semantic_core": {
+          "direction": "required_supplier",
+          "predicate": {
+            "kind": "idempotent_dedup",
+            "effect_tag": "effect_dispatch",
+            "commit_tag": "logical_commit"
+          },
+          "scope": {
+            "port_id": "effect_receiver",
+            "domain": "outbound_effect",
+            "scope_kind": {
+              "kind": "per_key",
+              "key_space": "msg_id"
+            }
+          },
+          "quantifier": {
+            "kind": "safety_always"
+          },
+          "trigger": {
+            "trigger_event_tag": "effect_dispatch",
+            "lower_bound": 0,
+            "upper_bound": 64,
+            "upper_inclusive": false
+          },
+          "failure_model": {
+            "crash_stop": true,
+            "omission": true,
+            "duplicate": true,
+            "reorder": true,
+            "clock_skew_ticks": null,
+            "clock_stall_ticks": null
+          },
+          "temporal_basis": {
+            "domain": "logical_tick",
+            "epoch_fence_required": false,
+            "deadline": {
+              "kind": "none"
+            }
+          },
+          "projection": {
+            "port_id": "effect_receiver",
+            "correlation_key": "msg_id",
+            "visible_event_tags": [
+              "effect_dispatch",
+              "logical_commit"
+            ],
+            "preserves_order": false,
+            "hides_private_state": true
+          }
+        },
+        "annotations": {
+          "human_label": "Receiver deduplicates retried effects by stable msg_id correlation key",
+          "deployed_provider_name": "postgres_16_unique_dedup_sink",
+          "source_map": {
+            "source_file": "specs/machines/rmq_pg_worker.wrela",
+            "span": {
+              "line": 29,
+              "col": 3,
+              "offset": 1280,
+              "len": 210
+            },
+            "spec_item": "rmq_pg_worker"
+          }
+        }
+      },
+      "invariance_rule": "Renaming human_label, deployed_provider_name, or source_map MUST leave requirement_id bit-for-bit identical."
+    },
+    {
+      "id": "tick_advancement",
+      "lean_symbol": "WrelaCI.AuAssumptionsTests.tickAdvanceOblig",
+      "rust_constructor": "wrela_spec::assumptions::tick_advancement_obligation",
+      "direction": "declared_external",
+      "badge": "[DECLARED EXTERNAL]",
+      "requirement_id": "6cb2ed077bf8fc6590105c8d12c7981fceba52ead4da2d4dcab9ca17231f9352",
+      "canonical_tlv_hex": "57524c4f424c000000000000000000010203000000000000000b6c656173655f61726d6564000000000000000a636c6f636b5f7469636b000000000000000b6c656173655f636c6f636b000000000000000b636c6f636b5f65706f63680303000000000000000b6c656173655f61726d65640000000000000001000000003b9aca000101000000010000000000000000010000000000000002020101000000000000000501000000000000000b6c656173655f636c6f636b00000000000000086c656173655f69640000000000000002000000000000000a636c6f636b5f7469636b000000000000000b6c656173655f61726d65640101",
+      "canonical_tlv_bytes": 247,
+      "descriptor": {
+        "schema_version": "wrela.obligation.v1",
+        "requirement_id": "6cb2ed077bf8fc6590105c8d12c7981fceba52ead4da2d4dcab9ca17231f9352",
+        "semantic_core": {
+          "direction": "declared_external",
+          "predicate": {
+            "kind": "bounded_tick_progress",
+            "arm_tag": "lease_armed",
+            "tick_tag": "clock_tick"
+          },
+          "scope": {
+            "port_id": "lease_clock",
+            "domain": "clock_epoch",
+            "scope_kind": {
+              "kind": "per_epoch"
+            }
+          },
+          "quantifier": {
+            "kind": "conditional_response"
+          },
+          "trigger": {
+            "trigger_event_tag": "lease_armed",
+            "lower_bound": 1,
+            "upper_bound": 1000000000,
+            "upper_inclusive": true
+          },
+          "failure_model": {
+            "crash_stop": true,
+            "omission": false,
+            "duplicate": false,
+            "reorder": false,
+            "clock_skew_ticks": 0,
+            "clock_stall_ticks": 2
+          },
+          "temporal_basis": {
+            "domain": "epoch_bound",
+            "epoch_fence_required": true,
+            "deadline": {
+              "kind": "within",
+              "ticks": 5,
+              "inclusive": true
+            }
+          },
+          "projection": {
+            "port_id": "lease_clock",
+            "correlation_key": "lease_id",
+            "visible_event_tags": [
+              "clock_tick",
+              "lease_armed"
+            ],
+            "preserves_order": true,
+            "hides_private_state": true
+          }
+        },
+        "annotations": {
+          "human_label": "Monotonic epoch clock delivers an advancing tick within 5 ticks (inclusive)",
+          "deployed_provider_name": "linux_clock_monotonic_raw",
+          "source_map": {
+            "source_file": "specs/machines/lease_timer.wrela",
+            "span": {
+              "line": 58,
+              "col": 3,
+              "offset": 2740,
+              "len": 240
+            },
+            "spec_item": "lease_timer"
+          }
+        }
+      },
+      "invariance_rule": "Renaming human_label, deployed_provider_name, or source_map MUST leave requirement_id bit-for-bit identical."
+    },
+    {
+      "id": "tick_advancement_supplier",
+      "lean_symbol": "WrelaCI.AuAssumptionsTests.tickAdvanceSupplierOblig",
+      "rust_constructor": "wrela_spec::assumptions::tick_advancement_supplier_obligation",
+      "direction": "required_supplier",
+      "badge": "[REQUIRED SUPPLIER]",
+      "requirement_id": "ece6fc31f6c9bec48c84e16404d0cfee54b7593f230a2e433ccc6c6f578eb72e",
+      "canonical_tlv_hex": "57524c4f424c000000000000000000010003000000000000000b6c656173655f61726d6564000000000000000a636c6f636b5f7469636b000000000000000b6c656173655f636c6f636b000000000000000b636c6f636b5f65706f63680303000000000000000b6c656173655f61726d65640000000000000001000000003b9aca000101000000010000000000000000010000000000000002020101000000000000000501000000000000000b6c656173655f636c6f636b00000000000000086c656173655f69640000000000000002000000000000000a636c6f636b5f7469636b000000000000000b6c656173655f61726d65640101",
+      "canonical_tlv_bytes": 247,
+      "descriptor": {
+        "schema_version": "wrela.obligation.v1",
+        "requirement_id": "ece6fc31f6c9bec48c84e16404d0cfee54b7593f230a2e433ccc6c6f578eb72e",
+        "semantic_core": {
+          "direction": "required_supplier",
+          "predicate": {
+            "kind": "bounded_tick_progress",
+            "arm_tag": "lease_armed",
+            "tick_tag": "clock_tick"
+          },
+          "scope": {
+            "port_id": "lease_clock",
+            "domain": "clock_epoch",
+            "scope_kind": {
+              "kind": "per_epoch"
+            }
+          },
+          "quantifier": {
+            "kind": "conditional_response"
+          },
+          "trigger": {
+            "trigger_event_tag": "lease_armed",
+            "lower_bound": 1,
+            "upper_bound": 1000000000,
+            "upper_inclusive": true
+          },
+          "failure_model": {
+            "crash_stop": true,
+            "omission": false,
+            "duplicate": false,
+            "reorder": false,
+            "clock_skew_ticks": 0,
+            "clock_stall_ticks": 2
+          },
+          "temporal_basis": {
+            "domain": "epoch_bound",
+            "epoch_fence_required": true,
+            "deadline": {
+              "kind": "within",
+              "ticks": 5,
+              "inclusive": true
+            }
+          },
+          "projection": {
+            "port_id": "lease_clock",
+            "correlation_key": "lease_id",
+            "visible_event_tags": [
+              "clock_tick",
+              "lease_armed"
+            ],
+            "preserves_order": true,
+            "hides_private_state": true
+          }
+        },
+        "annotations": {
+          "human_label": "Checked clock supplier delivers an advancing tick within 5 ticks (inclusive)",
+          "deployed_provider_name": "verified_clock_adapter_v1",
+          "source_map": {
+            "source_file": "specs/machines/lease_timer.wrela",
+            "span": {
+              "line": 58,
+              "col": 3,
+              "offset": 2740,
+              "len": 240
+            },
+            "spec_item": "lease_timer"
+          }
+        }
+      },
+      "invariance_rule": "Renaming human_label, deployed_provider_name, or source_map MUST leave requirement_id bit-for-bit identical."
+    }
+  ],
+  "semantic_mutation_vectors": [
+    {
+      "id": "mutate_scope_receiver_dedup",
+      "base_witness_id": "receiver_deduplication",
+      "mutated_axis": "scope",
+      "mutation_description": "scope_kind: per_key(msg_id) -> service_wide",
+      "base_requirement_id": "6201fd51d8aefa4ec9981bc8644898e9cb13d65fc86c667d4a984946ea72cf8b",
+      "mutated_requirement_id": "105fba090837d6b7aa11154dc42eac7ac08cad446b0c6780f72a3a24a355bfec",
+      "mutated_tlv_bytes": 252,
+      "expect_distinct": true,
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.pos_mutate_scope_distinct"
+    },
+    {
+      "id": "mutate_correlation_key_receiver_dedup",
+      "base_witness_id": "receiver_deduplication",
+      "mutated_axis": "correlation_key",
+      "mutation_description": "projection.correlation_key: msg_id -> delivery_tag",
+      "base_requirement_id": "6201fd51d8aefa4ec9981bc8644898e9cb13d65fc86c667d4a984946ea72cf8b",
+      "mutated_requirement_id": "4cbd83be6be03aa7e5e700666a6fa4c3f247cc473f06f856cbbad92f9b157071",
+      "mutated_tlv_bytes": 272,
+      "expect_distinct": true,
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.pos_mutate_correlationKey_distinct"
+    },
+    {
+      "id": "mutate_deadline_inclusivity_tick_advancement",
+      "base_witness_id": "tick_advancement",
+      "mutated_axis": "deadline_inclusivity",
+      "mutation_description": "temporal_basis.deadline: within(5, inclusive=true) -> within(5, inclusive=false)",
+      "base_requirement_id": "6cb2ed077bf8fc6590105c8d12c7981fceba52ead4da2d4dcab9ca17231f9352",
+      "mutated_requirement_id": "476ec1b2544d8941bc52a1f67287b9c4380e8f5fcc601667a77c8860552f4330",
+      "mutated_tlv_bytes": 247,
+      "expect_distinct": true,
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.pos_mutate_deadline_inclusivity_distinct"
+    },
+    {
+      "id": "mutate_failure_model_storage_flush",
+      "base_witness_id": "storage_flush",
+      "mutated_axis": "failure_model",
+      "mutation_description": "failure_model.crash_stop: true -> false",
+      "base_requirement_id": "3b4a1694d681383ebefcbb21fa3de8d9236a652368727fc1c7d7d4bdddf554a7",
+      "mutated_requirement_id": "3d95a4fc0fdc9bdc3d642e5c199e77f12259f3b8aa129e3673c79d54f2c29d5c",
+      "mutated_tlv_bytes": 258,
+      "expect_distinct": true,
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.pos_mutate_failureModel_distinct"
+    },
+    {
+      "id": "mutate_direction_tick_advancement",
+      "base_witness_id": "tick_advancement",
+      "mutated_axis": "direction",
+      "mutation_description": "direction: declared_external -> required_supplier",
+      "base_requirement_id": "6cb2ed077bf8fc6590105c8d12c7981fceba52ead4da2d4dcab9ca17231f9352",
+      "mutated_requirement_id": "ece6fc31f6c9bec48c84e16404d0cfee54b7593f230a2e433ccc6c6f578eb72e",
+      "mutated_tlv_bytes": 247,
+      "expect_distinct": true,
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.pos_mutate_direction_distinct"
+    }
+  ],
+  "negative_rejection_vectors": [
+    {
+      "id": "neg_self_assuming_success",
+      "category": "non_self_supporting",
+      "expected_rust_error_code": "self_supporting_self_success",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_self_assuming_success_rejected"
+    },
+    {
+      "id": "neg_self_assuming_progress",
+      "category": "non_self_supporting",
+      "expected_rust_error_code": "self_supporting_consumer_progress",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_self_assuming_progress_rejected"
+    },
+    {
+      "id": "neg_self_assuming_invariant",
+      "category": "non_self_supporting",
+      "expected_rust_error_code": "self_supporting_state_invariant",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_self_assuming_invariant_rejected"
+    },
+    {
+      "id": "neg_assumption_exposes_private_state",
+      "category": "non_self_supporting",
+      "expected_rust_error_code": "assumption_exposes_private_state",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_private_state_leak_assumption_rejected"
+    },
+    {
+      "id": "neg_unreachable_inverted_domain",
+      "category": "reachable_input_domain",
+      "expected_rust_error_code": "unreachable_input_domain",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_unreachable_inverted_domain_rejected"
+    },
+    {
+      "id": "neg_unreachable_empty_half_open_domain",
+      "category": "reachable_input_domain",
+      "expected_rust_error_code": "unreachable_input_domain",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_unreachable_empty_half_open_domain_rejected"
+    },
+    {
+      "id": "neg_non_vacuity_discharge",
+      "category": "non_vacuous_premise",
+      "expected_rust_error_code": "non_vacuity_discharge_forbidden",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_non_vacuity_discharge_rejected"
+    },
+    {
+      "id": "neg_contradictory_false",
+      "category": "non_vacuous_premise",
+      "expected_rust_error_code": "contradictory_premise_forbidden",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_contradictory_false_rejected"
+    },
+    {
+      "id": "neg_impossible_zero_deadline",
+      "category": "non_vacuous_premise",
+      "expected_rust_error_code": "impossible_temporal_deadline",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_impossible_zero_deadline_rejected"
+    },
+    {
+      "id": "neg_impossible_one_exclusive_deadline",
+      "category": "non_vacuous_premise",
+      "expected_rust_error_code": "impossible_temporal_deadline",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_impossible_one_exclusive_deadline_rejected"
+    }
+  ]
+}
