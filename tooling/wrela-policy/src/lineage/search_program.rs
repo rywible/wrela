@@ -6,7 +6,7 @@
 //! learned-weight, and proof-library edits) through the ordinary proposal interface.
 //! The host budget bounds execution without restricting the choice of algorithm.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use wrela_admit::json::JsonValue;
@@ -1164,11 +1164,25 @@ impl SearchProgramData {
             Some(c) => self.host_budget_envelope.check_within_ceiling(c)?,
             None => self.host_budget_envelope.validate()?,
         }
+        let mut seen_tables = BTreeSet::new();
         for wt in &self.learned_weights {
             wt.validate()?;
+            if !seen_tables.insert(wt.table_id.as_str()) {
+                return Err(SearchProgramError::InvalidField {
+                    field: "learned_weights".to_string(),
+                    detail: format!("duplicate learned weight table_id '{}'", wt.table_id),
+                });
+            }
         }
+        let mut seen_modules = BTreeSet::new();
         for pr in &self.prooflib_refs {
             pr.validate()?;
+            if !seen_modules.insert(pr.module_name.as_str()) {
+                return Err(SearchProgramError::InvalidField {
+                    field: "prooflib_refs".to_string(),
+                    detail: format!("duplicate prooflib module_name '{}'", pr.module_name),
+                });
+            }
         }
         let expected_id = self.compute_program_id();
         if self.program_id != expected_id {
@@ -1272,10 +1286,22 @@ impl SearchProgramData {
                 add_refs,
                 remove_modules,
             } => {
+                let mut seen_add = BTreeSet::new();
+                for add in add_refs {
+                    add.validate()?;
+                    if !seen_add.insert(add.module_name.as_str()) {
+                        return Err(SearchProgramError::InvalidField {
+                            field: "proof_library_edit.add_refs".to_string(),
+                            detail: format!(
+                                "duplicate prooflib module_name '{}' in add_refs",
+                                add.module_name
+                            ),
+                        });
+                    }
+                }
                 next.prooflib_refs
                     .retain(|r| !remove_modules.iter().any(|m| m == &r.module_name));
                 for add in add_refs {
-                    add.validate()?;
                     next.prooflib_refs
                         .retain(|r| r.module_name != add.module_name);
                     next.prooflib_refs.push(add.clone());

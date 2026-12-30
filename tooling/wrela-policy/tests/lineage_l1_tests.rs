@@ -157,6 +157,18 @@ fn inventory_loads_repo_toolchain_contracts_and_covers_all_tiers_and_roles() {
         assert!(!c.current_realization_ref.path.is_empty());
     }
 
+    // Verify canon_roundtrip pinned_digest matches the actual file SHA-256 on disk.
+    let canon_contract = inv
+        .get("wrela.tool.tier0a.canon_roundtrip")
+        .expect("canon_roundtrip contract");
+    let canon_bytes = std::fs::read(repo_root().join(&canon_contract.current_realization_ref.path))
+        .expect("read canon_roundtrip.rs");
+    assert_eq!(
+        canon_contract.current_realization_ref.pinned_digest,
+        Some(sha256(&canon_bytes)),
+        "canon_roundtrip pinned_digest must match tcb/wrela-admit/src/canon_roundtrip.rs SHA-256"
+    );
+
     // Canonical JSON round-trip preserves digest bit-for-bit.
     let serialized = inv.to_json().to_pretty_string();
     let reparsed =
@@ -779,12 +791,23 @@ fn adversarial_rejection_3_stale_objective_and_evaluator_epochs() {
         }
     ));
 
-    // 3c. Child regressing objective_epoch below parent (parent=2, child=1) with genuinely hashed IDs!
+    // 3c. Child regressing objective_epoch below parent (parent=2, child=1, active=2) with genuinely hashed IDs!
     let path =
         repo_root().join("cas_seed/recursion/l1_fixtures/seed_miner_self_edit_proposal.json");
     let root = parse_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let se_bundle = LineageBundle::from_json(root.req_object("lineage_bundle").unwrap()).unwrap();
     let mut ctx_reg = se_bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+    ctx_reg.switch_evidence.clear();
+    ctx_reg.active_objective_epoch = 2;
+    let ranking_orig = se_bundle
+        .generations
+        .iter()
+        .find(|g| g.tool_contract_id == "wrela.tool.tier2a.wrela_policy.ranking")
+        .unwrap()
+        .clone();
+    let mut ranking_e2 = ranking_orig;
+    ranking_e2.objective_epoch = 2;
+    let ranking_e2 = ranking_e2.with_computed_id();
     let m0_orig = se_bundle
         .generations
         .iter()
@@ -802,12 +825,28 @@ fn adversarial_rejection_3_stale_objective_and_evaluator_epochs() {
     let m0_e2 = m0_e2.with_computed_id();
     let mut m1_reg = m1_orig;
     m1_reg.parent_generation_id = Some(m0_e2.generation_id);
+    m1_reg.certifying_generation_id = Some(ranking_e2.generation_id);
     m1_reg.objective_epoch = 1;
     let m1_reg = m1_reg.with_computed_id();
     let m1_reg_id = m1_reg.generation_id;
+    ctx_reg.verified_local_digests.insert(
+        format!(
+            "exec:wrela.tool.tier3.meta_miner:{}",
+            m0_e2.generation_id.to_hex()
+        ),
+        m0_e2.executable_digest,
+    );
+    ctx_reg.verified_local_digests.insert(
+        format!("exec:wrela.tool.tier3.meta_miner:{}", m1_reg_id.to_hex()),
+        m1_reg.executable_digest,
+    );
+    ctx_reg
+        .generations
+        .insert(ranking_e2.generation_id, ranking_e2);
     ctx_reg.generations.insert(m0_e2.generation_id, m0_e2);
     ctx_reg.generations.insert(m1_reg_id, m1_reg);
     let mut adm_reg = se_bundle.admission.clone();
+    adm_reg.active_objective_epoch = 2;
     adm_reg.invoked_generation_ids[1] = m1_reg_id;
     let err_reg = validate_lineage(&adm_reg, &ctx_reg).unwrap_err();
     assert_eq!(err_reg.rejection_boundary(), "lineage_epoch_freshness");
@@ -980,9 +1019,47 @@ fn adversarial_rejection_5_self_certified_seed_and_self_certified_checker() {
     assert!(matches!(err_5b, LineageError::SelfCertifiedSeed { .. }));
 
     // 5c. Non-seed Stage-2 checker (K1.bin) certifying itself!
+    let comparator_id = bundle
+        .generations
+        .iter()
+        .find(|g| g.tool_contract_id == "wrela.tool.tier0a.six_kernel_comparator")
+        .unwrap()
+        .generation_id;
+    let k1_seed = ToolGenerationRecord {
+        schema_version: TOOL_GENERATION_SCHEMA_VERSION.to_string(),
+        generation_id: Digest::from_bytes([0u8; 32]),
+        parent_generation_id: None,
+        is_seed_generation: true,
+        tool_contract_id: "wrela.tool.tier3.stage2_k1_checker".to_string(),
+        executable_digest: inv
+            .get("wrela.tool.tier3.stage2_k1_checker")
+            .unwrap()
+            .current_realization_ref
+            .pinned_digest
+            .unwrap(),
+        model_bindings: vec![],
+        dependency_generation_ids: vec![],
+        certifying_generation_id: Some(comparator_id),
+        certifying_basis_receipt_id: None,
+        search_space_version: "wrela.search_space.v1".to_string(),
+        search_program_digest: None,
+        prooflib_snapshot_digest: sha256(b"prooflib"),
+        evaluator_epoch: 1,
+        objective_epoch: 1,
+        data_provenance: bundle.generations[0].data_provenance.clone(),
+        ledger_digest: sha256(b"ledger:k1_seed"),
+        state_schema_version: 1,
+        recovery_point_digest: sha256(b"recovery:k1"),
+        reproducibility_mode: ReproducibilityMode::ByteRebuild,
+    }
+    .with_computed_id();
+    let k1_seed_id = k1_seed.generation_id;
+
     let mut ctx_checker_self =
         bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
-    let k1_seed_id = prooflib_id; // reuse existing node as parent for a synthetic K1 child
+    ctx_checker_self
+        .generations
+        .insert(k1_seed_id, k1_seed.clone());
     let mut k1_child = ToolGenerationRecord {
         schema_version: TOOL_GENERATION_SCHEMA_VERSION.to_string(),
         generation_id: Digest::from_bytes([0u8; 32]),
@@ -1023,12 +1100,13 @@ fn adversarial_rejection_5_self_certified_seed_and_self_certified_checker() {
 
     // 5d. Mutual self-certification cycle (checker A certifies checker B, checker B certifies checker A)
     let mut ctx_mutual = bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+    ctx_mutual.generations.insert(k1_seed_id, k1_seed);
     let id_a = sha256(b"mutual.checker.a");
     let id_b = sha256(b"mutual.checker.b");
     let make_mutual = |my_id: Digest, other_id: Digest| ToolGenerationRecord {
         schema_version: TOOL_GENERATION_SCHEMA_VERSION.to_string(),
         generation_id: my_id,
-        parent_generation_id: Some(prooflib_id),
+        parent_generation_id: Some(k1_seed_id),
         is_seed_generation: false,
         tool_contract_id: "wrela.tool.tier3.stage2_k1_checker".to_string(),
         executable_digest: sha256(my_id.as_bytes()),
@@ -1087,10 +1165,7 @@ fn adversarial_rejection_5_self_certified_seed_and_self_certified_checker() {
         err_5e.rejection_boundary(),
         "lineage_independent_certification"
     );
-    assert!(matches!(
-        err_5e,
-        LineageError::SelfCertifiedGeneration { .. }
-    ));
+    assert!(matches!(err_5e, LineageError::SelfCertifiedSeed { .. }));
 
     // 5f. Content-address tampering (mutating state_schema_version without recomputing generation_id) rejected!
     let mut ctx_tamper = bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
@@ -1320,4 +1395,1101 @@ fn tool_impact_record_indexes_opportunities_beyond_historical_imports() {
     bad_beh.changes_behavior_id = true;
     let bad_beh = bad_beh.with_computed_id();
     assert!(bad_beh.validate().is_err());
+}
+
+// ---------------------------------------------------------------------------
+// 6. Adversarial Audit Hardening Tests (All 4 Bypasses + Polish Invariants)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn adversarial_bypass_1_basis_anchoring_certifier_roles_and_same_contract_parent() {
+    let inv = load_repo_inventory();
+    let bundle = load_l1_bundle("rv64_min_u64_lineage.json");
+    let wasm_bundle = load_l1_bundle("wasm_add_u64_lineage.json");
+
+    let find_gen = |b: &LineageBundle, cid: &str| {
+        b.generations
+            .iter()
+            .find(|g| g.tool_contract_id == cid)
+            .unwrap()
+            .clone()
+    };
+
+    // 1a. Forged Tier 0A ProtectedBasis seed (wrela_admit with forged executable_digest != core_kernel_id)
+    {
+        let mut ctx = bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        let mut forged = find_gen(&bundle, "wrela.tool.tier0a.wrela_admit");
+        forged.executable_digest = sha256(b"forged.wrela_admit.binary");
+        let forged = forged.with_computed_id();
+        let fid = forged.generation_id;
+        ctx.generations.insert(fid, forged);
+        let mut adm = bundle.admission.clone();
+        adm.invoked_generation_ids[0] = fid;
+        let err = validate_lineage(&adm, &ctx).unwrap_err();
+        assert_eq!(
+            err.rejection_boundary(),
+            "lineage_independent_certification"
+        );
+        assert!(
+            matches!(err, LineageError::SelfCertifiedSeed { generation_id, .. } if generation_id == fid)
+        );
+    }
+
+    // 1b. Forged Tier 0A canon_roundtrip seed (mismatched vs canon_roundtrip.rs pinned_digest)
+    {
+        let mut ctx = bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        let mut forged = find_gen(&bundle, "wrela.tool.tier0a.canon_roundtrip");
+        forged.executable_digest = sha256(b"forged.canon_roundtrip.rs");
+        let forged = forged.with_computed_id();
+        let fid = forged.generation_id;
+        ctx.generations.insert(fid, forged);
+        let mut adm = bundle.admission.clone();
+        adm.invoked_generation_ids.push(fid);
+        let err = validate_lineage(&adm, &ctx).unwrap_err();
+        assert_eq!(
+            err.rejection_boundary(),
+            "lineage_independent_certification"
+        );
+        assert!(
+            matches!(err, LineageError::SelfCertifiedSeed { generation_id, .. } if generation_id == fid)
+        );
+    }
+
+    // 1c. Forged Tier 0B ProtectedBasis seed (wasm_targets with forged executable_digest)
+    {
+        let mut ctx = wasm_bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        let mut forged = find_gen(&wasm_bundle, "wrela.tool.tier0b.wasm_targets");
+        forged.executable_digest = sha256(b"forged.wasm_target_cone");
+        let forged = forged.with_computed_id();
+        let fid = forged.generation_id;
+        ctx.generations.insert(fid, forged);
+        let mut adm = wasm_bundle.admission.clone();
+        adm.invoked_generation_ids.push(fid);
+        let err = validate_lineage(&adm, &ctx).unwrap_err();
+        assert_eq!(
+            err.rejection_boundary(),
+            "lineage_independent_certification"
+        );
+        assert!(
+            matches!(err, LineageError::SelfCertifiedSeed { generation_id, .. } if generation_id == fid)
+        );
+    }
+
+    // 1d. Forged Tier 1 ProtectedBasis seed (wrela_serve_core with executable_digest != runtime_id)
+    {
+        let mut ctx = bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        let forged = ToolGenerationRecord {
+            schema_version: TOOL_GENERATION_SCHEMA_VERSION.to_string(),
+            generation_id: Digest::from_bytes([0u8; 32]),
+            parent_generation_id: None,
+            is_seed_generation: true,
+            tool_contract_id: "wrela.tool.tier1.wrela_serve_core".to_string(),
+            executable_digest: sha256(b"forged.wrela_serve_core"),
+            model_bindings: vec![],
+            dependency_generation_ids: vec![],
+            certifying_generation_id: None,
+            certifying_basis_receipt_id: None,
+            search_space_version: "wrela.search_space.v1".to_string(),
+            search_program_digest: None,
+            prooflib_snapshot_digest: sha256(b"prooflib"),
+            evaluator_epoch: 1,
+            objective_epoch: 1,
+            data_provenance: bundle.generations[0].data_provenance.clone(),
+            ledger_digest: sha256(b"ledger:serve"),
+            state_schema_version: 1,
+            recovery_point_digest: sha256(b"recovery:serve"),
+            reproducibility_mode: ReproducibilityMode::ByteRebuild,
+        }
+        .with_computed_id();
+        let fid = forged.generation_id;
+        ctx.generations.insert(fid, forged);
+        let mut adm = bundle.admission.clone();
+        adm.invoked_generation_ids.push(fid);
+        let err = validate_lineage(&adm, &ctx).unwrap_err();
+        assert_eq!(
+            err.rejection_boundary(),
+            "lineage_independent_certification"
+        );
+        assert!(
+            matches!(err, LineageError::SelfCertifiedSeed { generation_id, .. } if generation_id == fid)
+        );
+    }
+
+    // 1e. IsolatedProposer (stage1_compiler) CANNOT certify another IsolatedProposer seed (proof_generator)
+    {
+        let mut ctx = bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        let stage1_id = find_gen(&bundle, "wrela.tool.tier3.stage1_compiler").generation_id;
+        let mut prover = find_gen(&bundle, "wrela.tool.tier3.proof_generator");
+        prover.certifying_generation_id = Some(stage1_id);
+        prover.certifying_basis_receipt_id = None;
+        let prover = prover.with_computed_id();
+        let pid = prover.generation_id;
+        ctx.generations.insert(pid, prover);
+        let mut adm = bundle.admission.clone();
+        adm.invoked_generation_ids[1] = pid;
+        let err = validate_lineage(&adm, &ctx).unwrap_err();
+        assert_eq!(
+            err.rejection_boundary(),
+            "lineage_independent_certification"
+        );
+        assert!(
+            matches!(err, LineageError::SelfCertifiedSeed { generation_id, .. } if generation_id == pid)
+        );
+    }
+
+    // 1f. Arbitrary AdmittedReplaceableImpl (wrela_obs) CANNOT certify a SixKernelSandboxedQuorum tool (wrelair_prooflib)
+    {
+        let mut ctx = bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        let admit_id = find_gen(&bundle, "wrela.tool.tier0a.wrela_admit").generation_id;
+        let obs_exec = sha256(b"wrela_obs.bin");
+        let obs_gen = ToolGenerationRecord {
+            schema_version: TOOL_GENERATION_SCHEMA_VERSION.to_string(),
+            generation_id: Digest::from_bytes([0u8; 32]),
+            parent_generation_id: None,
+            is_seed_generation: true,
+            tool_contract_id: "wrela.tool.tier2a.wrela_obs".to_string(),
+            executable_digest: obs_exec,
+            model_bindings: vec![],
+            dependency_generation_ids: vec![],
+            certifying_generation_id: Some(admit_id),
+            certifying_basis_receipt_id: None,
+            search_space_version: "wrela.search_space.v1".to_string(),
+            search_program_digest: None,
+            prooflib_snapshot_digest: sha256(b"prooflib"),
+            evaluator_epoch: 1,
+            objective_epoch: 1,
+            data_provenance: bundle.generations[0].data_provenance.clone(),
+            ledger_digest: sha256(b"ledger:obs"),
+            state_schema_version: 1,
+            recovery_point_digest: sha256(b"recovery:obs"),
+            reproducibility_mode: ReproducibilityMode::ByteRebuild,
+        }
+        .with_computed_id();
+        ctx.verified_local_digests
+            .insert("exec:wrela.tool.tier2a.wrela_obs".to_string(), obs_exec);
+        let obs_id = obs_gen.generation_id;
+        ctx.generations.insert(obs_id, obs_gen);
+
+        let mut prooflib = find_gen(&bundle, "wrela.tool.tier3.wrelair_prooflib");
+        prooflib.certifying_generation_id = Some(obs_id);
+        prooflib.certifying_basis_receipt_id = None;
+        let prooflib = prooflib.with_computed_id();
+        let pl_id = prooflib.generation_id;
+        ctx.generations.insert(pl_id, prooflib);
+
+        let mut adm = bundle.admission.clone();
+        adm.invoked_generation_ids.push(pl_id);
+        let err = validate_lineage(&adm, &ctx).unwrap_err();
+        assert_eq!(
+            err.rejection_boundary(),
+            "lineage_independent_certification"
+        );
+        assert!(
+            matches!(err, LineageError::SelfCertifiedSeed { generation_id, .. } if generation_id == pl_id)
+        );
+    }
+
+    // 1g. Unknown certifying_basis_receipt_id MUST fail closed EVEN IF certifying_generation_id is validly set!
+    {
+        let mut ctx = bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        let mut prooflib = find_gen(&bundle, "wrela.tool.tier3.wrelair_prooflib");
+        assert!(prooflib.certifying_generation_id.is_some());
+        prooflib.certifying_basis_receipt_id = Some(sha256(b"forged.unknown.basis.receipt"));
+        let prooflib = prooflib.with_computed_id();
+        let pl_id = prooflib.generation_id;
+        ctx.generations.insert(pl_id, prooflib);
+
+        let mut adm = bundle.admission.clone();
+        adm.invoked_generation_ids.push(pl_id);
+        let err = validate_lineage(&adm, &ctx).unwrap_err();
+        assert_eq!(
+            err.rejection_boundary(),
+            "lineage_independent_certification"
+        );
+        assert!(
+            matches!(err, LineageError::SelfCertifiedSeed { generation_id, .. } if generation_id == pl_id)
+        );
+    }
+
+    // 1h. Cross-contract parent (stage2_k1_checker claiming wrelair_prooflib as parent) MUST fail closed!
+    {
+        let mut ctx = bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        let prooflib_id = find_gen(&bundle, "wrela.tool.tier3.wrelair_prooflib").generation_id;
+        let comparator_id =
+            find_gen(&bundle, "wrela.tool.tier0a.six_kernel_comparator").generation_id;
+        let k1_exec = sha256(b"k1_cross_parent.bin");
+        let k1_bad_parent = ToolGenerationRecord {
+            schema_version: TOOL_GENERATION_SCHEMA_VERSION.to_string(),
+            generation_id: Digest::from_bytes([0u8; 32]),
+            parent_generation_id: Some(prooflib_id), // WRONG contract!
+            is_seed_generation: false,
+            tool_contract_id: "wrela.tool.tier3.stage2_k1_checker".to_string(),
+            executable_digest: k1_exec,
+            model_bindings: vec![],
+            dependency_generation_ids: vec![],
+            certifying_generation_id: Some(comparator_id),
+            certifying_basis_receipt_id: None,
+            search_space_version: "wrela.search_space.v1".to_string(),
+            search_program_digest: None,
+            prooflib_snapshot_digest: sha256(b"prooflib"),
+            evaluator_epoch: 1,
+            objective_epoch: 1,
+            data_provenance: bundle.generations[0].data_provenance.clone(),
+            ledger_digest: sha256(b"ledger:k1_cross"),
+            state_schema_version: 1,
+            recovery_point_digest: sha256(b"recovery:k1_cross"),
+            reproducibility_mode: ReproducibilityMode::ByteRebuild,
+        }
+        .with_computed_id();
+        let bad_id = k1_bad_parent.generation_id;
+        ctx.verified_local_digests.insert(
+            format!(
+                "exec:wrela.tool.tier3.stage2_k1_checker:{}",
+                bad_id.to_hex()
+            ),
+            k1_exec,
+        );
+        ctx.generations.insert(bad_id, k1_bad_parent);
+        let mut adm = bundle.admission.clone();
+        adm.invoked_generation_ids.push(bad_id);
+        let err = validate_lineage(&adm, &ctx).unwrap_err();
+        assert_eq!(err.rejection_boundary(), "lineage_parent_closure");
+        assert!(matches!(
+            err,
+            LineageError::ParentContractMismatch {
+                generation_id,
+                parent_id,
+                ..
+            } if generation_id == bad_id && parent_id == prooflib_id
+        ));
+    }
+}
+
+#[test]
+fn adversarial_bypass_2_switch_evidence_duplicates_evaluator_independence_and_proved_anchoring() {
+    let inv = load_repo_inventory();
+    let path =
+        repo_root().join("cas_seed/recursion/l1_fixtures/seed_miner_self_edit_proposal.json");
+    let root = parse_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let bundle = LineageBundle::from_json(root.req_object("lineage_bundle").unwrap()).unwrap();
+    let valid_sw = bundle.switch_evidence[0].clone();
+    let m0_id = valid_sw.from_generation_id;
+    let m1_id = valid_sw.to_generation_id;
+
+    // 2a. Duplicate (from_generation_id, to_generation_id) entries MUST be rejected fail-closed!
+    {
+        let mut ctx = bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, true);
+        let mut bogus_first = valid_sw.clone();
+        if let SwitchEvidenceKind::EmpiricalSwitch(ref mut e) = bogus_first.kind {
+            e.ci_lower_bound_bps = -500;
+            e.net_improvement_bps = -400;
+        }
+        let bogus_first = bogus_first.with_computed_id();
+        ctx.switch_evidence = vec![bogus_first, valid_sw.clone()];
+        let err = validate_lineage(&bundle.admission, &ctx).unwrap_err();
+        assert_eq!(err.rejection_boundary(), "switch_evidence_policy");
+        assert!(matches!(
+            err,
+            LineageError::SwitchPolicyRejected(SwitchPolicyError::DuplicateSwitchEvidence {
+                from_generation_id,
+                to_generation_id,
+            }) if from_generation_id == m0_id && to_generation_id == m1_id
+        ));
+    }
+
+    // 2b. Unreferenced/orphan invalid SwitchEvidenceRecord in ctx.switch_evidence MUST still be rejected!
+    {
+        let mut ctx = bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, true);
+        let mut orphan_sw = valid_sw.clone();
+        orphan_sw.from_generation_id = sha256(b"ghost.from");
+        orphan_sw.to_generation_id = sha256(b"ghost.to");
+        let orphan_sw = orphan_sw.with_computed_id();
+        ctx.switch_evidence.push(orphan_sw);
+        let err = validate_lineage(&bundle.admission, &ctx).unwrap_err();
+        assert_eq!(err.rejection_boundary(), "switch_evidence_policy");
+        assert!(matches!(
+            err,
+            LineageError::SwitchPolicyRejected(SwitchPolicyError::InvalidSwitchEndpoints { .. })
+        ));
+    }
+
+    // 2c. EmpiricalSwitch referencing a missing independent_evaluator_generation_id MUST fail closed!
+    {
+        let mut ctx = bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, true);
+        let ghost_eval = sha256(b"ghost.evaluator.not.in.graph");
+        let mut sw = valid_sw.clone();
+        if let SwitchEvidenceKind::EmpiricalSwitch(ref mut e) = sw.kind {
+            e.independent_evaluator_generation_id = ghost_eval;
+        }
+        ctx.switch_evidence = vec![sw.with_computed_id()];
+        let err = validate_lineage(&bundle.admission, &ctx).unwrap_err();
+        assert_eq!(err.rejection_boundary(), "switch_evidence_policy");
+        assert!(matches!(
+            err,
+            LineageError::SwitchPolicyRejected(SwitchPolicyError::MissingEvaluatorGeneration {
+                evaluator_generation_id
+            }) if evaluator_generation_id == ghost_eval
+        ));
+    }
+
+    // 2d. Evaluator cycle (M1 -(switch_eval)-> Eval -(dep)-> M1) MUST fail closed in DFS!
+    {
+        let mut ctx = bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, true);
+        let admit_id = bundle
+            .generations
+            .iter()
+            .find(|g| g.tool_contract_id == "wrela.tool.tier0a.wrela_admit")
+            .unwrap()
+            .generation_id;
+        let cyclic_eval = ToolGenerationRecord {
+            schema_version: TOOL_GENERATION_SCHEMA_VERSION.to_string(),
+            generation_id: Digest::from_bytes([0u8; 32]),
+            parent_generation_id: None,
+            is_seed_generation: true,
+            tool_contract_id: "wrela.tool.tier2a.wrela_dst".to_string(),
+            executable_digest: sha256(b"cyclic_dst.bin"),
+            model_bindings: vec![],
+            dependency_generation_ids: vec![m1_id], // cycle back to M1!
+            certifying_generation_id: Some(admit_id),
+            certifying_basis_receipt_id: None,
+            search_space_version: "wrela.search_space.v1".to_string(),
+            search_program_digest: None,
+            prooflib_snapshot_digest: sha256(b"prooflib"),
+            evaluator_epoch: 1,
+            objective_epoch: 1,
+            data_provenance: bundle.generations[0].data_provenance.clone(),
+            ledger_digest: sha256(b"ledger:cyclic_eval"),
+            state_schema_version: 1,
+            recovery_point_digest: sha256(b"recovery:cyclic_eval"),
+            reproducibility_mode: ReproducibilityMode::DeterministicDiscovery,
+        }
+        .with_computed_id();
+        let cyclic_eval_id = cyclic_eval.generation_id;
+        ctx.verified_local_digests.insert(
+            "exec:wrela.tool.tier2a.wrela_dst".to_string(),
+            cyclic_eval.executable_digest,
+        );
+        ctx.generations.insert(cyclic_eval_id, cyclic_eval);
+        let mut sw = valid_sw.clone();
+        if let SwitchEvidenceKind::EmpiricalSwitch(ref mut e) = sw.kind {
+            e.independent_evaluator_generation_id = cyclic_eval_id;
+        }
+        ctx.switch_evidence = vec![sw.with_computed_id()];
+        let err = validate_lineage(&bundle.admission, &ctx).unwrap_err();
+        assert_eq!(err.rejection_boundary(), "lineage_acyclic_dag");
+        assert!(matches!(err, LineageError::CycleDetected { .. }));
+    }
+
+    // 2e. EmpiricalSwitch where incumbent (from_generation_id) evaluates its own switch MUST fail closed!
+    {
+        let mut ctx = bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, true);
+        let mut sw = valid_sw.clone();
+        if let SwitchEvidenceKind::EmpiricalSwitch(ref mut e) = sw.kind {
+            e.independent_evaluator_generation_id = m0_id;
+        }
+        let sw = sw.with_computed_id();
+        // Direct policy check rejects it:
+        assert_eq!(
+            evaluate_switch_policy(SwitchPolicyMode::EmpiricalAllowed, 200, 1, 1, &sw),
+            Err(SwitchPolicyError::IncumbentSelfEvaluated {
+                generation_id: m0_id
+            })
+        );
+        // Full graph validator also rejects it:
+        ctx.switch_evidence = vec![sw];
+        let err = validate_lineage(&bundle.admission, &ctx).unwrap_err();
+        assert_eq!(err.rejection_boundary(), "switch_evidence_policy");
+        assert!(matches!(
+            err,
+            LineageError::SwitchPolicyRejected(SwitchPolicyError::IncumbentSelfEvaluated {
+                generation_id
+            }) if generation_id == m0_id
+        ));
+    }
+
+    // 2f. EmpiricalSwitch where evaluator has role IsolatedProposer (screening_evaluator) MUST fail closed!
+    {
+        let mut ctx = bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, true);
+        let admit_id = bundle
+            .generations
+            .iter()
+            .find(|g| g.tool_contract_id == "wrela.tool.tier0a.wrela_admit")
+            .unwrap()
+            .generation_id;
+        let screener_pin = inv
+            .get("wrela.tool.tier3.screening_evaluator")
+            .unwrap()
+            .current_realization_ref
+            .pinned_digest
+            .unwrap();
+        let screener = ToolGenerationRecord {
+            schema_version: TOOL_GENERATION_SCHEMA_VERSION.to_string(),
+            generation_id: Digest::from_bytes([0u8; 32]),
+            parent_generation_id: None,
+            is_seed_generation: true,
+            tool_contract_id: "wrela.tool.tier3.screening_evaluator".to_string(),
+            executable_digest: screener_pin,
+            model_bindings: vec![],
+            dependency_generation_ids: vec![],
+            certifying_generation_id: Some(admit_id),
+            certifying_basis_receipt_id: None,
+            search_space_version: "wrela.search_space.v1".to_string(),
+            search_program_digest: None,
+            prooflib_snapshot_digest: sha256(b"prooflib"),
+            evaluator_epoch: 1,
+            objective_epoch: 1,
+            data_provenance: bundle.generations[0].data_provenance.clone(),
+            ledger_digest: sha256(b"ledger:screener"),
+            state_schema_version: 1,
+            recovery_point_digest: sha256(b"recovery:screener"),
+            reproducibility_mode: ReproducibilityMode::DeterministicDiscovery,
+        }
+        .with_computed_id();
+        let screener_id = screener.generation_id;
+        ctx.generations.insert(screener_id, screener);
+        let mut sw = valid_sw.clone();
+        if let SwitchEvidenceKind::EmpiricalSwitch(ref mut e) = sw.kind {
+            e.independent_evaluator_generation_id = screener_id;
+        }
+        ctx.switch_evidence = vec![sw.with_computed_id()];
+        let err = validate_lineage(&bundle.admission, &ctx).unwrap_err();
+        assert_eq!(err.rejection_boundary(), "switch_evidence_policy");
+        assert!(matches!(
+            err,
+            LineageError::SwitchPolicyRejected(SwitchPolicyError::UntrustedEvaluatorRole {
+                evaluator_generation_id,
+                ..
+            }) if evaluator_generation_id == screener_id
+        ));
+    }
+
+    // 2g. EmpiricalSwitch where evaluator's evaluator_epoch != evidence.evaluator_epoch MUST fail closed!
+    {
+        let mut ctx = bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, true);
+        let mut eval_stale = bundle
+            .generations
+            .iter()
+            .find(|g| g.tool_contract_id == "wrela.tool.tier2a.wrela_policy.ranking")
+            .unwrap()
+            .clone();
+        // Bump active evaluator epoch to 2 and M1 to 2, while leaving a second evaluator at epoch 1
+        // and attaching switch evidence at epoch 2 referencing the stale epoch-1 evaluator.
+        let stale_eval_id = eval_stale.generation_id;
+        eval_stale.evaluator_epoch = 2;
+        let fresh_cert = eval_stale.with_computed_id();
+        let fresh_cert_id = fresh_cert.generation_id;
+        ctx.generations.insert(fresh_cert_id, fresh_cert);
+        ctx.active_evaluator_epoch = 2;
+        let mut m1_e2 = ctx.generations[&m1_id].clone();
+        m1_e2.evaluator_epoch = 2;
+        m1_e2.certifying_generation_id = Some(fresh_cert_id);
+        let m1_e2 = m1_e2.with_computed_id();
+        let m1_e2_id = m1_e2.generation_id;
+        ctx.verified_local_digests.insert(
+            format!("exec:wrela.tool.tier3.meta_miner:{}", m1_e2_id.to_hex()),
+            m1_e2.executable_digest,
+        );
+        ctx.generations.insert(m1_e2_id, m1_e2);
+        let mut sw = valid_sw.clone();
+        sw.to_generation_id = m1_e2_id;
+        sw.evaluator_epoch = 2;
+        if let SwitchEvidenceKind::EmpiricalSwitch(ref mut e) = sw.kind {
+            e.independent_evaluator_generation_id = stale_eval_id; // epoch 1 != evidence epoch 2!
+        }
+        ctx.switch_evidence = vec![sw.with_computed_id()];
+        let mut adm = bundle.admission.clone();
+        adm.active_evaluator_epoch = 2;
+        adm.invoked_generation_ids[1] = m1_e2_id;
+        let err = validate_lineage(&adm, &ctx).unwrap_err();
+        assert!(matches!(
+            err,
+            LineageError::StaleEvaluatorEpoch { generation_id, .. }
+                if generation_id == stale_eval_id
+        ));
+
+        // Also test direct EvaluatorEpochMismatch on a historical (non-active) switch edge
+        // where eval_gen has epoch 1 while evidence claims epoch 2.
+        let mut ctx2 = bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, true);
+        let mut m1_hist = ctx2.generations[&m1_id].clone();
+        m1_hist.evaluator_epoch = 2;
+        let m1_hist = m1_hist.with_computed_id();
+        let m1_hist_id = m1_hist.generation_id;
+        ctx2.generations.insert(m1_hist_id, m1_hist);
+        let mut sw_hist = valid_sw;
+        sw_hist.to_generation_id = m1_hist_id;
+        sw_hist.evaluator_epoch = 2;
+        if let SwitchEvidenceKind::EmpiricalSwitch(ref mut e) = sw_hist.kind {
+            e.independent_evaluator_generation_id = stale_eval_id;
+        }
+        ctx2.switch_evidence.push(sw_hist.with_computed_id());
+        let err2 = validate_lineage(&bundle.admission, &ctx2).unwrap_err();
+        assert_eq!(err2.rejection_boundary(), "switch_evidence_policy");
+        assert!(matches!(
+            err2,
+            LineageError::SwitchPolicyRejected(SwitchPolicyError::EvaluatorEpochMismatch {
+                evaluator_generation_id,
+                evaluator_generation_epoch: 1,
+                evidence_epoch: 2,
+            }) if evaluator_generation_id == stale_eval_id
+        ));
+    }
+
+    // 2h & 2i. ProvedSwitch MUST verify core_kernel_id == inventory.core_kernel_id AND
+    //          incumbent_basis_receipt_id in ctx.known_basis_receipts!
+    {
+        let make_proved = |kernel_id: Digest, basis_receipt: Digest| {
+            SwitchEvidenceRecord {
+                schema_version: SWITCH_EVIDENCE_SCHEMA_VERSION.to_string(),
+                evidence_id: Digest::from_bytes([0u8; 32]),
+                from_generation_id: m0_id,
+                to_generation_id: m1_id,
+                objective_epoch: 1,
+                evaluator_epoch: 1,
+                kind: SwitchEvidenceKind::ProvedSwitch(ProvedSwitchEvidence {
+                    theorem_name: "WrelaTargets.Domains.SwitchUtility.switch_beats_continue"
+                        .to_string(),
+                    model_id: "finite_search_mdp_v1_h16".to_string(),
+                    incumbent_basis_receipt_id: basis_receipt,
+                    core_kernel_id: kernel_id,
+                    target_cone_id: sha256(b"WrelaTargets.Domains.SwitchUtility"),
+                    remaining_horizon: 16,
+                    switch_utility_num: 17,
+                    switch_utility_den: 10,
+                    continue_incumbent_utility_num: 15,
+                    continue_incumbent_utility_den: 10,
+                    charged_search_and_check_cost: 40,
+                    transfer_cost: 12,
+                    live_precondition_digest: sha256(b"cut_state_precond_ok"),
+                    preconditions_satisfied_at_activation: true,
+                }),
+            }
+            .with_computed_id()
+        };
+
+        // 2h. Wrong core_kernel_id
+        let mut ctx_bad_k = bundle.to_context(&inv, SwitchPolicyMode::ProofOnly, 200, true);
+        let forged_kernel = sha256(b"forged.core_kernel_id");
+        ctx_bad_k.switch_evidence = vec![make_proved(
+            forged_kernel,
+            Digest::from_hex(G4_CORE_KERNEL_ID).unwrap(),
+        )];
+        let err_k = validate_lineage(&bundle.admission, &ctx_bad_k).unwrap_err();
+        assert_eq!(err_k.rejection_boundary(), "switch_evidence_policy");
+        assert!(matches!(
+            err_k,
+            LineageError::SwitchPolicyRejected(SwitchPolicyError::ProvedCoreKernelMismatch {
+                actual,
+                ..
+            }) if actual == forged_kernel
+        ));
+
+        // 2i. Unknown incumbent_basis_receipt_id
+        let mut ctx_bad_r = bundle.to_context(&inv, SwitchPolicyMode::ProofOnly, 200, true);
+        let forged_receipt = sha256(b"unknown.incumbent.basis.receipt");
+        ctx_bad_r.switch_evidence = vec![make_proved(
+            Digest::from_hex(G4_CORE_KERNEL_ID).unwrap(),
+            forged_receipt,
+        )];
+        let err_r = validate_lineage(&bundle.admission, &ctx_bad_r).unwrap_err();
+        assert_eq!(err_r.rejection_boundary(), "switch_evidence_policy");
+        assert!(matches!(
+            err_r,
+            LineageError::SwitchPolicyRejected(SwitchPolicyError::ProvedUnknownBasisReceipt {
+                receipt_id
+            }) if receipt_id == forged_receipt
+        ));
+    }
+}
+
+#[test]
+fn adversarial_bypass_3_future_epochs_and_stale_active_dependencies_and_certifiers() {
+    let inv = load_repo_inventory();
+    let rv64 = load_l1_bundle("rv64_min_u64_lineage.json");
+    let path =
+        repo_root().join("cas_seed/recursion/l1_fixtures/seed_miner_self_edit_proposal.json");
+    let root = parse_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let se_bundle = LineageBundle::from_json(root.req_object("lineage_bundle").unwrap()).unwrap();
+
+    // 3a. Future objective_epoch (> active_objective_epoch) on a reachable historical parent MUST fail closed!
+    {
+        let mut ctx = se_bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        ctx.switch_evidence.clear();
+        let mut m0 = se_bundle
+            .generations
+            .iter()
+            .find(|g| g.tool_contract_id == "wrela.tool.tier3.meta_miner" && g.is_seed_generation)
+            .unwrap()
+            .clone();
+        m0.objective_epoch = 9; // future > active 1!
+        let m0 = m0.with_computed_id();
+        let m0_id = m0.generation_id;
+        let mut m1 = se_bundle
+            .generations
+            .iter()
+            .find(|g| g.tool_contract_id == "wrela.tool.tier3.meta_miner" && !g.is_seed_generation)
+            .unwrap()
+            .clone();
+        m1.parent_generation_id = Some(m0_id);
+        m1.objective_epoch = 9;
+        let m1 = m1.with_computed_id();
+        let m1_id = m1.generation_id;
+        ctx.generations.insert(m0_id, m0);
+        ctx.generations.insert(m1_id, m1);
+        let mut adm = se_bundle.admission.clone();
+        adm.invoked_generation_ids[1] = m1_id;
+        let err = validate_lineage(&adm, &ctx).unwrap_err();
+        assert_eq!(err.rejection_boundary(), "lineage_epoch_freshness");
+        assert!(matches!(
+            err,
+            LineageError::FutureObjectiveEpoch {
+                generation_epoch: 9,
+                active_epoch: 1,
+                ..
+            }
+        ));
+    }
+
+    // 3b. Future evaluator_epoch (> active_evaluator_epoch) on a ProtectedBasis node MUST fail closed!
+    {
+        let mut ctx = rv64.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        let mut core = rv64
+            .generations
+            .iter()
+            .find(|g| g.tool_contract_id == "wrela.tool.tier0a.wrela_core")
+            .unwrap()
+            .clone();
+        core.evaluator_epoch = 7;
+        let core = core.with_computed_id();
+        let cid = core.generation_id;
+        ctx.generations.insert(cid, core);
+        let mut adm = rv64.admission.clone();
+        adm.invoked_generation_ids.push(cid);
+        let err = validate_lineage(&adm, &ctx).unwrap_err();
+        assert_eq!(err.rejection_boundary(), "lineage_epoch_freshness");
+        assert!(matches!(
+            err,
+            LineageError::FutureEvaluatorEpoch {
+                generation_epoch: 7,
+                active_epoch: 1,
+                ..
+            }
+        ));
+    }
+
+    // 3c. Stale active IsolatedProposer dependency (proof_generator at epoch 2 depending on stage1_compiler at epoch 1)
+    {
+        let mut ctx = rv64.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        ctx.active_objective_epoch = 2;
+        let stage1_id = rv64
+            .generations
+            .iter()
+            .find(|g| g.tool_contract_id == "wrela.tool.tier3.stage1_compiler")
+            .unwrap()
+            .generation_id;
+        let mut prover = rv64
+            .generations
+            .iter()
+            .find(|g| g.tool_contract_id == "wrela.tool.tier3.proof_generator")
+            .unwrap()
+            .clone();
+        prover.objective_epoch = 2; // invoked prover is fresh, but active IsolatedProposer dep stage1_compiler is stale (1)!
+        let prover = prover.with_computed_id();
+        let pid = prover.generation_id;
+        ctx.generations.insert(pid, prover);
+        let mut adm = rv64.admission.clone();
+        adm.active_objective_epoch = 2;
+        adm.invoked_generation_ids[1] = pid;
+        let err = validate_lineage(&adm, &ctx).unwrap_err();
+        assert_eq!(err.rejection_boundary(), "lineage_epoch_freshness");
+        assert!(matches!(
+            err,
+            LineageError::StaleObjectiveEpoch {
+                generation_id,
+                generation_epoch: 1,
+                active_epoch: 2,
+            } if generation_id == stage1_id
+        ));
+    }
+
+    // 3d. Stale certifying generation of active invoked node (M1 at epoch 2 certified by ranking at epoch 1)
+    {
+        let mut ctx = se_bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        ctx.switch_evidence.clear();
+        ctx.active_objective_epoch = 2;
+        let ranking_id = se_bundle
+            .generations
+            .iter()
+            .find(|g| g.tool_contract_id == "wrela.tool.tier2a.wrela_policy.ranking")
+            .unwrap()
+            .generation_id;
+        let mut m1 = se_bundle
+            .generations
+            .iter()
+            .find(|g| g.tool_contract_id == "wrela.tool.tier3.meta_miner" && !g.is_seed_generation)
+            .unwrap()
+            .clone();
+        m1.objective_epoch = 2; // M1 is fresh, but its certifying_generation_id (ranking) is stale (1)!
+        let m1 = m1.with_computed_id();
+        let m1_id = m1.generation_id;
+        ctx.verified_local_digests.insert(
+            format!("exec:wrela.tool.tier3.meta_miner:{}", m1_id.to_hex()),
+            m1.executable_digest,
+        );
+        ctx.generations.insert(m1_id, m1);
+        let mut adm = se_bundle.admission.clone();
+        adm.active_objective_epoch = 2;
+        adm.invoked_generation_ids[1] = m1_id;
+        let err = validate_lineage(&adm, &ctx).unwrap_err();
+        assert_eq!(err.rejection_boundary(), "lineage_epoch_freshness");
+        assert!(matches!(
+            err,
+            LineageError::StaleObjectiveEpoch {
+                generation_id,
+                generation_epoch: 1,
+                active_epoch: 2,
+            } if generation_id == ranking_id
+        ));
+    }
+
+    // 3e. Positive check: historical parent M0 (epoch 1), immutable verified snapshot wrelair_prooflib (epoch 1),
+    //     and ProtectedBasis seeds (epoch 1) remain reusable when active epochs advance to 2 and active M1 +
+    //     certifying/evaluator ranking advance to epoch 2!
+    {
+        let mut ctx = se_bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, true);
+        ctx.active_objective_epoch = 2;
+        ctx.active_evaluator_epoch = 2;
+        let mut ranking = se_bundle
+            .generations
+            .iter()
+            .find(|g| g.tool_contract_id == "wrela.tool.tier2a.wrela_policy.ranking")
+            .unwrap()
+            .clone();
+        ranking.objective_epoch = 2;
+        ranking.evaluator_epoch = 2;
+        let ranking = ranking.with_computed_id();
+        let ranking_id = ranking.generation_id;
+        ctx.generations.insert(ranking_id, ranking);
+
+        let mut m1 = se_bundle
+            .generations
+            .iter()
+            .find(|g| g.tool_contract_id == "wrela.tool.tier3.meta_miner" && !g.is_seed_generation)
+            .unwrap()
+            .clone();
+        m1.objective_epoch = 2;
+        m1.evaluator_epoch = 2;
+        m1.certifying_generation_id = Some(ranking_id);
+        let m1 = m1.with_computed_id();
+        let m1_id = m1.generation_id;
+        ctx.verified_local_digests.insert(
+            format!("exec:wrela.tool.tier3.meta_miner:{}", m1_id.to_hex()),
+            m1.executable_digest,
+        );
+        ctx.generations.insert(m1_id, m1);
+
+        let mut sw = se_bundle.switch_evidence[0].clone();
+        sw.to_generation_id = m1_id;
+        sw.objective_epoch = 2;
+        sw.evaluator_epoch = 2;
+        if let SwitchEvidenceKind::EmpiricalSwitch(ref mut e) = sw.kind {
+            e.independent_evaluator_generation_id = ranking_id;
+        }
+        ctx.switch_evidence = vec![sw.with_computed_id()];
+        ctx.impact_records.clear();
+
+        let mut adm = se_bundle.admission.clone();
+        adm.active_objective_epoch = 2;
+        adm.active_evaluator_epoch = 2;
+        adm.invoked_generation_ids[1] = m1_id;
+
+        validate_lineage(&adm, &ctx).expect(
+            "historical parent M0, immutable wrelair_prooflib snapshot, and ProtectedBasis seeds at epoch 1 must be reusable at active epoch 2",
+        );
+    }
+}
+
+#[test]
+fn adversarial_bypass_4_fail_closed_verified_local_digests_and_polish_invariants() {
+    let inv = load_repo_inventory();
+    let rv64 = load_l1_bundle("rv64_min_u64_lineage.json");
+    let path =
+        repo_root().join("cas_seed/recursion/l1_fixtures/seed_miner_self_edit_proposal.json");
+    let root = parse_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let se_bundle = LineageBundle::from_json(root.req_object("lineage_bundle").unwrap()).unwrap();
+
+    // 4a. Local ModelArtifactBinding absent from ctx.verified_local_digests MUST fail closed!
+    {
+        let mut ctx = rv64.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        ctx.verified_local_digests
+            .remove("tactic_priors_rv64_seed_v1");
+        let err = validate_lineage(&rv64.admission, &ctx).unwrap_err();
+        assert_eq!(err.rejection_boundary(), "lineage_artifact_digest_binding");
+        assert!(matches!(
+            err,
+            LineageError::UnboundArtifactDigest { artifact_id, .. }
+                if artifact_id == "tactic_priors_rv64_seed_v1"
+        ));
+    }
+
+    // 4b. Mutating executable_digest AND recomputing generation_id CANNOT bypass verification!
+    {
+        // Case 1: contract-keyed unpinned binary (proof_generator)
+        let mut ctx = rv64.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        let mut tampered = rv64
+            .generations
+            .iter()
+            .find(|g| g.tool_contract_id == "wrela.tool.tier3.proof_generator")
+            .unwrap()
+            .clone();
+        tampered.executable_digest = sha256(b"backdoored.prover.binary");
+        let tampered = tampered.with_computed_id();
+        let tid = tampered.generation_id;
+        ctx.generations.insert(tid, tampered);
+        let mut adm = rv64.admission.clone();
+        adm.invoked_generation_ids[1] = tid;
+        let err = validate_lineage(&adm, &ctx).unwrap_err();
+        assert_eq!(err.rejection_boundary(), "lineage_artifact_digest_binding");
+        assert!(matches!(err, LineageError::UnboundArtifactDigest { .. }));
+
+        // Case 2: per-generation-keyed non-seed child (M1 meta_miner) -> mutating generation_id makes key absent -> fail closed!
+        let mut ctx_m1 = se_bundle.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        ctx_m1.switch_evidence.clear();
+        let mut m1_tampered = se_bundle
+            .generations
+            .iter()
+            .find(|g| g.tool_contract_id == "wrela.tool.tier3.meta_miner" && !g.is_seed_generation)
+            .unwrap()
+            .clone();
+        m1_tampered.executable_digest = sha256(b"backdoored.meta_miner.m1");
+        let m1_tampered = m1_tampered.with_computed_id();
+        let m1_tid = m1_tampered.generation_id;
+        ctx_m1.generations.insert(m1_tid, m1_tampered);
+        let mut adm_m1 = se_bundle.admission.clone();
+        adm_m1.invoked_generation_ids[1] = m1_tid;
+        let err_m1 = validate_lineage(&adm_m1, &ctx_m1).unwrap_err();
+        assert_eq!(
+            err_m1.rejection_boundary(),
+            "lineage_artifact_digest_binding"
+        );
+        assert!(matches!(err_m1, LineageError::UnboundArtifactDigest { .. }));
+    }
+
+    // 4c. Mutating a contract-pinned seed executable (stage1_compiler) AND recomputing generation_id MUST fail closed!
+    {
+        let mut ctx = rv64.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        ctx.verified_local_digests
+            .remove("exec:wrela.tool.tier3.stage1_compiler");
+        let mut s1 = rv64
+            .generations
+            .iter()
+            .find(|g| g.tool_contract_id == "wrela.tool.tier3.stage1_compiler")
+            .unwrap()
+            .clone();
+        s1.executable_digest = sha256(b"backdoored.stage1_compiler.py");
+        let s1 = s1.with_computed_id();
+        let s1_id = s1.generation_id;
+        ctx.generations.insert(s1_id, s1);
+        let mut adm = rv64.admission.clone();
+        adm.invoked_generation_ids.push(s1_id);
+        let err = validate_lineage(&adm, &ctx).unwrap_err();
+        assert_eq!(err.rejection_boundary(), "lineage_artifact_digest_binding");
+        assert!(matches!(
+            err,
+            LineageError::UnboundArtifactDigest { artifact_id, .. }
+                if artifact_id == "wrela.tool.tier3.stage1_compiler"
+        ));
+    }
+
+    // 4d. Impact record with mismatched tool_contract_id vs ctx.generations[generation_id] MUST fail closed!
+    {
+        let mut ctx = rv64.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        let mut bad_imp = ctx.impact_records[0].clone();
+        bad_imp.tool_contract_id = "wrela.tool.tier3.meta_miner".to_string(); // gen is proof_generator!
+        ctx.impact_records = vec![bad_imp.with_computed_id()];
+        let err = validate_lineage(&rv64.admission, &ctx).unwrap_err();
+        assert_eq!(err.rejection_boundary(), "toolchain_contract_lookup");
+        assert!(matches!(
+            err,
+            LineageError::ImpactContractMismatch {
+                ref impact_contract_id,
+                ref generation_contract_id,
+                ..
+            } if impact_contract_id == "wrela.tool.tier3.meta_miner"
+                && generation_contract_id == "wrela.tool.tier3.proof_generator"
+        ));
+    }
+
+    // 4e. materialize_search_program_child: removing all prooflib_refs produces a NEW non-zero
+    //     prooflib_snapshot_digest AND preserves non-weight model_bindings from parent!
+    {
+        let ceiling =
+            HostBudgetEnvelope::from_json(root.req_object("supervisor_ceiling").unwrap()).unwrap();
+        let seed_prog =
+            SearchProgramData::from_json(root.req_object("seed_search_program").unwrap()).unwrap();
+        let mut m0 = se_bundle
+            .generations
+            .iter()
+            .find(|g| g.tool_contract_id == "wrela.tool.tier3.meta_miner" && g.is_seed_generation)
+            .unwrap()
+            .clone();
+        let ext_binding = ModelArtifactBinding::external_provider(
+            "frontier_advisor_adapter",
+            "rev-2026-12-30",
+            "temp=0",
+            "external API weights not locally inspectable",
+        );
+        m0.model_bindings.push(ext_binding.clone());
+        let m0 = m0.with_computed_id();
+
+        let clear_libs_edit = SearchProgramEdit::ProofLibraryEdit {
+            add_refs: vec![],
+            remove_modules: vec!["WrelaIR".to_string()],
+        };
+        let cleared_prog = seed_prog
+            .apply_edit(&clear_libs_edit, &ceiling)
+            .expect("clear all prooflib_refs");
+        assert!(cleared_prog.prooflib_refs.is_empty());
+
+        let prop = ToolProposalRecord {
+            schema_version: TOOL_PROPOSAL_SCHEMA_VERSION.to_string(),
+            proposal_id: Digest::from_bytes([0u8; 32]),
+            proposer_generation_id: m0.generation_id,
+            target_contract_id: m0.tool_contract_id.clone(),
+            parent_generation_id: m0.generation_id,
+            objective_epoch: 1,
+            evaluator_epoch: 1,
+            payload: ProposalPayload::SearchProgramEditProposal {
+                base_program_digest: seed_prog.program_id,
+                edit: clear_libs_edit,
+                resulting_program: Box::new(cleared_prog),
+            },
+            recovery_point_digest: m0.recovery_point_digest,
+            reproducibility_mode: ReproducibilityMode::DeterministicDiscovery,
+            data_provenance: m0.data_provenance.clone(),
+        }
+        .with_computed_id();
+
+        let child = prop
+            .materialize_search_program_child(&MaterializeChildRequest {
+                parent: &m0,
+                base_program: &seed_prog,
+                supervisor_ceiling: &ceiling,
+                child_executable_digest: sha256(b"child.cleared.prooflib"),
+                new_ledger_digest: sha256(b"ledger.cleared.prooflib"),
+                certifying_generation_id: m0.certifying_generation_id,
+                certifying_basis_receipt_id: None,
+            })
+            .expect("materialize child clearing prooflib_refs");
+        assert_ne!(
+            child.prooflib_snapshot_digest, m0.prooflib_snapshot_digest,
+            "clearing non-empty prooflib_refs must produce a new prooflib_snapshot_digest"
+        );
+        assert_ne!(
+            child.prooflib_snapshot_digest,
+            Digest::from_bytes([0u8; 32])
+        );
+        assert!(
+            child.model_bindings.contains(&ext_binding),
+            "non-weight model_bindings from parent must be preserved on child"
+        );
+    }
+
+    // 4f. Reject local_digest: "" and cross-check is_external_provider vs ExternalInferenceAdapter!
+    {
+        let empty_digest_json = parse_json(
+            r#"{
+              "artifact_id": "bad_empty",
+              "role": "model_weights",
+              "local_digest": "",
+              "is_external_provider": false,
+              "provider_revision": null,
+              "sampling_settings": null,
+              "unavailable_internals_note": null
+            }"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            ModelArtifactBinding::from_json(&empty_digest_json),
+            Err(RecordError::InvalidField { field, .. }) if field == "local_digest"
+        ));
+
+        let mismatched_ext_json = parse_json(
+            r#"{
+              "artifact_id": "spoofed_weights",
+              "role": "model_weights",
+              "local_digest": null,
+              "is_external_provider": true,
+              "provider_revision": "rev-1",
+              "sampling_settings": "temp=0",
+              "unavailable_internals_note": "remote"
+            }"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            ModelArtifactBinding::from_json(&mismatched_ext_json),
+            Err(RecordError::InvalidField { field, .. }) if field == "is_external_provider"
+        ));
+
+        let mismatched_local_json = parse_json(
+            r#"{
+              "artifact_id": "local_claiming_ext_role",
+              "role": "external_inference_adapter",
+              "local_digest": "ce9247a0c7f9b47500e05e5481ac1a39e9f718f28ccf87084c7af78c01443d79",
+              "is_external_provider": false,
+              "provider_revision": null,
+              "sampling_settings": null,
+              "unavailable_internals_note": null
+            }"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            ModelArtifactBinding::from_json(&mismatched_local_json),
+            Err(RecordError::InvalidField { field, .. }) if field == "is_external_provider"
+        ));
+
+        // In-memory validate_lineage also rejects role/flag mismatch!
+        let mut ctx = rv64.to_context(&inv, SwitchPolicyMode::EmpiricalAllowed, 200, false);
+        let prover_id = rv64.admission.invoked_generation_ids[1];
+        ctx.generations
+            .get_mut(&prover_id)
+            .unwrap()
+            .model_bindings
+            .push(ModelArtifactBinding {
+                artifact_id: "spoofed_weights".to_string(),
+                role: ModelArtifactRole::ModelWeights,
+                local_digest: None,
+                is_external_provider: true,
+                provider_revision: Some("rev-1".to_string()),
+                sampling_settings: None,
+                unavailable_internals_note: Some(
+                    "pretending local weights are external".to_string(),
+                ),
+            });
+        let err = validate_lineage(&rv64.admission, &ctx).unwrap_err();
+        assert_eq!(err.rejection_boundary(), "lineage_artifact_digest_binding");
+        assert!(matches!(err, LineageError::UnboundArtifactDigest { .. }));
+    }
+
+    // 4g. SearchProgramData::validate MUST reject duplicate table_id and duplicate module_name!
+    {
+        let seed_prog =
+            SearchProgramData::from_json(root.req_object("seed_search_program").unwrap()).unwrap();
+        let mut dup_table = seed_prog.clone();
+        dup_table
+            .learned_weights
+            .push(seed_prog.learned_weights[0].clone());
+        dup_table.program_id = dup_table.compute_program_id();
+        assert!(matches!(
+            dup_table.validate(None),
+            Err(SearchProgramError::InvalidField { field, .. }) if field == "learned_weights"
+        ));
+
+        let mut dup_mod = seed_prog;
+        dup_mod.prooflib_refs.push(dup_mod.prooflib_refs[0].clone());
+        dup_mod.program_id = dup_mod.compute_program_id();
+        assert!(matches!(
+            dup_mod.validate(None),
+            Err(SearchProgramError::InvalidField { field, .. }) if field == "prooflib_refs"
+        ));
+    }
 }

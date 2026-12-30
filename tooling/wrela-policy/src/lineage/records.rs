@@ -182,14 +182,17 @@ impl ModelArtifactBinding {
         let local_digest = match v.get("local_digest") {
             None | Some(JsonValue::Null) => None,
             Some(JsonValue::Str(s)) => {
-                if s.is_empty() {
-                    None
-                } else {
-                    Some(Digest::from_hex(s).map_err(|e| RecordError::InvalidField {
+                if s.trim().is_empty() {
+                    return Err(RecordError::InvalidField {
                         field: "local_digest".to_string(),
-                        detail: e.to_string(),
-                    })?)
+                        detail: "must be 64-hex string or null (empty string is forbidden)"
+                            .to_string(),
+                    });
                 }
+                Some(Digest::from_hex(s).map_err(|e| RecordError::InvalidField {
+                    field: "local_digest".to_string(),
+                    detail: e.to_string(),
+                })?)
             }
             Some(_) => {
                 return Err(RecordError::InvalidField {
@@ -199,6 +202,15 @@ impl ModelArtifactBinding {
             }
         };
         let is_external_provider = req_bool(v, "is_external_provider")?;
+        if is_external_provider != (role == ModelArtifactRole::ExternalInferenceAdapter) {
+            return Err(RecordError::InvalidField {
+                field: "is_external_provider".to_string(),
+                detail: format!(
+                    "is_external_provider ({is_external_provider}) must match role '{}' (external_inference_adapter iff is_external_provider == true)",
+                    role.as_str()
+                ),
+            });
+        }
         let provider_revision = opt_str_from_json(v, "provider_revision")?;
         let sampling_settings = opt_str_from_json(v, "sampling_settings")?;
         let unavailable_internals_note = opt_str_from_json(v, "unavailable_internals_note")?;
@@ -821,8 +833,14 @@ impl ToolProposalRecord {
             });
         }
 
-        // Build model bindings for the child's learned weight tables + executable.
-        let mut model_bindings = Vec::new();
+        // Preserve non-weight bindings (e.g. external inference adapters, executables,
+        // prooflib snapshots) from parent and bind the child's learned weight tables.
+        let mut model_bindings: Vec<ModelArtifactBinding> = parent
+            .model_bindings
+            .iter()
+            .filter(|b| b.role != ModelArtifactRole::ModelWeights)
+            .cloned()
+            .collect();
         for wt in &resulting_program.learned_weights {
             model_bindings.push(ModelArtifactBinding::local(
                 wt.table_id.clone(),
@@ -831,25 +849,25 @@ impl ToolProposalRecord {
             ));
         }
 
-        // If the edit updated proof libraries, derive the new snapshot digest from the resulting refs.
-        let prooflib_snapshot_digest = if resulting_program.prooflib_refs.is_empty()
-            || resulting_program.prooflib_refs == base_program.prooflib_refs
-        {
-            parent.prooflib_snapshot_digest
-        } else {
-            let refs_json = JsonValue::Array(
-                resulting_program
-                    .prooflib_refs
-                    .iter()
-                    .map(ProoflibSnapshotRef::to_json)
-                    .collect(),
-            )
-            .to_canonical_string();
-            let mut h = Hasher::new();
-            h.update_domain("wrela.au.prooflib_snapshot.v1");
-            h.update_len_prefixed(refs_json.as_bytes());
-            h.finalize()
-        };
+        // If the edit updated proof libraries (including clearing all refs to empty),
+        // derive the new snapshot digest deterministically from the resulting refs.
+        let prooflib_snapshot_digest =
+            if resulting_program.prooflib_refs == base_program.prooflib_refs {
+                parent.prooflib_snapshot_digest
+            } else {
+                let refs_json = JsonValue::Array(
+                    resulting_program
+                        .prooflib_refs
+                        .iter()
+                        .map(ProoflibSnapshotRef::to_json)
+                        .collect(),
+                )
+                .to_canonical_string();
+                let mut h = Hasher::new();
+                h.update_domain("wrela.au.prooflib_snapshot.v1");
+                h.update_len_prefixed(refs_json.as_bytes());
+                h.finalize()
+            };
 
         let mut deps = parent.dependency_generation_ids.clone();
         if self.proposer_generation_id != parent.generation_id
@@ -1297,8 +1315,45 @@ pub enum SwitchPolicyError {
         evidence_epoch: u64,
         active_epoch: u64,
     },
+    DuplicateSwitchEvidence {
+        from_generation_id: Digest,
+        to_generation_id: Digest,
+    },
+    SelfTransition {
+        generation_id: Digest,
+    },
+    InvalidZeroDigest {
+        field: &'static str,
+    },
+    InvalidSwitchEndpoints {
+        from_generation_id: Digest,
+        to_generation_id: Digest,
+        detail: String,
+    },
     SelfEvaluatedCandidate {
         generation_id: Digest,
+    },
+    IncumbentSelfEvaluated {
+        generation_id: Digest,
+    },
+    MissingEvaluatorGeneration {
+        evaluator_generation_id: Digest,
+    },
+    UntrustedEvaluatorRole {
+        evaluator_generation_id: Digest,
+        contract_id: String,
+    },
+    EvaluatorEpochMismatch {
+        evaluator_generation_id: Digest,
+        evaluator_generation_epoch: u64,
+        evidence_epoch: u64,
+    },
+    ProvedCoreKernelMismatch {
+        expected: Digest,
+        actual: Digest,
+    },
+    ProvedUnknownBasisReceipt {
+        receipt_id: Digest,
     },
     ProvedHorizonExhausted,
     ProvedPreconditionsNotSatisfied,
@@ -1347,9 +1402,64 @@ impl fmt::Display for SwitchPolicyError {
                 f,
                 "stale evaluator epoch in switch evidence: evidence={evidence_epoch}, active={active_epoch}"
             ),
+            Self::DuplicateSwitchEvidence {
+                from_generation_id,
+                to_generation_id,
+            } => write!(
+                f,
+                "duplicate SwitchEvidenceRecord for transition {from_generation_id} -> {to_generation_id}"
+            ),
+            Self::SelfTransition { generation_id } => write!(
+                f,
+                "switch evidence cannot transition a generation {generation_id} to itself"
+            ),
+            Self::InvalidZeroDigest { field } => {
+                write!(f, "switch evidence field '{field}' cannot be all-zero")
+            }
+            Self::InvalidSwitchEndpoints {
+                from_generation_id,
+                to_generation_id,
+                detail,
+            } => write!(
+                f,
+                "invalid switch evidence endpoints {from_generation_id} -> {to_generation_id}: {detail}"
+            ),
             Self::SelfEvaluatedCandidate { generation_id } => write!(
                 f,
                 "evaluator independence violated: candidate generation {generation_id} evaluated itself"
+            ),
+            Self::IncumbentSelfEvaluated { generation_id } => write!(
+                f,
+                "evaluator independence violated: incumbent generation {generation_id} evaluated its own replacement"
+            ),
+            Self::MissingEvaluatorGeneration {
+                evaluator_generation_id,
+            } => write!(
+                f,
+                "empirical switch references missing independent evaluator generation {evaluator_generation_id}"
+            ),
+            Self::UntrustedEvaluatorRole {
+                evaluator_generation_id,
+                contract_id,
+            } => write!(
+                f,
+                "empirical switch evaluator {evaluator_generation_id} ('{contract_id}') cannot have role IsolatedProposer"
+            ),
+            Self::EvaluatorEpochMismatch {
+                evaluator_generation_id,
+                evaluator_generation_epoch,
+                evidence_epoch,
+            } => write!(
+                f,
+                "empirical switch evaluator {evaluator_generation_id} epoch ({evaluator_generation_epoch}) != evidence evaluator_epoch ({evidence_epoch})"
+            ),
+            Self::ProvedCoreKernelMismatch { expected, actual } => write!(
+                f,
+                "proved switch refused: core_kernel_id {actual} does not match inventory core_kernel_id {expected}"
+            ),
+            Self::ProvedUnknownBasisReceipt { receipt_id } => write!(
+                f,
+                "proved switch refused: incumbent_basis_receipt_id {receipt_id} is not in known_basis_receipts"
             ),
             Self::ProvedHorizonExhausted => {
                 f.write_str("proved switch refused: remaining_horizon is 0")
@@ -1400,6 +1510,22 @@ pub fn evaluate_switch_policy(
     active_evaluator_epoch: u64,
     evidence: &SwitchEvidenceRecord,
 ) -> Result<SwitchDecision, SwitchPolicyError> {
+    let zero = Digest::from_bytes([0u8; 32]);
+    if evidence.from_generation_id == zero {
+        return Err(SwitchPolicyError::InvalidZeroDigest {
+            field: "from_generation_id",
+        });
+    }
+    if evidence.to_generation_id == zero {
+        return Err(SwitchPolicyError::InvalidZeroDigest {
+            field: "to_generation_id",
+        });
+    }
+    if evidence.from_generation_id == evidence.to_generation_id {
+        return Err(SwitchPolicyError::SelfTransition {
+            generation_id: evidence.to_generation_id,
+        });
+    }
     let expected = evidence.compute_evidence_id();
     if evidence.evidence_id != expected {
         return Err(SwitchPolicyError::DigestMismatch {
@@ -1422,6 +1548,26 @@ pub fn evaluate_switch_policy(
 
     match &evidence.kind {
         SwitchEvidenceKind::ProvedSwitch(p) => {
+            if p.incumbent_basis_receipt_id == zero {
+                return Err(SwitchPolicyError::InvalidZeroDigest {
+                    field: "incumbent_basis_receipt_id",
+                });
+            }
+            if p.core_kernel_id == zero {
+                return Err(SwitchPolicyError::InvalidZeroDigest {
+                    field: "core_kernel_id",
+                });
+            }
+            if p.target_cone_id == zero {
+                return Err(SwitchPolicyError::InvalidZeroDigest {
+                    field: "target_cone_id",
+                });
+            }
+            if p.live_precondition_digest == zero {
+                return Err(SwitchPolicyError::InvalidZeroDigest {
+                    field: "live_precondition_digest",
+                });
+            }
             if p.remaining_horizon == 0 {
                 return Err(SwitchPolicyError::ProvedHorizonExhausted);
             }
@@ -1446,12 +1592,32 @@ pub fn evaluate_switch_policy(
                     to_generation_id: evidence.to_generation_id,
                 });
             }
+            if e.deployment_policy_id == zero {
+                return Err(SwitchPolicyError::InvalidZeroDigest {
+                    field: "deployment_policy_id",
+                });
+            }
+            if e.independent_evaluator_generation_id == zero {
+                return Err(SwitchPolicyError::InvalidZeroDigest {
+                    field: "independent_evaluator_generation_id",
+                });
+            }
+            if e.fresh_task_panel_digest == zero {
+                return Err(SwitchPolicyError::InvalidZeroDigest {
+                    field: "fresh_task_panel_digest",
+                });
+            }
             if !e.role_checks_passed {
                 return Err(SwitchPolicyError::EmpiricalRoleChecksFailed);
             }
             if e.independent_evaluator_generation_id == evidence.to_generation_id {
                 return Err(SwitchPolicyError::SelfEvaluatedCandidate {
                     generation_id: evidence.to_generation_id,
+                });
+            }
+            if e.independent_evaluator_generation_id == evidence.from_generation_id {
+                return Err(SwitchPolicyError::IncumbentSelfEvaluated {
+                    generation_id: evidence.from_generation_id,
                 });
             }
             if e.matched_compute_budget_units == 0 {

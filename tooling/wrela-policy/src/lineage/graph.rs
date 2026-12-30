@@ -18,10 +18,14 @@ use std::path::Path;
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::sha256::{Digest, Hasher};
 
-use super::inventory::{InventoryError, ToolRoleClass, ToolchainContractInventory};
+use super::inventory::{
+    InventoryError, ToolContract, ToolRoleClass, ToolchainContractInventory, TrustTier,
+    VerificationMode,
+};
 use super::records::{
-    RecordError, ReproducibilityMode, SwitchDecision, SwitchEvidenceRecord, SwitchPolicyError,
-    SwitchPolicyMode, ToolGenerationRecord, ToolImpactRecord, evaluate_switch_policy,
+    ModelArtifactRole, RecordError, ReproducibilityMode, SwitchDecision, SwitchEvidenceKind,
+    SwitchEvidenceRecord, SwitchPolicyError, SwitchPolicyMode, ToolGenerationRecord,
+    ToolImpactRecord, evaluate_switch_policy,
 };
 
 pub const ADMISSION_LINEAGE_SCHEMA_VERSION: &str = "wrela.au.admission_lineage.v1";
@@ -185,8 +189,10 @@ pub struct LineageValidationContext<'a> {
     pub min_empirical_gain_bps: i64,
     pub require_switch_evidence_for_non_seed: bool,
     pub known_basis_receipts: BTreeSet<Digest>,
-    /// Verified local SHA-256 digests keyed by artifact_id (for model weights)
-    /// or `generation_id` hex / `exec:<contract_id>` (for local executables).
+    /// Fail-closed verified local SHA-256 digests keyed by `artifact_id` or
+    /// `<contract_id>:<artifact_id>` (for local model/artifact bindings) and
+    /// `exec:<contract_id>`, `exec:<contract_id>:<generation_id>`, or
+    /// `exec:<generation_id>` (for non-pinned local executables).
     pub verified_local_digests: BTreeMap<String, Digest>,
 }
 
@@ -454,12 +460,34 @@ pub enum LineageError {
         generation_id: Digest,
         missing_certifier_id: Digest,
     },
+    ParentContractMismatch {
+        generation_id: Digest,
+        tool_contract_id: String,
+        parent_id: Digest,
+        parent_contract_id: String,
+    },
+    ImpactContractMismatch {
+        impact_id: Digest,
+        generation_id: Digest,
+        impact_contract_id: String,
+        generation_contract_id: String,
+    },
     StaleObjectiveEpoch {
         generation_id: Digest,
         generation_epoch: u64,
         active_epoch: u64,
     },
     StaleEvaluatorEpoch {
+        generation_id: Digest,
+        generation_epoch: u64,
+        active_epoch: u64,
+    },
+    FutureObjectiveEpoch {
+        generation_id: Digest,
+        generation_epoch: u64,
+        active_epoch: u64,
+    },
+    FutureEvaluatorEpoch {
         generation_id: Digest,
         generation_epoch: u64,
         active_epoch: u64,
@@ -519,14 +547,19 @@ impl LineageError {
             Self::MapKeyDigestMismatch { .. } | Self::GenerationIdMismatch { .. } => {
                 "lineage_digest_integrity"
             }
-            Self::UnknownToolContract { .. } => "toolchain_contract_lookup",
+            Self::UnknownToolContract { .. } | Self::ImpactContractMismatch { .. } => {
+                "toolchain_contract_lookup"
+            }
             Self::CycleDetected { .. } => "lineage_acyclic_dag",
             Self::MissingInvokedGeneration { .. }
             | Self::MissingParentGeneration { .. }
             | Self::MissingDependencyGeneration { .. }
-            | Self::MissingCertifyingGeneration { .. } => "lineage_parent_closure",
+            | Self::MissingCertifyingGeneration { .. }
+            | Self::ParentContractMismatch { .. } => "lineage_parent_closure",
             Self::StaleObjectiveEpoch { .. }
             | Self::StaleEvaluatorEpoch { .. }
+            | Self::FutureObjectiveEpoch { .. }
+            | Self::FutureEvaluatorEpoch { .. }
             | Self::EpochRegression { .. } => "lineage_epoch_freshness",
             Self::UnboundArtifactDigest { .. } | Self::FabricatedExternalModelDigest { .. } => {
                 "lineage_artifact_digest_binding"
@@ -606,6 +639,24 @@ impl fmt::Display for LineageError {
                 f,
                 "generation {generation_id} references missing certifying generation {missing_certifier_id}"
             ),
+            Self::ParentContractMismatch {
+                generation_id,
+                tool_contract_id,
+                parent_id,
+                parent_contract_id,
+            } => write!(
+                f,
+                "cross-contract parent forbidden: generation {generation_id} ('{tool_contract_id}') cannot have parent {parent_id} ('{parent_contract_id}')"
+            ),
+            Self::ImpactContractMismatch {
+                impact_id,
+                generation_id,
+                impact_contract_id,
+                generation_contract_id,
+            } => write!(
+                f,
+                "impact record {impact_id} claims tool_contract_id '{impact_contract_id}' for generation {generation_id}, but generation belongs to '{generation_contract_id}'"
+            ),
             Self::StaleObjectiveEpoch {
                 generation_id,
                 generation_epoch,
@@ -621,6 +672,22 @@ impl fmt::Display for LineageError {
             } => write!(
                 f,
                 "stale evaluator epoch on generation {generation_id}: generation={generation_epoch}, active={active_epoch}"
+            ),
+            Self::FutureObjectiveEpoch {
+                generation_id,
+                generation_epoch,
+                active_epoch,
+            } => write!(
+                f,
+                "future objective epoch on generation {generation_id}: generation={generation_epoch} > active={active_epoch}"
+            ),
+            Self::FutureEvaluatorEpoch {
+                generation_id,
+                generation_epoch,
+                active_epoch,
+            } => write!(
+                f,
+                "future evaluator epoch on generation {generation_id}: generation={generation_epoch} > active={active_epoch}"
             ),
             Self::EpochRegression {
                 child_id,
@@ -720,6 +787,44 @@ pub fn validate_lineage(
         }
     }
 
+    // 3b. Index all switch evidence by (from, to) fail-closed before DFS so duplicates
+    //     cannot silently overwrite earlier entries and evaluator edges participate in DFS.
+    let mut switch_by_edge: BTreeMap<(Digest, Digest), &SwitchEvidenceRecord> = BTreeMap::new();
+    for sw in &ctx.switch_evidence {
+        if sw.from_generation_id == zero {
+            return Err(LineageError::SwitchPolicyRejected(
+                SwitchPolicyError::InvalidZeroDigest {
+                    field: "from_generation_id",
+                },
+            ));
+        }
+        if sw.to_generation_id == zero {
+            return Err(LineageError::SwitchPolicyRejected(
+                SwitchPolicyError::InvalidZeroDigest {
+                    field: "to_generation_id",
+                },
+            ));
+        }
+        if sw.from_generation_id == sw.to_generation_id {
+            return Err(LineageError::SwitchPolicyRejected(
+                SwitchPolicyError::SelfTransition {
+                    generation_id: sw.to_generation_id,
+                },
+            ));
+        }
+        if switch_by_edge
+            .insert((sw.from_generation_id, sw.to_generation_id), sw)
+            .is_some()
+        {
+            return Err(LineageError::SwitchPolicyRejected(
+                SwitchPolicyError::DuplicateSwitchEvidence {
+                    from_generation_id: sw.from_generation_id,
+                    to_generation_id: sw.to_generation_id,
+                },
+            ));
+        }
+    }
+
     // 4. Verify all directly invoked generations exist.
     for &gid in &admission.invoked_generation_ids {
         if !ctx.generations.contains_key(&gid) {
@@ -730,8 +835,9 @@ pub fn validate_lineage(
     }
 
     // 5. Traverse reachable closure with explicit self-certification, missing-parent,
-    //    and 3-color DFS cycle detection producing deterministic topological order
-    //    (ancestors/dependencies/certifiers BEFORE dependents).
+    //    empirical-evaluator traversal, and 3-color DFS cycle detection producing
+    //    deterministic topological order (ancestors/dependencies/certifiers/evaluators
+    //    BEFORE dependents).
     let mut colors: BTreeMap<Digest, VisitColor> = BTreeMap::new();
     let mut stack: Vec<Digest> = Vec::new();
     let mut topo_order: Vec<Digest> = Vec::new();
@@ -741,6 +847,7 @@ pub fn validate_lineage(
         dfs_validate_topology(
             root,
             ctx,
+            &switch_by_edge,
             &mut colors,
             &mut stack,
             &mut topo_order,
@@ -748,22 +855,24 @@ pub fn validate_lineage(
         )?;
     }
 
+    // 5b. Compute active dependency closure (following dependency edges from invoked roots,
+    //     not historical parent edges) and active certifying/evaluator nodes so stale-epoch
+    //     checks cover active IsolatedProposer dependencies and active certifiers/evaluators
+    //     while allowing <= active_epoch reuse for historical parents and immutable snapshots.
+    let invoked_set: BTreeSet<Digest> = admission.invoked_generation_ids.iter().copied().collect();
+    let (active_dep_closure, active_cert_and_eval_set) =
+        compute_active_epoch_sets(&invoked_set, &switch_by_edge, ctx);
+
     // 6. Validate every reachable generation's contract, seed/checker certification,
     //    epochs, digest bindings, provenance isolation, and content-addressed ID integrity.
-    let invoked_set: BTreeSet<Digest> = admission.invoked_generation_ids.iter().copied().collect();
     let mut protected_basis_contracts = BTreeSet::new();
     let mut admitted_replaceable_contracts = BTreeSet::new();
     let mut isolated_proposer_contracts = BTreeSet::new();
     let mut reproducibility_modes = BTreeSet::new();
     let mut recovery_points = BTreeMap::new();
     let mut ordered_nodes = Vec::with_capacity(topo_order.len());
-
-    // Index switch evidence by (from, to) for fast lookup.
-    let mut switch_by_edge: BTreeMap<(Digest, Digest), &SwitchEvidenceRecord> = BTreeMap::new();
-    for sw in &ctx.switch_evidence {
-        switch_by_edge.insert((sw.from_generation_id, sw.to_generation_id), sw);
-    }
     let mut validated_switches = Vec::new();
+    let mut validated_switch_edges: BTreeSet<(Digest, Digest)> = BTreeSet::new();
 
     for &gid in &topo_order {
         let g = &ctx.generations[&gid];
@@ -774,8 +883,8 @@ pub fn validate_lineage(
             }
         })?;
 
-        // 6a. Self-certification & seed anchoring checks.
-        validate_independent_certification(g, contract.role, ctx)?;
+        // 6a. Self-certification, role eligibility, and ProtectedBasis seed anchoring checks.
+        validate_independent_certification(admission, g, contract, ctx)?;
 
         // 6b. ProtectedBasis cannot have autonomous parent->child switch edges.
         if contract.role == ToolRoleClass::ProtectedBasis && !g.is_seed_generation {
@@ -785,9 +894,18 @@ pub fn validate_lineage(
             });
         }
 
-        // 6c. Epoch freshness and parent->child monotonicity.
+        // 6c. Same-contract parent, parent->child monotonicity, future-epoch rejection,
+        //     and active-epoch freshness.
         if let Some(pid) = g.parent_generation_id {
             let parent = &ctx.generations[&pid];
+            if parent.tool_contract_id != g.tool_contract_id {
+                return Err(LineageError::ParentContractMismatch {
+                    generation_id: g.generation_id,
+                    tool_contract_id: g.tool_contract_id.clone(),
+                    parent_id: pid,
+                    parent_contract_id: parent.tool_contract_id.clone(),
+                });
+            }
             if g.objective_epoch < parent.objective_epoch {
                 return Err(LineageError::EpochRegression {
                     child_id: g.generation_id,
@@ -807,7 +925,26 @@ pub fn validate_lineage(
                 });
             }
         }
-        if invoked_set.contains(&gid) && contract.role != ToolRoleClass::ProtectedBasis {
+        if g.objective_epoch > ctx.active_objective_epoch {
+            return Err(LineageError::FutureObjectiveEpoch {
+                generation_id: g.generation_id,
+                generation_epoch: g.objective_epoch,
+                active_epoch: ctx.active_objective_epoch,
+            });
+        }
+        if g.evaluator_epoch > ctx.active_evaluator_epoch {
+            return Err(LineageError::FutureEvaluatorEpoch {
+                generation_id: g.generation_id,
+                generation_epoch: g.evaluator_epoch,
+                active_epoch: ctx.active_evaluator_epoch,
+            });
+        }
+        let requires_active_epoch = contract.role != ToolRoleClass::ProtectedBasis
+            && (invoked_set.contains(&gid)
+                || (active_dep_closure.contains(&gid)
+                    && contract.role == ToolRoleClass::IsolatedProposer)
+                || active_cert_and_eval_set.contains(&gid));
+        if requires_active_epoch {
             if g.objective_epoch != ctx.active_objective_epoch {
                 return Err(LineageError::StaleObjectiveEpoch {
                     generation_id: g.generation_id,
@@ -824,8 +961,8 @@ pub fn validate_lineage(
             }
         }
 
-        // 6d. Executable, model/weight, prooflib, ledger, and recovery digest bindings.
-        validate_artifact_digest_bindings(g, ctx)?;
+        // 6d. Fail-closed executable, model/weight, prooflib, ledger, and recovery digest bindings.
+        validate_artifact_digest_bindings(g, contract, ctx)?;
 
         // 6e. Data provenance privacy & evaluator isolation checks.
         if !g.data_provenance.public_only {
@@ -844,14 +981,13 @@ pub fn validate_lineage(
         // 6f. Switch evidence evaluation for parent->child transitions.
         if let Some(pid) = g.parent_generation_id {
             if let Some(sw) = switch_by_edge.get(&(pid, g.generation_id)) {
-                let decision = evaluate_switch_policy(
-                    ctx.switch_policy,
-                    ctx.min_empirical_gain_bps,
+                let decision = validate_switch_evidence_in_context(
+                    sw,
                     g.objective_epoch,
                     g.evaluator_epoch,
-                    sw,
-                )
-                .map_err(LineageError::SwitchPolicyRejected)?;
+                    ctx,
+                )?;
+                validated_switch_edges.insert((pid, g.generation_id));
                 validated_switches.push(decision);
             } else if ctx.require_switch_evidence_for_non_seed {
                 return Err(LineageError::MissingSwitchEvidence {
@@ -899,16 +1035,84 @@ pub fn validate_lineage(
         }
     }
 
-    // 7. Validate any supplied impact records referencing reachable generations.
-    let reachable_set: BTreeSet<Digest> = topo_order.iter().copied().collect();
+    // 6h. Validate EVERY remaining SwitchEvidenceRecord in ctx.switch_evidence fail-closed
+    //     so unreferenced, tampered, or evaluator-compromised switch records never bypass checks.
+    for sw in &ctx.switch_evidence {
+        if validated_switch_edges.contains(&(sw.from_generation_id, sw.to_generation_id)) {
+            continue;
+        }
+        let Some(from_gen) = ctx.generations.get(&sw.from_generation_id) else {
+            return Err(LineageError::SwitchPolicyRejected(
+                SwitchPolicyError::InvalidSwitchEndpoints {
+                    from_generation_id: sw.from_generation_id,
+                    to_generation_id: sw.to_generation_id,
+                    detail: "from_generation_id is absent from lineage graph".to_string(),
+                },
+            ));
+        };
+        let Some(to_gen) = ctx.generations.get(&sw.to_generation_id) else {
+            return Err(LineageError::SwitchPolicyRejected(
+                SwitchPolicyError::InvalidSwitchEndpoints {
+                    from_generation_id: sw.from_generation_id,
+                    to_generation_id: sw.to_generation_id,
+                    detail: "to_generation_id is absent from lineage graph".to_string(),
+                },
+            ));
+        };
+        if from_gen.tool_contract_id != to_gen.tool_contract_id {
+            return Err(LineageError::SwitchPolicyRejected(
+                SwitchPolicyError::InvalidSwitchEndpoints {
+                    from_generation_id: sw.from_generation_id,
+                    to_generation_id: sw.to_generation_id,
+                    detail: format!(
+                        "cross-contract switch evidence forbidden ('{}' -> '{}')",
+                        from_gen.tool_contract_id, to_gen.tool_contract_id
+                    ),
+                },
+            ));
+        }
+        validate_switch_evidence_in_context(
+            sw,
+            to_gen.objective_epoch,
+            to_gen.evaluator_epoch,
+            ctx,
+        )?;
+        if let SwitchEvidenceKind::EmpiricalSwitch(emp) = &sw.kind {
+            let mut tmp_colors = BTreeMap::new();
+            let mut tmp_stack = vec![sw.to_generation_id];
+            let mut tmp_topo = Vec::new();
+            let mut tmp_edges = 0usize;
+            tmp_colors.insert(sw.to_generation_id, VisitColor::Gray);
+            dfs_validate_topology(
+                emp.independent_evaluator_generation_id,
+                ctx,
+                &switch_by_edge,
+                &mut tmp_colors,
+                &mut tmp_stack,
+                &mut tmp_topo,
+                &mut tmp_edges,
+            )?;
+        }
+    }
+
+    // 7. Validate every supplied impact record, verifying contract existence and exact
+    //    generation->contract parity whenever the referenced generation exists.
     for imp in &ctx.impact_records {
         imp.validate().map_err(LineageError::RecordError)?;
-        if reachable_set.contains(&imp.generation_id)
-            && ctx.inventory.get(&imp.tool_contract_id).is_none()
-        {
+        if ctx.inventory.get(&imp.tool_contract_id).is_none() {
             return Err(LineageError::UnknownToolContract {
                 generation_id: imp.generation_id,
                 contract_id: imp.tool_contract_id.clone(),
+            });
+        }
+        if let Some(gen_rec) = ctx.generations.get(&imp.generation_id)
+            && imp.tool_contract_id != gen_rec.tool_contract_id
+        {
+            return Err(LineageError::ImpactContractMismatch {
+                impact_id: imp.impact_id,
+                generation_id: imp.generation_id,
+                impact_contract_id: imp.tool_contract_id.clone(),
+                generation_contract_id: gen_rec.tool_contract_id.clone(),
             });
         }
     }
@@ -998,12 +1202,142 @@ fn validate_admission_header(
             ),
         });
     }
+    if ctx.known_basis_receipts.contains(&zero) {
+        return Err(LineageError::InvalidAdmission {
+            detail: "known_basis_receipts must not contain an all-zero digest".to_string(),
+        });
+    }
     Ok(())
+}
+
+fn compute_active_epoch_sets(
+    invoked_set: &BTreeSet<Digest>,
+    switch_by_edge: &BTreeMap<(Digest, Digest), &SwitchEvidenceRecord>,
+    ctx: &LineageValidationContext<'_>,
+) -> (BTreeSet<Digest>, BTreeSet<Digest>) {
+    let mut active_dep_closure: BTreeSet<Digest> = BTreeSet::new();
+    let mut worklist: Vec<Digest> = invoked_set.iter().copied().collect();
+    while let Some(gid) = worklist.pop() {
+        if !active_dep_closure.insert(gid) {
+            continue;
+        }
+        if let Some(g) = ctx.generations.get(&gid) {
+            for &dep in &g.dependency_generation_ids {
+                if !active_dep_closure.contains(&dep) {
+                    worklist.push(dep);
+                }
+            }
+        }
+    }
+
+    let mut active_cert_and_eval_set: BTreeSet<Digest> = BTreeSet::new();
+    for &gid in &active_dep_closure {
+        let Some(g) = ctx.generations.get(&gid) else {
+            continue;
+        };
+        let is_active_subject = invoked_set.contains(&gid)
+            || ctx
+                .inventory
+                .get(&g.tool_contract_id)
+                .is_some_and(|c| c.role == ToolRoleClass::IsolatedProposer);
+        if !is_active_subject {
+            continue;
+        }
+        if let Some(cid) = g.certifying_generation_id {
+            active_cert_and_eval_set.insert(cid);
+        }
+        if let Some(pid) = g.parent_generation_id
+            && let Some(sw) = switch_by_edge.get(&(pid, gid))
+            && let SwitchEvidenceKind::EmpiricalSwitch(emp) = &sw.kind
+        {
+            active_cert_and_eval_set.insert(emp.independent_evaluator_generation_id);
+        }
+    }
+
+    (active_dep_closure, active_cert_and_eval_set)
+}
+
+fn validate_switch_evidence_in_context(
+    sw: &SwitchEvidenceRecord,
+    expected_objective_epoch: u64,
+    expected_evaluator_epoch: u64,
+    ctx: &LineageValidationContext<'_>,
+) -> Result<SwitchDecision, LineageError> {
+    let decision = evaluate_switch_policy(
+        ctx.switch_policy,
+        ctx.min_empirical_gain_bps,
+        expected_objective_epoch,
+        expected_evaluator_epoch,
+        sw,
+    )
+    .map_err(LineageError::SwitchPolicyRejected)?;
+
+    let zero = Digest::from_bytes([0u8; 32]);
+    match &sw.kind {
+        SwitchEvidenceKind::ProvedSwitch(p) => {
+            if p.core_kernel_id != ctx.inventory.core_kernel_id {
+                return Err(LineageError::SwitchPolicyRejected(
+                    SwitchPolicyError::ProvedCoreKernelMismatch {
+                        expected: ctx.inventory.core_kernel_id,
+                        actual: p.core_kernel_id,
+                    },
+                ));
+            }
+            if p.incumbent_basis_receipt_id == zero
+                || !ctx
+                    .known_basis_receipts
+                    .contains(&p.incumbent_basis_receipt_id)
+            {
+                return Err(LineageError::SwitchPolicyRejected(
+                    SwitchPolicyError::ProvedUnknownBasisReceipt {
+                        receipt_id: p.incumbent_basis_receipt_id,
+                    },
+                ));
+            }
+        }
+        SwitchEvidenceKind::EmpiricalSwitch(e) => {
+            let eval_id = e.independent_evaluator_generation_id;
+            let Some(eval_gen) = ctx.generations.get(&eval_id) else {
+                return Err(LineageError::SwitchPolicyRejected(
+                    SwitchPolicyError::MissingEvaluatorGeneration {
+                        evaluator_generation_id: eval_id,
+                    },
+                ));
+            };
+            let eval_contract = ctx
+                .inventory
+                .get(&eval_gen.tool_contract_id)
+                .ok_or_else(|| LineageError::UnknownToolContract {
+                    generation_id: eval_gen.generation_id,
+                    contract_id: eval_gen.tool_contract_id.clone(),
+                })?;
+            if eval_contract.role == ToolRoleClass::IsolatedProposer {
+                return Err(LineageError::SwitchPolicyRejected(
+                    SwitchPolicyError::UntrustedEvaluatorRole {
+                        evaluator_generation_id: eval_id,
+                        contract_id: eval_gen.tool_contract_id.clone(),
+                    },
+                ));
+            }
+            if eval_gen.evaluator_epoch != sw.evaluator_epoch {
+                return Err(LineageError::SwitchPolicyRejected(
+                    SwitchPolicyError::EvaluatorEpochMismatch {
+                        evaluator_generation_id: eval_id,
+                        evaluator_generation_epoch: eval_gen.evaluator_epoch,
+                        evidence_epoch: sw.evaluator_epoch,
+                    },
+                ));
+            }
+        }
+    }
+
+    Ok(decision)
 }
 
 fn dfs_validate_topology(
     gid: Digest,
     ctx: &LineageValidationContext<'_>,
+    switch_by_edge: &BTreeMap<(Digest, Digest), &SwitchEvidenceRecord>,
     colors: &mut BTreeMap<Digest, VisitColor>,
     stack: &mut Vec<Digest>,
     topo_order: &mut Vec<Digest>,
@@ -1072,7 +1406,15 @@ fn dfs_validate_topology(
                 missing_parent_id: Some(pid),
             });
         }
-        dfs_validate_topology(pid, ctx, colors, stack, topo_order, edge_count)?;
+        dfs_validate_topology(
+            pid,
+            ctx,
+            switch_by_edge,
+            colors,
+            stack,
+            topo_order,
+            edge_count,
+        )?;
     }
 
     // 2. Dependency edges
@@ -1089,7 +1431,15 @@ fn dfs_validate_topology(
                 missing_dependency_id: dep,
             });
         }
-        dfs_validate_topology(dep, ctx, colors, stack, topo_order, edge_count)?;
+        dfs_validate_topology(
+            dep,
+            ctx,
+            switch_by_edge,
+            colors,
+            stack,
+            topo_order,
+            edge_count,
+        )?;
     }
 
     // 3. Certifying generation edge (must be acyclic; a cycle through certifying_generation_id
@@ -1110,7 +1460,59 @@ fn dfs_validate_topology(
                 ),
             });
         }
-        dfs_validate_topology(cid, ctx, colors, stack, topo_order, edge_count)?;
+        dfs_validate_topology(
+            cid,
+            ctx,
+            switch_by_edge,
+            colors,
+            stack,
+            topo_order,
+            edge_count,
+        )?;
+    }
+
+    // 4. Independent evaluator edge for EmpiricalSwitch evidence (rejects missing
+    //    evaluators, direct self/incumbent evaluation, and indirect evaluator cycles).
+    if let Some(pid) = g.parent_generation_id
+        && let Some(sw) = switch_by_edge.get(&(pid, gid))
+        && let SwitchEvidenceKind::EmpiricalSwitch(emp) = &sw.kind
+    {
+        let eval_id = emp.independent_evaluator_generation_id;
+        let zero = Digest::from_bytes([0u8; 32]);
+        if eval_id == zero {
+            return Err(LineageError::SwitchPolicyRejected(
+                SwitchPolicyError::InvalidZeroDigest {
+                    field: "independent_evaluator_generation_id",
+                },
+            ));
+        }
+        if eval_id == gid {
+            return Err(LineageError::SwitchPolicyRejected(
+                SwitchPolicyError::SelfEvaluatedCandidate { generation_id: gid },
+            ));
+        }
+        if eval_id == pid {
+            return Err(LineageError::SwitchPolicyRejected(
+                SwitchPolicyError::IncumbentSelfEvaluated { generation_id: pid },
+            ));
+        }
+        if !ctx.generations.contains_key(&eval_id) {
+            return Err(LineageError::SwitchPolicyRejected(
+                SwitchPolicyError::MissingEvaluatorGeneration {
+                    evaluator_generation_id: eval_id,
+                },
+            ));
+        }
+        *edge_count += 1;
+        dfs_validate_topology(
+            eval_id,
+            ctx,
+            switch_by_edge,
+            colors,
+            stack,
+            topo_order,
+            edge_count,
+        )?;
     }
 
     stack.pop();
@@ -1119,40 +1521,201 @@ fn dfs_validate_topology(
     Ok(())
 }
 
-fn validate_independent_certification(
+fn validate_protected_basis_seed_anchor(
+    admission: &AdmissionLineageRecord,
     g: &ToolGenerationRecord,
-    role: ToolRoleClass,
+    contract: &ToolContract,
     ctx: &LineageValidationContext<'_>,
 ) -> Result<(), LineageError> {
-    if g.certifying_generation_id == Some(g.generation_id) {
-        return Err(LineageError::SelfCertifiedGeneration {
-            generation_id: g.generation_id,
-            detail: "generation cannot certify itself".to_string(),
-        });
+    match contract.tier {
+        TrustTier::Tier0A => {
+            let expected = contract
+                .current_realization_ref
+                .pinned_digest
+                .unwrap_or(ctx.inventory.core_kernel_id);
+            if g.executable_digest != expected {
+                return Err(LineageError::SelfCertifiedSeed {
+                    generation_id: g.generation_id,
+                    detail: format!(
+                        "Tier 0A ProtectedBasis seed '{}' executable_digest {} does not match pinned basis anchor {expected}",
+                        g.tool_contract_id, g.executable_digest
+                    ),
+                });
+            }
+        }
+        TrustTier::Tier0B => {
+            if admission.target_cone_modules.is_empty() {
+                return Err(LineageError::SelfCertifiedSeed {
+                    generation_id: g.generation_id,
+                    detail: format!(
+                        "Tier 0B ProtectedBasis seed '{}' cannot be anchored when admission.target_cone_modules is empty",
+                        g.tool_contract_id
+                    ),
+                });
+            }
+            if g.executable_digest != admission.target_cone_id {
+                return Err(LineageError::SelfCertifiedSeed {
+                    generation_id: g.generation_id,
+                    detail: format!(
+                        "Tier 0B ProtectedBasis seed '{}' executable_digest {} does not match admission.target_cone_id {}",
+                        g.tool_contract_id, g.executable_digest, admission.target_cone_id
+                    ),
+                });
+            }
+            if let Some(pinned) = contract.current_realization_ref.pinned_digest {
+                let exec_hex = g.executable_digest.to_hex();
+                let listed_in_trusted_cones = contract.trusted_inputs.iter().any(|ti| {
+                    ti.starts_with("target_cone_id:")
+                        && ti.rsplit(':').next() == Some(exec_hex.as_str())
+                });
+                if g.executable_digest != pinned && !listed_in_trusted_cones {
+                    return Err(LineageError::SelfCertifiedSeed {
+                        generation_id: g.generation_id,
+                        detail: format!(
+                            "Tier 0B ProtectedBasis seed '{}' executable_digest {} does not match pinned_digest {pinned} or any pinned target_cone_id in trusted_inputs",
+                            g.tool_contract_id, g.executable_digest
+                        ),
+                    });
+                }
+            }
+        }
+        TrustTier::Tier1 => {
+            if g.executable_digest != ctx.inventory.runtime_id {
+                return Err(LineageError::SelfCertifiedSeed {
+                    generation_id: g.generation_id,
+                    detail: format!(
+                        "Tier 1 ProtectedBasis seed '{}' executable_digest {} does not match inventory runtime_id {}",
+                        g.tool_contract_id, g.executable_digest, ctx.inventory.runtime_id
+                    ),
+                });
+            }
+            if let Some(pinned) = contract.current_realization_ref.pinned_digest
+                && g.executable_digest != pinned
+            {
+                return Err(LineageError::SelfCertifiedSeed {
+                    generation_id: g.generation_id,
+                    detail: format!(
+                        "Tier 1 ProtectedBasis seed '{}' executable_digest {} does not match pinned_digest {pinned}",
+                        g.tool_contract_id, g.executable_digest
+                    ),
+                });
+            }
+        }
+        _ => {
+            let Some(pinned) = contract.current_realization_ref.pinned_digest else {
+                return Err(LineageError::SelfCertifiedSeed {
+                    generation_id: g.generation_id,
+                    detail: format!(
+                        "ProtectedBasis seed '{}' has no pinned_digest anchor",
+                        g.tool_contract_id
+                    ),
+                });
+            };
+            if g.executable_digest != pinned {
+                return Err(LineageError::SelfCertifiedSeed {
+                    generation_id: g.generation_id,
+                    detail: format!(
+                        "ProtectedBasis seed '{}' executable_digest {} does not match pinned_digest {pinned}",
+                        g.tool_contract_id, g.executable_digest
+                    ),
+                });
+            }
+        }
     }
-    if let Some(rid) = g.certifying_basis_receipt_id
-        && (rid == g.generation_id || rid == g.executable_digest)
-    {
-        return Err(LineageError::SelfCertifiedSeed {
+    Ok(())
+}
+
+fn certification_error(g: &ToolGenerationRecord, detail: String) -> LineageError {
+    if g.is_seed_generation {
+        LineageError::SelfCertifiedSeed {
             generation_id: g.generation_id,
-            detail: "certifying_basis_receipt_id cannot equal generation_id or executable_digest"
-                .to_string(),
-        });
+            detail,
+        }
+    } else {
+        LineageError::SelfCertifiedGeneration {
+            generation_id: g.generation_id,
+            detail,
+        }
+    }
+}
+
+fn validate_independent_certification(
+    admission: &AdmissionLineageRecord,
+    g: &ToolGenerationRecord,
+    contract: &ToolContract,
+    ctx: &LineageValidationContext<'_>,
+) -> Result<(), LineageError> {
+    let zero = Digest::from_bytes([0u8; 32]);
+    if g.certifying_generation_id == Some(g.generation_id) {
+        return Err(certification_error(
+            g,
+            "generation cannot certify itself".to_string(),
+        ));
     }
 
-    if let Some(cid) = g.certifying_generation_id
-        && let Some(cert_gen) = ctx.generations.get(&cid)
-        && let Some(cert_contract) = ctx.inventory.get(&cert_gen.tool_contract_id)
-        && role == ToolRoleClass::AdmittedReplaceableImpl
-        && cert_contract.role == ToolRoleClass::IsolatedProposer
-    {
-        return Err(LineageError::SelfCertifiedGeneration {
-            generation_id: g.generation_id,
-            detail: format!(
-                "IsolatedProposer '{}' ({cid}) cannot act as an admission/certification root for AdmittedReplaceableImpl '{}'",
-                cert_gen.tool_contract_id, g.tool_contract_id
-            ),
-        });
+    // Fail closed whenever certifying_basis_receipt_id is present but unknown or self-referential,
+    // even if certifying_generation_id is also populated.
+    let mut has_known_basis_receipt = false;
+    if let Some(rid) = g.certifying_basis_receipt_id {
+        if rid == zero || rid == g.generation_id || rid == g.executable_digest {
+            return Err(certification_error(
+                g,
+                "certifying_basis_receipt_id cannot be zero or equal generation_id/executable_digest"
+                    .to_string(),
+            ));
+        }
+        if !ctx.known_basis_receipts.contains(&rid) {
+            return Err(certification_error(
+                g,
+                format!("certifying_basis_receipt_id {rid} is not in known_basis_receipts"),
+            ));
+        }
+        has_known_basis_receipt = true;
+    }
+
+    // Validate certifying_generation_id whenever present:
+    // - NEVER allow an IsolatedProposer to certify ANY generation (including another IsolatedProposer).
+    // - For VerificationMode::SixKernelSandboxedQuorum, require a ProtectedBasis certifier.
+    let mut has_independent_gen = false;
+    let mut has_basis_cert_gen = false;
+    if let Some(cid) = g.certifying_generation_id {
+        let Some(cert_gen) = ctx.generations.get(&cid) else {
+            return Err(LineageError::MissingCertifyingGeneration {
+                generation_id: g.generation_id,
+                missing_certifier_id: cid,
+            });
+        };
+        let cert_contract = ctx
+            .inventory
+            .get(&cert_gen.tool_contract_id)
+            .ok_or_else(|| LineageError::UnknownToolContract {
+                generation_id: cert_gen.generation_id,
+                contract_id: cert_gen.tool_contract_id.clone(),
+            })?;
+        if cert_contract.role == ToolRoleClass::IsolatedProposer {
+            return Err(certification_error(
+                g,
+                format!(
+                    "IsolatedProposer '{}' ({cid}) cannot certify any generation ('{}')",
+                    cert_gen.tool_contract_id, g.tool_contract_id
+                ),
+            ));
+        }
+        if contract.verification_mode == VerificationMode::SixKernelSandboxedQuorum
+            && cert_contract.role != ToolRoleClass::ProtectedBasis
+        {
+            return Err(certification_error(
+                g,
+                format!(
+                    "SixKernelSandboxedQuorum contract '{}' requires a ProtectedBasis certifier or known basis receipt, not '{}' ({:?})",
+                    g.tool_contract_id, cert_gen.tool_contract_id, cert_contract.role
+                ),
+            ));
+        }
+        has_independent_gen = true;
+        if cert_contract.role == ToolRoleClass::ProtectedBasis {
+            has_basis_cert_gen = true;
+        }
     }
 
     if g.is_seed_generation {
@@ -1162,19 +1725,21 @@ fn validate_independent_certification(
                 detail: "seed generation must have parent_generation_id = null".to_string(),
             });
         }
-        match role {
+        match contract.role {
             ToolRoleClass::ProtectedBasis => {
-                // ProtectedBasis seeds are anchored by the pinned repo identity (core_kernel_id / runtime_id / target_cone_id).
+                validate_protected_basis_seed_anchor(admission, g, contract, ctx)?;
                 Ok(())
             }
             ToolRoleClass::AdmittedReplaceableImpl | ToolRoleClass::IsolatedProposer => {
-                let has_independent_gen = g.certifying_generation_id.is_some_and(|cid| {
-                    cid != g.generation_id && ctx.generations.contains_key(&cid)
-                });
-                let has_known_basis_receipt = g
-                    .certifying_basis_receipt_id
-                    .is_some_and(|rid| ctx.known_basis_receipts.contains(&rid));
-                if !has_independent_gen && !has_known_basis_receipt {
+                if contract.verification_mode == VerificationMode::SixKernelSandboxedQuorum {
+                    if !has_basis_cert_gen && !has_known_basis_receipt {
+                        return Err(LineageError::SelfCertifiedSeed {
+                            generation_id: g.generation_id,
+                            detail: "SixKernelSandboxedQuorum seed must be certified by a ProtectedBasis generation or a known Tier 0A basis receipt"
+                                .to_string(),
+                        });
+                    }
+                } else if !has_independent_gen && !has_known_basis_receipt {
                     return Err(LineageError::SelfCertifiedSeed {
                         generation_id: g.generation_id,
                         detail: "non-basis seed generation must be certified by an independent earlier generation or a known Tier 0A basis receipt"
@@ -1184,15 +1749,16 @@ fn validate_independent_certification(
                 Ok(())
             }
         }
-    } else if role == ToolRoleClass::AdmittedReplaceableImpl {
-        // Non-seed AdmittedReplaceableImpl must be certified by an independent generation or known basis receipt.
-        let has_independent_gen = g
-            .certifying_generation_id
-            .is_some_and(|cid| cid != g.generation_id && ctx.generations.contains_key(&cid));
-        let has_known_basis_receipt = g
-            .certifying_basis_receipt_id
-            .is_some_and(|rid| ctx.known_basis_receipts.contains(&rid));
-        if !has_independent_gen && !has_known_basis_receipt {
+    } else if contract.role == ToolRoleClass::AdmittedReplaceableImpl {
+        if contract.verification_mode == VerificationMode::SixKernelSandboxedQuorum {
+            if !has_basis_cert_gen && !has_known_basis_receipt {
+                return Err(LineageError::SelfCertifiedGeneration {
+                    generation_id: g.generation_id,
+                    detail: "SixKernelSandboxedQuorum generation requires a ProtectedBasis certifying generation or known basis receipt"
+                        .to_string(),
+                });
+            }
+        } else if !has_independent_gen && !has_known_basis_receipt {
             return Err(LineageError::SelfCertifiedGeneration {
                 generation_id: g.generation_id,
                 detail: "AdmittedReplaceableImpl generation requires an independent certifying generation or known basis receipt"
@@ -1207,6 +1773,7 @@ fn validate_independent_certification(
 
 fn validate_artifact_digest_bindings(
     g: &ToolGenerationRecord,
+    contract: &ToolContract,
     ctx: &LineageValidationContext<'_>,
 ) -> Result<(), LineageError> {
     let zero = Digest::from_bytes([0u8; 32]);
@@ -1239,28 +1806,27 @@ fn validate_artifact_digest_bindings(
         });
     }
 
-    // Check optional verified_local_digests pins for this generation's executable.
-    let gen_exec_key = format!("exec:{}", g.generation_id.to_hex());
-    if let Some(&expected_exec) = ctx.verified_local_digests.get(&gen_exec_key)
-        && expected_exec != g.executable_digest
-    {
-        return Err(LineageError::UnboundArtifactDigest {
-            generation_id: g.generation_id,
-            artifact_id: gen_exec_key,
-            detail: format!(
-                "executable_digest {} does not match verified local digest {expected_exec}",
-                g.executable_digest
-            ),
-        });
-    }
-
-    // Check every model/weight binding.
+    // Check every model/weight/executable binding fail-closed.
+    let mut verified_exec_by_binding = false;
     for binding in &g.model_bindings {
         if binding.artifact_id.trim().is_empty() {
             return Err(LineageError::UnboundArtifactDigest {
                 generation_id: g.generation_id,
                 artifact_id: "<empty>".to_string(),
                 detail: "model binding artifact_id must be non-empty".to_string(),
+            });
+        }
+        if binding.is_external_provider
+            != (binding.role == ModelArtifactRole::ExternalInferenceAdapter)
+        {
+            return Err(LineageError::UnboundArtifactDigest {
+                generation_id: g.generation_id,
+                artifact_id: binding.artifact_id.clone(),
+                detail: format!(
+                    "is_external_provider ({}) must match role '{}' (external_inference_adapter iff is_external_provider == true)",
+                    binding.is_external_provider,
+                    binding.role.as_str()
+                ),
             });
         }
         if binding.is_external_provider {
@@ -1302,9 +1868,33 @@ fn validate_artifact_digest_bindings(
                     detail: "local model/artifact binding has all-zero digest".to_string(),
                 });
             }
-            if let Some(&verified_d) = ctx.verified_local_digests.get(&binding.artifact_id)
-                && verified_d != local_d
+            let scoped_key = format!("{}:{}", g.tool_contract_id, binding.artifact_id);
+            let scoped_val = ctx.verified_local_digests.get(&scoped_key).copied();
+            let unscoped_val = ctx
+                .verified_local_digests
+                .get(&binding.artifact_id)
+                .copied();
+            if let (Some(a), Some(b)) = (scoped_val, unscoped_val)
+                && a != b
             {
+                return Err(LineageError::UnboundArtifactDigest {
+                    generation_id: g.generation_id,
+                    artifact_id: binding.artifact_id.clone(),
+                    detail: format!(
+                        "conflicting verified_local_digests entries for '{scoped_key}' ({a}) and '{}' ({b})",
+                        binding.artifact_id
+                    ),
+                });
+            }
+            let Some(verified_d) = scoped_val.or(unscoped_val) else {
+                return Err(LineageError::UnboundArtifactDigest {
+                    generation_id: g.generation_id,
+                    artifact_id: binding.artifact_id.clone(),
+                    detail: "local model/artifact binding is absent from verified_local_digests (fail-closed)"
+                        .to_string(),
+                });
+            };
+            if verified_d != local_d {
                 return Err(LineageError::UnboundArtifactDigest {
                     generation_id: g.generation_id,
                     artifact_id: binding.artifact_id.clone(),
@@ -1313,7 +1903,96 @@ fn validate_artifact_digest_bindings(
                     ),
                 });
             }
+            if binding.role == ModelArtifactRole::Executable && local_d == g.executable_digest {
+                verified_exec_by_binding = true;
+            }
         }
+    }
+
+    // Fail-closed executable_digest verification against contract pinned_digest (for
+    // ProtectedBasis / pinned seeds) or verified_local_digests (not skippable by mutating
+    // generation_id).
+    let mut exec_verified = false;
+    if contract.role == ToolRoleClass::ProtectedBasis {
+        exec_verified = true;
+    }
+    if g.is_seed_generation
+        && let Some(pinned) = contract.current_realization_ref.pinned_digest
+    {
+        if contract.role != ToolRoleClass::ProtectedBasis && g.executable_digest != pinned {
+            return Err(LineageError::UnboundArtifactDigest {
+                generation_id: g.generation_id,
+                artifact_id: g.tool_contract_id.clone(),
+                detail: format!(
+                    "seed executable_digest {} does not match contract current_realization_ref.pinned_digest {pinned}",
+                    g.executable_digest
+                ),
+            });
+        }
+        exec_verified = true;
+    }
+
+    let contract_gen_key = format!("exec:{}:{}", g.tool_contract_id, g.generation_id.to_hex());
+    let gen_exec_key = format!("exec:{}", g.generation_id.to_hex());
+    let contract_exec_key = format!("exec:{}", g.tool_contract_id);
+    let mut specific_exec_pin = false;
+
+    if let Some(&expected_exec) = ctx.verified_local_digests.get(&contract_gen_key) {
+        if expected_exec != g.executable_digest {
+            return Err(LineageError::UnboundArtifactDigest {
+                generation_id: g.generation_id,
+                artifact_id: contract_gen_key,
+                detail: format!(
+                    "executable_digest {} does not match verified local digest {expected_exec}",
+                    g.executable_digest
+                ),
+            });
+        }
+        specific_exec_pin = true;
+        exec_verified = true;
+    }
+    if let Some(&expected_exec) = ctx.verified_local_digests.get(&gen_exec_key) {
+        if expected_exec != g.executable_digest {
+            return Err(LineageError::UnboundArtifactDigest {
+                generation_id: g.generation_id,
+                artifact_id: gen_exec_key,
+                detail: format!(
+                    "executable_digest {} does not match verified local digest {expected_exec}",
+                    g.executable_digest
+                ),
+            });
+        }
+        specific_exec_pin = true;
+        exec_verified = true;
+    }
+    if let Some(&expected_exec) = ctx.verified_local_digests.get(&contract_exec_key)
+        && (g.is_seed_generation || !specific_exec_pin)
+    {
+        if expected_exec != g.executable_digest {
+            return Err(LineageError::UnboundArtifactDigest {
+                generation_id: g.generation_id,
+                artifact_id: contract_exec_key,
+                detail: format!(
+                    "executable_digest {} does not match verified local digest {expected_exec}",
+                    g.executable_digest
+                ),
+            });
+        }
+        exec_verified = true;
+    }
+    if verified_exec_by_binding {
+        exec_verified = true;
+    }
+
+    if !exec_verified {
+        return Err(LineageError::UnboundArtifactDigest {
+            generation_id: g.generation_id,
+            artifact_id: contract_exec_key,
+            detail: format!(
+                "executable_digest {} for '{}' is neither contract-pinned nor registered in verified_local_digests (fail-closed)",
+                g.executable_digest, g.tool_contract_id
+            ),
+        });
     }
     Ok(())
 }

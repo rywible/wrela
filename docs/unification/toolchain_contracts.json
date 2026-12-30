@@ -97,7 +97,7 @@
         "path": "tcb/wrela-admit/src/canon_roundtrip.rs",
         "kind": "wrela_contract",
         "entry_point": "tcb/wrela-admit/src/canon_roundtrip.rs",
-        "pinned_digest": "457545665f4d83eeb01c225b3a8614d316fddfc75c61800a2eb98681e9506fa6"
+        "pinned_digest": "38cf493edb15a66b7e8412c32f25fd0f4ce0148ac67a695e9231e7783c8f5465"
       },
       "verification_mode": "offline_repo_review_and_clean_bootstrap",
       "replacement_authority": "offline_operator_adoption_only",
