@@ -138,15 +138,23 @@ fn all_58_repo_wrela_files_parse_cleanly() {
     );
 
     for path in &files {
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned();
         let src = fs::read_to_string(path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+        if rel.contains("unsupported_forbidden_float") {
+            assert!(
+                canonical::parse_canonical(src.as_bytes()).is_err(),
+                "intentional forbidden-float refusal fixture {rel} must fail canonical parsing"
+            );
+            continue;
+        }
         if canonical::is_canonical_source(src.as_bytes()) {
-            let _bundle = canonical::parse_canonical(src.as_bytes()).unwrap_or_else(|e| {
-                panic!(
-                    "canonical parser failed on {}: {e}",
-                    path.strip_prefix(&root).unwrap_or(path).display()
-                )
-            });
+            let _bundle = canonical::parse_canonical(src.as_bytes())
+                .unwrap_or_else(|e| panic!("canonical parser failed on {rel}: {e}"));
             continue;
         }
         if authoring::is_authoring_source(src.as_bytes()) {
