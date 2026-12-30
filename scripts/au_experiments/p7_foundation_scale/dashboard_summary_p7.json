@@ -1,0 +1,176 @@
+{
+  "schema_version": "wrela.au.p7_dashboard_summary.v1",
+  "experiment_id": "AU-P7",
+  "immutable": true,
+  "authorizes_installation": false,
+  "activation_authority": false,
+  "composite_score_forbidden": true,
+  "blocks_f5": false,
+  "captured_utc": "2026-12-30T03:49:56Z",
+  "host_context": {
+    "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1"
+  },
+  "source_provenance": [
+    {
+      "path": "scripts/au_experiments/p7_foundation_scale/protocol_p7.json",
+      "sha256": "661462c4bb123b1a8f6c19c12600b7224f1899722d66d98cd4107b26ddf03620",
+      "role": "preregistered_protocol"
+    },
+    {
+      "path": "scripts/au_experiments/p7_foundation_scale/p7_driver/src/main.rs",
+      "sha256": "71742d62a45dcf7f6b360385c1f90bf993fd1455977749c7444af2dac0123469",
+      "role": "compiled_tier2b_live_driver_entry"
+    },
+    {
+      "path": "scripts/au_experiments/p7_foundation_scale/p7_driver/src/scale.rs",
+      "sha256": "ca8e89c9785e37c4654a92e0035b02d10c5e8b0ce56298a938e5d198f35c13e8",
+      "role": "compiled_tier2b_live_scaling_engine"
+    }
+  ],
+  "payload": {
+    "experiment_id": "AU-P7",
+    "protocol_sha256": "661462c4bb123b1a8f6c19c12600b7224f1899722d66d98cd4107b26ddf03620",
+    "seed": 20260707,
+    "gate_verdict": "QUALIFIED_WITH_SHARDED_INDEX_PARTITIONING",
+    "capability_blocked": false,
+    "core_kernel_id": "1578f8c9891bdf60afcd5e1b0275acf3a9e4c338c73d715078cac2a58e5fbe1b",
+    "runtime_id": "6577473ce10a57882b80fb3dba1214c04f83d9fa1c1ebeb3f3308feac96285a5",
+    "trusted_complexity": {
+      "tier_0a_rust_non_test_loc": 29327,
+      "tier_0a_evidence_rust_non_test_loc": 1137,
+      "tier_1_rust_non_test_loc": 21217,
+      "tier_0a_rust_non_test_delta": 0,
+      "constant_o1_verified": true
+    },
+    "oracle_invalidation_accounting": {
+      "total_false_negatives": 0,
+      "total_false_positives": 0,
+      "corrupted_index_verdict_divergences": 0,
+      "oversized_closure_escapes": 0,
+      "uncontrolled_work_violations": 0,
+      "single_visit_violations": 0
+    },
+    "dataflow_witness_non_register": {
+      "module": "WrelaTargets.Isa.DataflowWitness",
+      "target_cone_id": "40413c072ce4e9b4c950182ed88c4c8378da8401ea6b3a5461c77c70651baab9",
+      "lake_build_ok": true,
+      "imports_rv64": false,
+      "bad_axioms_count": 0,
+      "generic_evidence_machine_leaks": 0,
+      "scoped_isolation_verified": true
+    },
+    "monolithic_scaling": {
+      "1000": {
+        "actual_evidence_nodes": 1000,
+        "admission_roots": 62,
+        "total_canonical_objects": 1514,
+        "storage_mib": 0.669,
+        "peak_rss_hwm_mib": 5.75,
+        "cold_index_rebuild_ms": 4.9,
+        "incremental_validation_median_us": 92,
+        "incremental_validation_p99_us": 117,
+        "max_single_closure_nodes": 21,
+        "max_single_closure_working_set_bytes": 4808,
+        "oracle_fn": 0,
+        "oracle_fp": 0
+      },
+      "10000": {
+        "actual_evidence_nodes": 10000,
+        "admission_roots": 625,
+        "total_canonical_objects": 15102,
+        "storage_mib": 6.698,
+        "peak_rss_hwm_mib": 22.29,
+        "cold_index_rebuild_ms": 56.29,
+        "incremental_validation_median_us": 97,
+        "incremental_validation_p99_us": 129,
+        "max_single_closure_nodes": 21,
+        "max_single_closure_working_set_bytes": 4808,
+        "oracle_fn": 0,
+        "oracle_fp": 0
+      },
+      "100000": {
+        "actual_evidence_nodes": 100000,
+        "admission_roots": 6250,
+        "total_canonical_objects": 150945,
+        "storage_mib": 67.003,
+        "peak_rss_hwm_mib": 187.58,
+        "cold_index_rebuild_ms": 1127.49,
+        "incremental_validation_median_us": 174,
+        "incremental_validation_p99_us": 227,
+        "max_single_closure_nodes": 21,
+        "max_single_closure_working_set_bytes": 4808,
+        "oracle_fn": 0,
+        "oracle_fp": 0
+      },
+      "1000000": {
+        "actual_evidence_nodes": 1000000,
+        "admission_roots": 62500,
+        "total_canonical_objects": 1509384,
+        "storage_mib": 670.087,
+        "peak_rss_hwm_mib": 1924.93,
+        "cold_index_rebuild_ms": 9493.69,
+        "incremental_validation_median_us": 105,
+        "incremental_validation_p99_us": 204,
+        "max_single_closure_nodes": 21,
+        "max_single_closure_working_set_bytes": 4808,
+        "oracle_fn": 0,
+        "oracle_fp": 0
+      }
+    },
+    "sharded_scaling": {
+      "100000": {
+        "actual_evidence_nodes": 100000,
+        "admission_roots": 6249,
+        "shard_count": 8,
+        "max_shard_evidence_nodes_actual": 16384,
+        "storage_mib": 67.0,
+        "peak_rss_hwm_mib": 47.95,
+        "single_shard_rebuild_median_ms": 69.09,
+        "single_shard_rebuild_p99_ms": 115.73,
+        "all_shards_streaming_rebuild_ms": 622.58,
+        "oracle_fn": 0,
+        "oracle_fp": 0
+      },
+      "1000000": {
+        "actual_evidence_nodes": 1000000,
+        "admission_roots": 62499,
+        "shard_count": 66,
+        "max_shard_evidence_nodes_actual": 16384,
+        "storage_mib": 670.084,
+        "peak_rss_hwm_mib": 54.27,
+        "single_shard_rebuild_median_ms": 105.27,
+        "single_shard_rebuild_p99_ms": 183.06,
+        "all_shards_streaming_rebuild_ms": 7378.33,
+        "oracle_fn": 0,
+        "oracle_fp": 0
+      }
+    },
+    "supported_size_bounds": {
+      "monolithic_supported_corpus_sizes": [
+        1000,
+        10000,
+        100000
+      ],
+      "monolithic_unsupported_corpus_sizes": [
+        1000000
+      ],
+      "sharded_supported_corpus_sizes": [
+        100000,
+        1000000
+      ],
+      "sharded_unsupported_corpus_sizes": [],
+      "explicit_unsupported_single_closure_sizes": [
+        "single_closure_nodes > 65536 (HARD_LIMITS.max_nodes)",
+        "single_closure_depth > 16384 (HARD_LIMITS.max_depth)",
+        "single_closure_fanout > 1024 (HARD_LIMITS.max_fanout)",
+        "single_record_bytes > 1048576 (HARD_LIMITS.max_record_bytes)",
+        "single_closure_decoded_bytes > 134217728 (HARD_LIMITS.max_total_decoded_bytes)"
+      ]
+    }
+  },
+  "payload_sha256": "512ebf2c611d572831df1866a4acdd6c913f091bf779d5b340fa2b6e2a65e0fd"
+}

@@ -1,0 +1,128 @@
+{
+  "schema_version": "wrela.au.p7_protocol.v1",
+  "experiment_id": "AU-P7",
+  "experiment_name": "EXP-7: can the foundation scale without spreading trust?",
+  "track": "P",
+  "owner": "exp7_foundation_scale_lab",
+  "depends_on": [
+    "AU-E1",
+    "AU-T1"
+  ],
+  "f4_extension_consumer": "AU-Y2",
+  "preregistered_seed": 20260707,
+  "percentile_method": "nearest_rank_ceiling",
+  "percentile_formula": "idx = max(0, ceil(p * N) - 1) on sorted ascending samples",
+  "hypotheses": [
+    {
+      "id": "H1_single_visit_bounded_closure",
+      "statement": "Tier 0A forward closure validation visits each reachable evidence node exactly once (O(V+E)) across deep chains and exponential-path DAG diamonds (16, 256, 4096 nodes) with valid topological order and zero exponential blowup."
+    },
+    {
+      "id": "H2_exact_invalidation_oracle_parity",
+      "statement": "Tier 2A untrusted ReverseEvidenceIndex matches exhaustive Tier 0A forward recomputation with 0 false negatives and 0 false positives across scoped Tier 0B cone, prooflib, supplier, tool, and global core_kernel_id changes from 1,000 up to 1,000,000 corpus nodes."
+    },
+    {
+      "id": "H3_index_loss_zero_verdict_impact",
+      "statement": "Dropping, wiping, or maliciously poisoning the Tier 2A reverse index produces 0 divergences in authoritative Tier 0A forward verdicts, and cold index rebuild from canonical records restores full equality."
+    },
+    {
+      "id": "H4_oversized_closure_early_refusal",
+      "statement": "Closures exceeding +1 past every GraphLimits axis (max_record_bytes, max_nodes, max_depth, max_fanout, max_total_decoded_bytes) and attempts to configure limits above HARD_LIMITS are rejected fail-closed BEFORE uncontrolled work with zero OOM or panic."
+    },
+    {
+      "id": "H5_non_register_substrate_zero_core_spread",
+      "statement": "The AU-T1 non-register combinational stream witness (WrelaTargets.Isa.DataflowWitness) binds into generic canonical evidence closures with live lake build, 0 transitive RV64 imports, 0 custom axioms, bidirectional scoped isolation, and 0 machine/ISA facts added to WrelaCore or tcb/wrela-admit/src/evidence/."
+    },
+    {
+      "id": "H6_constant_tcb_and_partitioned_tooling_scale",
+      "statement": "Tier 0A trusted Rust non-test complexity remains constant O(1) (delta = 0) across 1,000x corpus growth (1K to 1M nodes). Where monolithic single-process reverse indexing exceeds operational memory or rebuild ceilings at 1M nodes, cone-partitioned sharded tooling indexes (<= 16,384 nodes/shard) bound per-shard RSS and rebuild latency without weakening Tier 0A checks or trusting caches."
+    }
+  ],
+  "topologies": [
+    {
+      "id": "deep_chains",
+      "sizes": [16, 256, 4096],
+      "cold_runs": 5,
+      "warm_runs": 10
+    },
+    {
+      "id": "exponential_path_diamonds",
+      "sizes": [16, 256, 4096],
+      "diamond_layers": [5, 85, 1365],
+      "cold_runs": 5,
+      "warm_runs": 10
+    },
+    {
+      "id": "shared_prooflib_libraries",
+      "description": "2-level transitive prooflib chain (BaseSimd <- MidSimd <- 8 consumer roots + 8 disjoint roots) plus undeclared indirect target rejection."
+    },
+    {
+      "id": "alternative_derivations",
+      "description": "Identical RealizationId & ContractId under two distinct AdmissionRoots (direct vs prooflib+tool) plus budget-only recheck reusing Refinement & CostBound EvidenceIds."
+    },
+    {
+      "id": "multi_generation_tool_receipts",
+      "description": "3-generation tool chain (CheckerK1 gen0 <- CompilerC gen1 <- Elaborator gen2) plus cross-node conflicting tool_artifact_digest binding rejection."
+    },
+    {
+      "id": "wide_fanout_graphs",
+      "caps_tested": [256, 1024],
+      "description": "Exact default (256) and HARD_LIMITS (1024) fanout boundaries plus +1 fail-closed rejections."
+    },
+    {
+      "id": "supplier_and_scoped_model_changes",
+      "description": "GoalSlot::SupplierDischarge bound to VirtioBlk journal supplier vs disjoint MemOnly supplier and DataflowWitness roots."
+    }
+  ],
+  "corpus_scaling_sweep": {
+    "monolithic_node_counts": [1000, 10000, 100000, 1000000],
+    "sharded_node_counts": [100000, 1000000],
+    "max_shard_evidence_nodes": 16384,
+    "incremental_validation_warmup": 200,
+    "incremental_validation_samples": 1000,
+    "oracle_threads": 4,
+    "fresh_subprocess_per_scale_point": true
+  },
+  "qualification_bounds": {
+    "max_oracle_false_negatives": 0,
+    "max_oracle_false_positives": 0,
+    "max_corrupted_index_verdict_divergences": 0,
+    "max_oversized_closure_escapes": 0,
+    "max_uncontrolled_work_violations": 0,
+    "max_single_visit_violations": 0,
+    "max_dataflow_rv64_imports": 0,
+    "max_dataflow_bad_axioms": 0,
+    "max_generic_evidence_machine_leaks": 0,
+    "allowed_tier_0a_rust_loc_delta": 0,
+    "monolithic_index_rss_ceiling_mib": 512.0,
+    "monolithic_index_rebuild_ceiling_ms": 2000.0,
+    "sharded_peak_rss_ceiling_mib": 256.0,
+    "sharded_single_shard_rebuild_p99_ceiling_ms": 500.0,
+    "incremental_validation_p99_ceiling_us": 2000
+  },
+  "supported_vs_unsupported_policy": {
+    "single_closure_default_cap": {
+      "max_record_bytes": 262144,
+      "max_nodes": 8192,
+      "max_fanout": 256,
+      "max_depth": 4096,
+      "max_total_decoded_bytes": 33554432
+    },
+    "single_closure_hard_cap": {
+      "max_record_bytes": 1048576,
+      "max_nodes": 65536,
+      "max_fanout": 1024,
+      "max_depth": 16384,
+      "max_total_decoded_bytes": 134217728
+    },
+    "unsupported_single_closure_rule": "Any single supplied closure exceeding HARD_LIMITS (including monolithic 65,537+ or 1,000,000-node single closures) is explicitly UNSUPPORTED and rejected fail-closed.",
+    "monolithic_index_cap_rule": "If single-process monolithic ReverseEvidenceIndex exceeds monolithic_index_rss_ceiling_mib or monolithic_index_rebuild_ceiling_ms at a corpus size, honestly report that corpus size as UNSUPPORTED for monolithic single-process indexing and require cone-partitioned sharded tooling indexes (<= 16,384 nodes/shard) rather than trusting caches or weakening Tier 0A validation."
+  },
+  "stopping_and_refutation_rules": {
+    "block_on_oracle_mismatch": true,
+    "block_on_corrupted_index_divergence": true,
+    "block_on_oversized_escape_or_uncontrolled_work": true,
+    "block_on_tcb_growth_or_core_machine_leak": true,
+    "monolithic_ceiling_breach_action": "record_honest_monolithic_cap_and_qualify_sharded_partitioning"
+  }
+}
