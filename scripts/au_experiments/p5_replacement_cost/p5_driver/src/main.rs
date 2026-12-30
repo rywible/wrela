@@ -38,8 +38,9 @@ use wrela_serve_core::{
     ReplacementMeta, RepresentationCodec, ResidentDeltaStore, ResidentExecutionMode,
     ResidentRunnerConfig, ResidentServiceSession, ResidentSnapshot, ResumeBinding,
     SecretHandoffMeta, SecretMask, SwapCrashPoint, SwapRecoveryOutcome, TemporalMonitor,
-    TemporalOutcome, WarmResidentRunner, atomic_write_private, clock_monitor_path, delta_wal_path,
-    encode_canonical_map_delta, import_checkpoint_atomic, local_rv64_resident_engine_available,
+    TemporalOutcome, WarmResidentRunner, atomic_write_private, clock_monitor_path,
+    decode_canonical_map_delta, delta_wal_path, encode_canonical_map_delta,
+    import_checkpoint_atomic, local_rv64_resident_engine_available,
     local_wasm_resident_engine_available, outbox_wal_path, recover_interrupted_replacement,
     recover_resident_store, secret_handoff_path, secret_state_path, swap_journal_path,
     swap_meta_path,
@@ -114,14 +115,22 @@ fn digest_tag(tag: &str) -> Digest {
     sha256(tag.as_bytes())
 }
 
+fn binary_payload_has_secret_canary(bytes: &[u8], canaries: &[u64]) -> bool {
+    canaries.iter().any(|&c| {
+        let le = c.to_le_bytes();
+        let be = c.to_be_bytes();
+        bytes.windows(8).any(|w| w == le || w == be)
+    })
+}
+
 fn percentile_us(samples: &[u64], pct_num: usize, pct_den: usize) -> u64 {
-    if samples.is_empty() {
+    if samples.is_empty() || pct_den == 0 {
         return 0;
     }
     let mut s = samples.to_vec();
     s.sort_unstable();
-    let idx = (s.len().saturating_sub(1) * pct_num) / pct_den;
-    s[idx]
+    let rank = (s.len() * pct_num).div_ceil(pct_den);
+    s[rank.saturating_sub(1).min(s.len() - 1)]
 }
 
 fn mean_us(samples: &[u64]) -> u64 {
@@ -890,8 +899,63 @@ impl ModeStats {
     }
 }
 
-fn stateless_contract_eval(x: u64, k: u64) -> u64 {
-    (x.wrapping_mul(6_364_136_223_846_793_005u64) ^ k) & 0xFFFF_FFFFu64
+const STATELESS_MIX_MUL: u64 = 6_364_136_223_846_793_005u64;
+
+/// Direct 64-bit scalar implementation (realization 0: `rv64im_v0`).
+fn stateless_eval_scalar_u64(x: u64, k: u64) -> u64 {
+    (x.wrapping_mul(STATELESS_MIX_MUL) ^ k) & 0xFFFF_FFFFu64
+}
+
+/// Independent 16-bit split-limb schoolbook multiply (realization 1: `wasm_int_v0`).
+fn stateless_eval_limbs_u16(x: u64, k: u64) -> u64 {
+    let a = (x & 0xFFFF_FFFF) as u32;
+    let b = (STATELESS_MIX_MUL & 0xFFFF_FFFF) as u32;
+    let a_lo = a & 0xFFFF;
+    let a_hi = a >> 16;
+    let b_lo = b & 0xFFFF;
+    let b_hi = b >> 16;
+    let low = a_lo.wrapping_mul(b_lo);
+    let cross = a_lo
+        .wrapping_mul(b_hi)
+        .wrapping_add(a_hi.wrapping_mul(b_lo));
+    let prod = low.wrapping_add(cross << 16);
+    u64::from(prod ^ (k as u32))
+}
+
+/// Independent bit-serial shift-and-add implementation (realization 2: `wasm_simd128_v0`).
+fn stateless_eval_shift_add(x: u64, k: u64) -> u64 {
+    let a = (x & 0xFFFF_FFFF) as u32;
+    let b = (STATELESS_MIX_MUL & 0xFFFF_FFFF) as u32;
+    let mut acc = 0u32;
+    for bit in 0..32u32 {
+        if ((b >> bit) & 1) != 0 {
+            acc = acc.wrapping_add(a.wrapping_shl(bit));
+        }
+    }
+    u64::from(acc ^ (k as u32))
+}
+
+/// Independent 8-bit byte-limb convolution implementation (realization 3: `rv64im_v1`).
+fn stateless_eval_limbs_u8(x: u64, k: u64) -> u64 {
+    let a = ((x & 0xFFFF_FFFF) as u32).to_le_bytes();
+    let b = ((STATELESS_MIX_MUL & 0xFFFF_FFFF) as u32).to_le_bytes();
+    let mut acc = 0u32;
+    for (i, &ai) in a.iter().enumerate() {
+        for (j, &bj) in b.iter().enumerate().take(4 - i) {
+            let term = u32::from(ai) * u32::from(bj);
+            acc = acc.wrapping_add(term << ((i + j) * 8));
+        }
+    }
+    u64::from(acc ^ (k as u32))
+}
+
+fn stateless_eval_realization(real_idx: usize, x: u64, k: u64) -> u64 {
+    match real_idx % 4 {
+        0 => stateless_eval_scalar_u64(x, k),
+        1 => stateless_eval_limbs_u16(x, k),
+        2 => stateless_eval_shift_add(x, k),
+        _ => stateless_eval_limbs_u8(x, k),
+    }
 }
 
 fn run_witness_stateless(
@@ -917,7 +981,7 @@ fn run_witness_stateless(
         let next_real = (active_real + 1 + (rng.range(3) as usize)) % realizations.len();
         let x_in = rng.next_u64() & 0xFFFF_FFFF;
         let k_in = rng.next_u64() & 0xFFFF;
-        let pre_out = stateless_contract_eval(x_in, k_in);
+        let pre_out = stateless_eval_realization(active_real, x_in, k_in);
 
         // ~20% negative/stale/unsupported cuts interleaved deterministically
         let neg_kind = if step % 5 == 4 {
@@ -1011,7 +1075,9 @@ fn run_witness_stateless(
             continue;
         }
 
-        // Execute real transfer according to mode (periodic real atomic fsync to measure live IO cost).
+        // Use per-mode counter so ALL 4 transfer modes persist on disk at identical 5% cadence
+        // (eliminates step % 20 vs step % 4 modulo-aliasing).
+        let persist = st.successful_transfers.is_multiple_of(20);
         let xfer_bytes: u64 = match mode {
             TransferMode::CodeOnly => {
                 // Pointer/metadata rebind only (zero business state copy).
@@ -1025,17 +1091,17 @@ fn run_witness_stateless(
                     sequence_num: (step as u64) + 1,
                 };
                 let b = meta.to_json().to_canonical_string().into_bytes();
-                if step % 20 == 0 {
+                if persist {
                     atomic_write_private(&dir.join("code_only.meta"), &b)?;
                 }
                 b.len() as u64
             }
             TransferMode::Direct => {
-                let mut buf = Vec::with_capacity(64);
+                let mut buf = Vec::with_capacity(48);
                 buf.extend_from_slice(desc.new_realization.as_bytes());
                 buf.extend_from_slice(&(active_epoch + 1).to_le_bytes());
                 buf.extend_from_slice(&((step as u64) + 1).to_le_bytes());
-                if step % 20 == 0 {
+                if persist {
                     atomic_write_private(&dir.join("direct.bin"), &buf)?;
                 }
                 buf.len() as u64
@@ -1054,7 +1120,7 @@ fn run_witness_stateless(
                     SecretHandoffMeta::default(),
                 )?;
                 let b = cp.to_json().to_canonical_string().into_bytes();
-                if step % 20 == 0 {
+                if persist {
                     atomic_write_private(&dir.join("canonical.cp.json"), &b)?;
                 }
                 b.len() as u64
@@ -1071,7 +1137,7 @@ fn run_witness_stateless(
                     sequence_num: (step as u64) + 1,
                 };
                 let b = meta.to_json().to_canonical_string().into_bytes();
-                if step % 20 == 0 {
+                if persist {
                     atomic_write_private(&dir.join("incremental.meta"), &b)?;
                 }
                 b.len() as u64
@@ -1079,8 +1145,9 @@ fn run_witness_stateless(
         };
         let elapsed_us = t0.elapsed().as_micros() as u64;
 
-        // Mixed-history contract check: continuation on new realization matches stateless contract.
-        let post_out = stateless_contract_eval(x_in, k_in);
+        // Mixed-history contract check: continuation evaluated via independent target realization
+        // implementation (`next_real != active_real`) must match pre-cut output exactly.
+        let post_out = stateless_eval_realization(next_real, x_in, k_in);
         if post_out != pre_out {
             st.contract_mismatches += 1;
         }
@@ -1159,23 +1226,40 @@ fn run_witness_stateful_collection(
     let mut per_mode: BTreeMap<&'static str, ModeStats> = BTreeMap::new();
     let mut refusal_reasons: BTreeMap<String, u64> = BTreeMap::new();
     let mut seat_mask: u64 = 0;
+    let mut shadow_seat_mask: u64 = 0;
+    let mut seat_delta_log: Vec<[u8; CANONICAL_MAP_DELTA_BYTES]> = Vec::new();
     let mut cur_codec = BuiltinReprCodec::Bitset64;
     let mut active_epoch = 1u64;
     let mut active_seq = 1u64;
     let mut one_way_refusals_verified = 0u64;
 
     for step in 0..transitions {
-        // Mutate bounded seat set (book lowest free or release an occupied seat).
+        active_seq += 1;
+        // Mutate bounded seat set (book lowest free or release an occupied seat) and record
+        // exact canonical map delta frames for incremental shadow catch-up.
         if rng.range(10) < 6 && seat_mask != u64::MAX {
             let lowest_free = (!seat_mask).trailing_zeros();
             if lowest_free < 64 {
                 seat_mask |= 1u64 << lowest_free;
+                seat_delta_log.push(encode_canonical_map_delta(
+                    RESIDENT_DEFAULT_SCHEMA_VERSION,
+                    active_epoch as u32,
+                    active_seq as u32,
+                    u64::from(lowest_free),
+                    1,
+                ));
             }
         } else if seat_mask != 0 {
             let bit = rng.range(64);
             seat_mask &= !(1u64 << bit);
+            seat_delta_log.push(encode_canonical_map_delta(
+                RESIDENT_DEFAULT_SCHEMA_VERSION,
+                active_epoch as u32,
+                active_seq as u32,
+                bit,
+                0,
+            ));
         }
-        active_seq += 1;
 
         let mode = ALL_TRANSFER_MODES[step % 4];
         let next_codec = match (step / 8) % 3 {
@@ -1340,23 +1424,44 @@ fn run_witness_stateful_collection(
             continue;
         }
 
-        // Execute REAL codec translation & canonical checkpoint verification!
+        // Execute REAL codec translation, ReplacementMeta persistence, and delta decode catch-up!
         let src_words = encode_seats_repr(cur_codec, seat_mask);
         let dst_len = match next_codec {
             BuiltinReprCodec::SortedSet64 => 65,
             _ => 3,
         };
+        let persist = st.successful_transfers.is_multiple_of(20);
         let (reconstructed_mask, xfer_bytes): (u64, u64) = match eff_mode {
             TransferMode::CodeOnly => {
-                // Same representation rebind only (zero state copy).
-                let b = desc.to_canonical_bytes();
-                (seat_mask, b.len() as u64)
+                // Same-representation pointer/metadata rebind only (zero business state copy).
+                let meta = ReplacementMeta {
+                    format: wrela_serve_core::REPLACEMENT_META_FORMAT.into(),
+                    behavior_id: bid,
+                    active_receipt_id: desc.new_realization,
+                    active_target: "rv64im".into(),
+                    active_repr: next_codec.as_str().into(),
+                    epoch: active_epoch + 1,
+                    sequence_num: active_seq,
+                };
+                let mb = meta.to_json().to_canonical_string().into_bytes();
+                if persist {
+                    let meta_path = dir.join("seats.code_only.meta");
+                    atomic_write_private(&meta_path, &mb)?;
+                    let raw_meta = fs::read_to_string(&meta_path).map_err(|e| e.to_string())?;
+                    let parsed = ReplacementMeta::from_json(
+                        &parse_json(&raw_meta).map_err(|e| format!("parse seats meta: {e}"))?,
+                    )?;
+                    if parsed.epoch != active_epoch + 1 || parsed.sequence_num != active_seq {
+                        st.obligation_violations += 1;
+                    }
+                }
+                (seat_mask, mb.len() as u64)
             }
             TransferMode::Direct => {
                 // Direct pairwise binary state image between source and target layout.
                 let dst_words = encode_seats_repr(next_codec, seat_mask);
                 let byte_len = (dst_words.len() * 8) as u64;
-                if step % 25 == 0 {
+                if persist {
                     let raw: Vec<u8> = dst_words.iter().flat_map(|w| w.to_le_bytes()).collect();
                     atomic_write_private(&dir.join("direct_seats.bin"), &raw)?;
                 }
@@ -1399,7 +1504,7 @@ fn run_witness_stateful_collection(
                 )?;
                 cp.validate_monotonic_swap(bid, &schema_fields, active_epoch, active_seq)?;
                 let cp_bytes = cp.to_json().to_canonical_string().into_bytes();
-                if step % 25 == 0 {
+                if persist {
                     atomic_write_private(&dir.join("seats.cp.json"), &cp_bytes)?;
                 }
                 let imported = import_codec.import_public(&cp.canonical_state, dst_len)?;
@@ -1417,18 +1522,54 @@ fn run_witness_stateful_collection(
                 (mask_out, cp_bytes.len() as u64)
             }
             TransferMode::Incremental => {
-                // Single delta frame + verification of shadow representation parity.
-                let delta = encode_canonical_map_delta(
-                    RESIDENT_DEFAULT_SCHEMA_VERSION,
-                    active_epoch as u32,
-                    active_seq as u32,
-                    active_seq,
-                    seat_mask,
-                );
-                if step % 25 == 0 {
-                    atomic_write_private(&dir.join("seats.delta"), &delta)?;
+                // Serialize accumulated canonical map delta frames, optionally fsync+read back,
+                // then ACTUALLY decode every frame via `decode_canonical_map_delta` and apply it
+                // onto the separate `shadow_seat_mask` state!
+                let mut frame_bytes =
+                    Vec::with_capacity(seat_delta_log.len() * CANONICAL_MAP_DELTA_BYTES);
+                for frame in &seat_delta_log {
+                    frame_bytes.extend_from_slice(frame);
                 }
-                (seat_mask, (delta.len() + 48) as u64)
+                let wire_bytes = if persist {
+                    let delta_path = dir.join("seats.delta");
+                    atomic_write_private(&delta_path, &frame_bytes)?;
+                    fs::read(&delta_path).map_err(|e| e.to_string())?
+                } else {
+                    frame_bytes
+                };
+                let (chunks, rem) = wire_bytes.as_chunks::<CANONICAL_MAP_DELTA_BYTES>();
+                if !rem.is_empty() {
+                    return Err(format!(
+                        "corrupt incremental seat delta length: {}",
+                        wire_bytes.len()
+                    ));
+                }
+                for chunk in chunks {
+                    let decoded = decode_canonical_map_delta(chunk)
+                        .map_err(|e| format!("decode seat delta: {e}"))?;
+                    if decoded.key >= 64 {
+                        return Err(format!("seat delta key out of range: {}", decoded.key));
+                    }
+                    match decoded.val {
+                        Some(1) => shadow_seat_mask |= 1u64 << decoded.key,
+                        Some(0) | None => shadow_seat_mask &= !(1u64 << decoded.key),
+                        Some(other) => return Err(format!("invalid seat delta value: {other}")),
+                    }
+                }
+                seat_delta_log.clear();
+                let dst_words = encode_seats_repr(next_codec, shadow_seat_mask);
+                let mask_out = match next_codec {
+                    BuiltinReprCodec::SortedSet64 => {
+                        let len = dst_words[0] as usize;
+                        let mut m = 0u64;
+                        for &s in &dst_words[1..1 + len] {
+                            m |= 1u64 << s;
+                        }
+                        m
+                    }
+                    _ => dst_words[0],
+                };
+                (mask_out, wire_bytes.len() as u64)
             }
         };
         let elapsed_us = t0.elapsed().as_micros() as u64;
@@ -1491,6 +1632,8 @@ fn run_witness_durable_payment_lease(
     let schema_oneway = digest_tag("p5:w3:booking_lease_oneway:v2");
 
     let mut balances: [u64; 4] = [1000, 1000, 1000, 1000];
+    let mut shadow_balances: [u64; 4] = balances;
+    let mut pending_balance_deltas: Vec<[u8; CANONICAL_MAP_DELTA_BYTES]> = Vec::new();
     let mut wal = OutboxWal::empty(bid);
     let mut dispatched_effect_seqs: BTreeSet<u64> = BTreeSet::new();
     let mut committed_effect_seqs: BTreeSet<u64> = BTreeSet::new();
@@ -1542,13 +1685,30 @@ fn run_witness_durable_payment_lease(
 
     for step in 0..transitions {
         // Advance booking state + durable outbox + 5-tick lease clock.
-        let src_acc = (rng.range(4)) as usize;
+        let mut src_acc = (rng.range(4)) as usize;
+        if balances[src_acc] == 0 {
+            src_acc = (0..4).find(|&i| balances[i] > 0).unwrap_or(0);
+        }
         let dst_acc = (src_acc + 1 + (rng.range(3) as usize)) % 4;
         let amt = (rng.range(50) + 1).min(balances[src_acc]);
         active_seq += 1;
         if amt > 0 {
             balances[src_acc] -= amt;
             balances[dst_acc] += amt;
+            pending_balance_deltas.push(encode_canonical_map_delta(
+                RESIDENT_DEFAULT_SCHEMA_VERSION,
+                active_epoch as u32,
+                active_seq as u32,
+                src_acc as u64,
+                balances[src_acc],
+            ));
+            pending_balance_deltas.push(encode_canonical_map_delta(
+                RESIDENT_DEFAULT_SCHEMA_VERSION,
+                active_epoch as u32,
+                active_seq as u32,
+                dst_acc as u64,
+                balances[dst_acc],
+            ));
             committed_effect_seqs.insert(active_seq);
             wal.upsert_entry(OutboxEntry {
                 seq: active_seq,
@@ -1600,6 +1760,19 @@ fn run_witness_durable_payment_lease(
         let mode = ALL_TRANSFER_MODES[(step + (step / 16)) % 4];
         // probabilistic_secret, quiescent) and negative/adversarial cuts (~28%).
         let scenario = step % 16;
+
+        // Explicitly drain outbox WAL BEFORE declaring a `Quiescent` cut (`scenario 3 | 7`)
+        // so `Quiescent` cuts genuinely have empty `wal.entries`!
+        if matches!(scenario, 3 | 7) {
+            for entry in wal.entries.drain(..) {
+                if !dispatched_effect_seqs.insert(entry.seq) {
+                    per_mode
+                        .entry(mode.as_str())
+                        .or_default()
+                        .obligation_violations += 1;
+                }
+            }
+        }
         let (
             cut_class,
             eff_mode,
@@ -1897,65 +2070,292 @@ fn run_witness_durable_payment_lease(
             }
         };
 
-        // Build REAL canonical checkpoint with clock monitor + 0600 secret handoff!
-        let cm_snap = monitor.to_snapshot();
-        let cp = CanonicalCheckpoint::build(
-            bid,
-            desc.old_realization,
-            "rv64im".into(),
-            "direct".into(),
-            schema_fields.clone(),
-            vec![CanonicalStateField {
-                name: "durable_words".into(),
-                value: CanonicalValue::Words(balances.to_vec()),
-            }],
-            active_epoch,
-            active_seq,
-            wal.entries.clone(),
-            SecretHandoffMeta {
-                has_secret_fields: true,
-                secret_word_count: 2,
-                secret_blob_sha256: Some(secret_digest),
-            },
-        )?
-        .with_clock_monitor(cm_snap)?;
-
-        let cp_bytes = cp.to_json().to_canonical_string().into_bytes();
-        // Verify ZERO secret canary leakage in public checkpoint!
-        if assert_secret_canary_free(&cp_bytes, &pol.secret_canaries).is_err() {
-            st.secret_leaks += 1;
+        if cut_class == CutClass::Quiescent && !wal.entries.is_empty() {
             st.obligation_violations += 1;
         }
-        if step % 25 == 0 {
-            atomic_write_private(&dir.join("booking.cp.json"), &cp_bytes)?;
-            secret_blob.save_private_0600(&secret_handoff_file)?;
-            let loaded_sec = OpaqueSecretBlob::load_private_0600(&secret_handoff_file, 2)?;
-            if loaded_sec.sha256() != secret_digest {
-                st.obligation_violations += 1;
+
+        // Dispatch genuinely distinct transfer paths per `TransferMode` with uniform per-mode
+        // persistence cadence (5% real disk fsync per mode).
+        let mode_done_count = st.successful_transfers + st.drain_then_transfer_success;
+        let persist = mode_done_count.is_multiple_of(20);
+        let xfer_bytes: u64 = match eff_mode {
+            TransferMode::CodeOnly => {
+                // Fenced pointer/epoch metadata rebind ONLY (never serializes business state!).
+                if !wal.entries.is_empty() {
+                    st.obligation_violations += 1;
+                }
+                let meta = ReplacementMeta {
+                    format: wrela_serve_core::REPLACEMENT_META_FORMAT.into(),
+                    behavior_id: bid,
+                    active_receipt_id: desc.new_realization,
+                    active_target: "wasm_int".into(),
+                    active_repr: "direct".into(),
+                    epoch: active_epoch + 1,
+                    sequence_num: active_seq,
+                };
+                let meta_bytes = meta.to_json().to_canonical_string().into_bytes();
+                if assert_secret_canary_free(&meta_bytes, &pol.secret_canaries).is_err() {
+                    st.secret_leaks += 1;
+                    st.obligation_violations += 1;
+                }
+                if persist {
+                    let meta_path = dir.join("booking.code_only.meta");
+                    atomic_write_private(&meta_path, &meta_bytes)?;
+                    let raw_meta = fs::read_to_string(&meta_path).map_err(|e| e.to_string())?;
+                    let parsed = ReplacementMeta::from_json(
+                        &parse_json(&raw_meta).map_err(|e| format!("parse seats meta: {e}"))?,
+                    )?;
+                    if parsed.epoch != active_epoch + 1 || parsed.sequence_num != active_seq {
+                        st.obligation_violations += 1;
+                    }
+                }
+                meta_bytes.len() as u64
             }
-        }
-        // Reconstruct TemporalMonitor from checkpoint snapshot and verify exact remaining ticks!
-        let imported_cm = cp
-            .clock_monitor
-            .as_ref()
-            .ok_or("missing clock_monitor in checkpoint")?;
-        let restored_mon = TemporalMonitor::from_snapshot(imported_cm)?;
-        if cut_class == CutClass::LeaseConcurrent {
-            let active_ob = restored_mon
-                .active_obligations()
-                .iter()
-                .find(|o| o.correlation_id == lease_corr_id);
-            let restored_rem = active_ob.map_or(0, |o| {
-                o.deadline_tick
-                    .saturating_sub(restored_mon.clock().last_tick)
-            });
-            if restored_rem != remaining_ticks {
-                st.obligation_violations += 1;
-                st.contract_mismatches += 1;
-            } else if lease_elapsed == 4 && restored_rem == 1 {
-                lease_4_of_5_exact_preserved += 1;
+            TransferMode::Direct => {
+                // Compact pairwise binary transfer payload (no CanonicalCheckpoint JSON envelope).
+                let active_ob = monitor
+                    .active_obligations()
+                    .iter()
+                    .find(|o| o.correlation_id == lease_corr_id);
+                let deadline_tick = active_ob.map_or(0, |o| o.deadline_tick);
+                let last_tick = monitor.clock().last_tick;
+
+                let mut payload = Vec::with_capacity(116 + wal.entries.len() * 32);
+                payload.extend_from_slice(&(active_epoch + 1).to_le_bytes());
+                payload.extend_from_slice(&active_seq.to_le_bytes());
+                for &b in &balances {
+                    payload.extend_from_slice(&b.to_le_bytes());
+                }
+                payload.extend_from_slice(&lease_corr_id.to_le_bytes());
+                payload.extend_from_slice(&deadline_tick.to_le_bytes());
+                payload.extend_from_slice(&last_tick.to_le_bytes());
+                payload.extend_from_slice(secret_digest.as_bytes());
+                payload.extend_from_slice(&(wal.entries.len() as u32).to_le_bytes());
+                for e in &wal.entries {
+                    payload.extend_from_slice(&e.seq.to_le_bytes());
+                    let args = e
+                        .effects
+                        .first()
+                        .map(|fx| fx.args.as_slice())
+                        .unwrap_or(&[]);
+                    payload.extend_from_slice(&args.first().copied().unwrap_or(0).to_le_bytes());
+                    payload.extend_from_slice(&args.get(1).copied().unwrap_or(0).to_le_bytes());
+                    payload.extend_from_slice(&args.get(2).copied().unwrap_or(0).to_le_bytes());
+                }
+                if binary_payload_has_secret_canary(&payload, &pol.secret_canaries) {
+                    st.secret_leaks += 1;
+                    st.obligation_violations += 1;
+                }
+                let wire = if persist {
+                    let bin_path = dir.join("booking.direct.bin");
+                    atomic_write_private(&bin_path, &payload)?;
+                    if cut_class == CutClass::ProbabilisticSecret {
+                        secret_blob.save_private_0600(&secret_handoff_file)?;
+                        let loaded_sec =
+                            OpaqueSecretBlob::load_private_0600(&secret_handoff_file, 2)?;
+                        if loaded_sec.sha256() != secret_digest {
+                            st.obligation_violations += 1;
+                        }
+                    }
+                    fs::read(&bin_path).map_err(|e| e.to_string())?
+                } else {
+                    payload
+                };
+                // Decode pairwise binary payload and verify exact balances + remaining lease ticks.
+                let mut decoded_bal = [0u64; 4];
+                for (idx, slot) in decoded_bal.iter_mut().enumerate() {
+                    let off = 16 + idx * 8;
+                    *slot = u64::from_le_bytes(wire[off..off + 8].try_into().unwrap());
+                }
+                let dec_deadline = u64::from_le_bytes(wire[56..64].try_into().unwrap());
+                let dec_last_tick = u64::from_le_bytes(wire[64..72].try_into().unwrap());
+                if decoded_bal != balances || decoded_bal.iter().sum::<u64>() != 4000 {
+                    st.contract_mismatches += 1;
+                    st.obligation_violations += 1;
+                }
+                if cut_class == CutClass::LeaseConcurrent {
+                    let restored_rem = dec_deadline.saturating_sub(dec_last_tick);
+                    if restored_rem != remaining_ticks {
+                        st.obligation_violations += 1;
+                        st.contract_mismatches += 1;
+                    } else if lease_elapsed == 4 && restored_rem == 1 {
+                        lease_4_of_5_exact_preserved += 1;
+                    }
+                }
+                let sec_bytes = if cut_class == CutClass::ProbabilisticSecret {
+                    secret_blob.byte_len() as u64
+                } else {
+                    0
+                };
+                wire.len() as u64 + sec_bytes
             }
-        }
+            TransferMode::Canonical => {
+                // Full `CanonicalCheckpoint::build` + JSON interchange + `TemporalMonitor` snapshot
+                // + 0600 `OpaqueSecretBlob` handoff.
+                let cm_snap = monitor.to_snapshot();
+                let cp = CanonicalCheckpoint::build(
+                    bid,
+                    desc.old_realization,
+                    "rv64im".into(),
+                    "direct".into(),
+                    schema_fields.clone(),
+                    vec![CanonicalStateField {
+                        name: "durable_words".into(),
+                        value: CanonicalValue::Words(balances.to_vec()),
+                    }],
+                    active_epoch,
+                    active_seq,
+                    wal.entries.clone(),
+                    SecretHandoffMeta {
+                        has_secret_fields: true,
+                        secret_word_count: 2,
+                        secret_blob_sha256: Some(secret_digest),
+                    },
+                )?
+                .with_clock_monitor(cm_snap)?;
+
+                let cp_bytes = cp.to_json().to_canonical_string().into_bytes();
+                if assert_secret_canary_free(&cp_bytes, &pol.secret_canaries).is_err() {
+                    st.secret_leaks += 1;
+                    st.obligation_violations += 1;
+                }
+                if persist {
+                    let cp_path = dir.join("booking.cp.json");
+                    atomic_write_private(&cp_path, &cp_bytes)?;
+                    let verified_cp = CanonicalCheckpoint::load_and_verify(&cp_path)?;
+                    if verified_cp.checkpoint_sha256 != cp.checkpoint_sha256 {
+                        st.obligation_violations += 1;
+                    }
+                    secret_blob.save_private_0600(&secret_handoff_file)?;
+                    let loaded_sec = OpaqueSecretBlob::load_private_0600(&secret_handoff_file, 2)?;
+                    if loaded_sec.sha256() != secret_digest {
+                        st.obligation_violations += 1;
+                    }
+                }
+                let imported_cm = cp
+                    .clock_monitor
+                    .as_ref()
+                    .ok_or("missing clock_monitor in checkpoint")?;
+                let restored_mon = TemporalMonitor::from_snapshot(imported_cm)?;
+                if cut_class == CutClass::LeaseConcurrent {
+                    let active_ob = restored_mon
+                        .active_obligations()
+                        .iter()
+                        .find(|o| o.correlation_id == lease_corr_id);
+                    let restored_rem = active_ob.map_or(0, |o| {
+                        o.deadline_tick
+                            .saturating_sub(restored_mon.clock().last_tick)
+                    });
+                    if restored_rem != remaining_ticks {
+                        st.obligation_violations += 1;
+                        st.contract_mismatches += 1;
+                    } else if lease_elapsed == 4 && restored_rem == 1 {
+                        lease_4_of_5_exact_preserved += 1;
+                    }
+                }
+                cp_bytes.len() as u64 + secret_blob.byte_len() as u64
+            }
+            TransferMode::Incremental => {
+                // Shadow state + canonical map delta log catch-up + compact obligation header.
+                let mut delta_wire =
+                    Vec::with_capacity(pending_balance_deltas.len() * CANONICAL_MAP_DELTA_BYTES);
+                for frame in &pending_balance_deltas {
+                    delta_wire.extend_from_slice(frame);
+                }
+                let obl_meta_bytes = if cut_class == CutClass::LeaseConcurrent {
+                    monitor
+                        .to_snapshot()
+                        .to_json()
+                        .to_canonical_string()
+                        .into_bytes()
+                } else {
+                    let meta = ReplacementMeta {
+                        format: wrela_serve_core::REPLACEMENT_META_FORMAT.into(),
+                        behavior_id: bid,
+                        active_receipt_id: desc.new_realization,
+                        active_target: "wasm_int".into(),
+                        active_repr: "direct_inc".into(),
+                        epoch: active_epoch + 1,
+                        sequence_num: active_seq,
+                    };
+                    meta.to_json().to_canonical_string().into_bytes()
+                };
+                if binary_payload_has_secret_canary(&delta_wire, &pol.secret_canaries)
+                    || assert_secret_canary_free(&obl_meta_bytes, &pol.secret_canaries).is_err()
+                {
+                    st.secret_leaks += 1;
+                    st.obligation_violations += 1;
+                }
+                let wire_bytes = if persist {
+                    let delta_path = dir.join("booking.inc.delta");
+                    atomic_write_private(&delta_path, &delta_wire)?;
+                    if cut_class == CutClass::ProbabilisticSecret {
+                        secret_blob.save_private_0600(&secret_handoff_file)?;
+                        let loaded_sec =
+                            OpaqueSecretBlob::load_private_0600(&secret_handoff_file, 2)?;
+                        if loaded_sec.sha256() != secret_digest {
+                            st.obligation_violations += 1;
+                        }
+                    }
+                    fs::read(&delta_path).map_err(|e| e.to_string())?
+                } else {
+                    delta_wire
+                };
+                let (chunks, rem) = wire_bytes.as_chunks::<CANONICAL_MAP_DELTA_BYTES>();
+                if !rem.is_empty() {
+                    return Err(format!(
+                        "corrupt incremental booking delta length: {}",
+                        wire_bytes.len()
+                    ));
+                }
+                for chunk in chunks {
+                    let decoded = decode_canonical_map_delta(chunk)
+                        .map_err(|e| format!("decode booking delta: {e}"))?;
+                    let idx = decoded.key as usize;
+                    if idx >= 4 {
+                        return Err(format!("booking account delta index out of range: {idx}"));
+                    }
+                    if let Some(val) = decoded.val {
+                        shadow_balances[idx] = val;
+                    }
+                }
+                pending_balance_deltas.clear();
+                if shadow_balances != balances || shadow_balances.iter().sum::<u64>() != 4000 {
+                    st.contract_mismatches += 1;
+                    st.obligation_violations += 1;
+                }
+                if cut_class == CutClass::LeaseConcurrent {
+                    let cm_json = parse_json(
+                        std::str::from_utf8(&obl_meta_bytes)
+                            .map_err(|_| "non-UTF8 lease snapshot")?,
+                    )
+                    .map_err(|e| format!("parse lease snapshot: {e}"))?;
+                    let restored_snap =
+                        wrela_serve_core::ClockMonitorSnapshot::from_json(&cm_json)?;
+                    let restored_mon = TemporalMonitor::from_snapshot(&restored_snap)?;
+                    let active_ob = restored_mon
+                        .active_obligations()
+                        .iter()
+                        .find(|o| o.correlation_id == lease_corr_id);
+                    let restored_rem = active_ob.map_or(0, |o| {
+                        o.deadline_tick
+                            .saturating_sub(restored_mon.clock().last_tick)
+                    });
+                    if restored_rem != remaining_ticks {
+                        st.obligation_violations += 1;
+                        st.contract_mismatches += 1;
+                    } else if lease_elapsed == 4 && restored_rem == 1 {
+                        lease_4_of_5_exact_preserved += 1;
+                    }
+                }
+                let sec_bytes = if cut_class == CutClass::ProbabilisticSecret {
+                    secret_blob.byte_len() as u64
+                } else {
+                    0
+                };
+                wire_bytes.len() as u64 + obl_meta_bytes.len() as u64 + sec_bytes
+            }
+        };
 
         // Balance conservation contract invariant (sum == 4000).
         if balances.iter().sum::<u64>() != 4000 {
@@ -1971,7 +2371,7 @@ fn run_witness_durable_payment_lease(
             st.successful_transfers += 1;
         }
         st.rollback_eligible_count += 1;
-        st.total_transferred_bytes += cp_bytes.len() as u64 + secret_blob.byte_len() as u64;
+        st.total_transferred_bytes += xfer_bytes;
         st.pause_us.push(elapsed_us);
         st.blackout_us.push(elapsed_us);
     }
@@ -2311,11 +2711,16 @@ fn run_state_size_and_dirty_rate_scaling(
         let dirty_bytes_per_tick = d_rate * wal_frame_bytes;
 
         // Simulate bounded shadow catch-up rounds against pre-registered drain budget & pause bound.
+        // Strictly separate actual bytes written to disk (`replayed_bytes_written_to_disk`) from
+        // simulated drain-budget accounting (`simulated_drain_budget_bytes`) and explicitly tag
+        // live-measured vs projected catch-up timings.
         let mut remaining_lag_bytes = dirty_bytes_per_tick;
         let mut rounds_used = 0usize;
         let mut converged = false;
-        let mut total_replayed_bytes = 0u64;
+        let mut replayed_bytes_written_to_disk = 0u64;
+        let mut simulated_drain_budget_bytes = 0u64;
         let mut final_catchup_us = 0u64;
+        let mut measurement_kind: &'static str = "projected_from_measured_per_delta_fsync";
 
         for round in 1..=max_catchup_rounds {
             rounds_used = round;
@@ -2341,21 +2746,23 @@ fn run_state_size_and_dirty_rate_scaling(
                     let r = store
                         .append_delta(key, Some(val), None, p, Vec::new())
                         .map_err(|e| format!("catchup delta: {e}"))?;
-                    total_replayed_bytes += r.wal_bytes_persisted as u64;
+                    replayed_bytes_written_to_disk += r.wal_bytes_persisted as u64;
                 }
                 let measured = t_blk.elapsed().as_micros() as u64;
                 // Scale proportionally only if final_deltas exceeded 128 (never shrinks real time).
-                final_catchup_us = if final_deltas > exec_count {
-                    measured.saturating_mul(final_deltas) / exec_count
+                if final_deltas > exec_count {
+                    final_catchup_us = measured.saturating_mul(final_deltas) / exec_count;
+                    measurement_kind = "projected_from_measured_per_delta_fsync";
                 } else {
-                    measured
-                };
+                    final_catchup_us = measured;
+                    measurement_kind = "live_measured";
+                }
                 converged = true;
                 remaining_lag_bytes = 0;
                 break;
             } else {
                 // Drain at max budget while new mutations keep arriving at `dirty_bytes_per_tick`.
-                total_replayed_bytes += catchup_drain_budget_bytes_per_tick;
+                simulated_drain_budget_bytes += catchup_drain_budget_bytes_per_tick;
                 remaining_lag_bytes = remaining_lag_bytes
                     .saturating_sub(catchup_drain_budget_bytes_per_tick)
                     .saturating_add(dirty_bytes_per_tick);
@@ -2366,6 +2773,7 @@ fn run_state_size_and_dirty_rate_scaling(
             let lag_deltas = (remaining_lag_bytes / wal_frame_bytes).max(1);
             let per_delta_us = sample_append_us.max(50);
             final_catchup_us = lag_deltas.saturating_mul(per_delta_us);
+            measurement_kind = "projected_from_measured_per_delta_fsync";
         }
 
         dirty_rows.push(JsonValue::object(vec![
@@ -2374,6 +2782,10 @@ fn run_state_size_and_dirty_rate_scaling(
             (
                 "wal_frame_bytes_per_delta",
                 JsonValue::Uint(wal_frame_bytes),
+            ),
+            (
+                "measured_per_delta_fsync_us",
+                JsonValue::Uint(sample_append_us),
             ),
             (
                 "canonical_delta_payload_bytes",
@@ -2393,7 +2805,18 @@ fn run_state_size_and_dirty_rate_scaling(
                 JsonValue::Uint(max_catchup_rounds as u64),
             ),
             ("remaining_lag_bytes", JsonValue::Uint(remaining_lag_bytes)),
-            ("replayed_bytes", JsonValue::Uint(total_replayed_bytes)),
+            (
+                "replayed_bytes_written_to_disk",
+                JsonValue::Uint(replayed_bytes_written_to_disk),
+            ),
+            (
+                "simulated_drain_budget_bytes",
+                JsonValue::Uint(simulated_drain_budget_bytes),
+            ),
+            (
+                "blackout_measurement_kind",
+                JsonValue::from(measurement_kind),
+            ),
             (
                 "final_catchup_blackout_us",
                 JsonValue::Uint(final_catchup_us),
@@ -2970,8 +3393,10 @@ fn test_interruption_boundary(
             recovery_outcome_str = "resumed_mid_drain_exact_once_preserved".into();
         }
         "mid_rollback" => {
-            // Inject AfterStateBeforeOutbox crash; copy journal+backups before first rollback to
-            // prove repeated recovery after crash mid-rollback is strictly idempotent!
+            // Inject AfterStateBeforeOutbox crash; snapshot `.swap.journal` and ALL `.swap.bak.*`
+            // files before `rec1`, then simulate a crash mid-rollback prior to journal unlink by
+            // partially perturbing live files and re-writing `.swap.journal` + `.swap.bak.*` onto
+            // disk, proving `rec2` replays rollback cleanly and `rec3` is Clean!
             let req = CheckpointImportRequest {
                 state_file: &state_file,
                 target_meta: &meta,
@@ -2990,27 +3415,81 @@ fn test_interruption_boundary(
                 secret_handoff_file: has_secret.then_some(handoff_sec_path.as_path()),
                 crash_point: SwapCrashPoint::AfterStateBeforeOutbox,
             };
-            let _ = import_checkpoint_atomic(&incoming_cp, &req, |_| Ok(()));
-            let j_bytes = fs::read(swap_journal_path(&state_file)).map_err(|e| e.to_string())?;
+            let err = import_checkpoint_atomic(&incoming_cp, &req, |_| Ok(()));
+            if err.is_ok() {
+                missed_obligations += 1;
+            }
+            let j_path = swap_journal_path(&state_file);
+            let j_bytes = fs::read(&j_path).map_err(|e| e.to_string())?;
+            let bak_suffixes = ["state", "outbox", "secret", "meta", "clock_monitor"];
+            let mut bak_snapshots: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+            for suffix in bak_suffixes {
+                let mut os = state_file.as_os_str().to_os_string();
+                os.push(".swap.bak.");
+                os.push(suffix);
+                let bp = PathBuf::from(os);
+                if bp.is_file() {
+                    let bytes = fs::read(&bp).map_err(|e| e.to_string())?;
+                    bak_snapshots.push((bp, bytes));
+                }
+            }
+            if j_bytes.is_empty() || bak_snapshots.is_empty() {
+                missed_obligations += 1;
+            }
+
+            // First rollback pass restores live files and cleans journal + backups.
             let rec1 = recover_interrupted_replacement(&state_file, cas.root())?;
-            // Simulate crash before journal unlink with restored files already on disk:
-            // re-verify second clean recovery is Clean and state/secret/clock exact.
+
+            // Genuinely inject a crash mid-rollback prior to journal unlink:
+            // overwrite `outbox_path` with an empty WAL (simulating partial restoration where
+            // `state_file` was already restored before crash) and re-write `.swap.journal` +
+            // ALL `.swap.bak.*` files back onto disk.
+            OutboxWal::empty(bid).save_atomic(&outbox_path)?;
+            for (bp, bytes) in &bak_snapshots {
+                atomic_write_private(bp, bytes)?;
+            }
+            atomic_write_private(&j_path, &j_bytes)?;
+
+            // Second recovery pass MUST execute real rollback from `.swap.journal` + `.swap.bak.*`
+            // and restore exact state/outbox/secret/clock_monitor; third pass MUST be Clean!
             let rec2 = recover_interrupted_replacement(&state_file, cas.root())?;
+            let rec3 = recover_interrupted_replacement(&state_file, cas.root())?;
             if !matches!(
                 rec1,
                 SwapRecoveryOutcome::RolledBackInterruptedSwap {
                     restored_seq: 10,
                     ..
                 }
-            ) || rec2 != SwapRecoveryOutcome::Clean
-                || j_bytes.is_empty()
+            ) || !matches!(
+                rec2,
+                SwapRecoveryOutcome::RolledBackInterruptedSwap {
+                    restored_seq: 10,
+                    ..
+                }
+            ) || rec3 != SwapRecoveryOutcome::Clean
+                || j_path.exists()
             {
                 missed_obligations += 1;
             }
             if DurableStateFile::load_and_verify(&state_file, bid)? != prior_state {
                 missed_obligations += 1;
             }
-            recovery_outcome_str = "idempotent_rollback_verified".into();
+            if OutboxWal::load_or_empty(&outbox_path, bid)?.entries != prior_wal.entries {
+                missed_obligations += 1;
+            }
+            if has_secret {
+                let sec_after = OpaqueSecretBlob::load_private_0600(&sec_path, 1)?;
+                if sec_after.sha256() != prior_secret.sha256() {
+                    missed_obligations += 1;
+                }
+            }
+            let cm_after = TemporalMonitor::load_and_verify(&cm_path, bid)?;
+            if cm_after.clock().last_tick != mon.clock().last_tick
+                || cm_after.active_obligations().len() != mon.active_obligations().len()
+            {
+                missed_obligations += 1;
+            }
+            recovery_outcome_str = "crash_mid_rollback_replayed_and_idempotent_verified".into();
         }
         other => return Err(format!("unknown interruption boundary '{other}'")),
     }
@@ -3070,6 +3549,13 @@ fn run_progress_stress(work_dir: &Path, progress_bound_us: u64) -> Result<JsonVa
     let dir = work_dir.join("progress_stress");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let schema = digest_tag("p5:progress:schema:v1");
+    let bid = BehaviorId(digest_tag("p5:progress:seats_service"));
+    let schema_fields = vec![CheckpointFieldSchema {
+        name: "taken".into(),
+        ty: "Set<Seat64>".into(),
+        word_count: 1,
+        durability: CheckpointFieldDurability::Durable,
+    }];
     let min_dwell_requests = 4u64;
     let mut requests_since_last_switch = min_dwell_requests;
     let mut accepted_requests = 0u64;
@@ -3078,13 +3564,66 @@ fn run_progress_stress(work_dir: &Path, progress_bound_us: u64) -> Result<JsonVa
     let mut dwell_deferred = 0u64;
     let mut max_service_gap_us = 0u64;
     let mut epoch = 1u64;
+    let mut logical_tick = 0u64;
 
-    // 100 consecutive replacement proposals interleaved with foreground requests.
+    // Live stateful service representation + shadow oracle + TemporalMonitor exercised by every
+    // foreground handler request across all 100 replacement proposals!
+    let mut cur_codec = BuiltinReprCodec::Bitset64;
+    let mut ref_mask: u64 = 0;
+    let mut state_words = encode_seats_repr(cur_codec, ref_mask);
+    let mut monitor = TemporalMonitor::new(
+        bid,
+        ClockPolicy::logical_default(),
+        DurableClockState::init(1, 0, "p5_progress_host"),
+    )?;
+
+    // 100 consecutive replacement proposals interleaved with real foreground handler invocations.
     for p in 0..100u64 {
-        // Serve foreground request(s) under progress window.
         let req_batch = if p % 2 == 0 { 2u64 } else { 3u64 };
-        for _ in 0..req_batch {
+        for r_idx in 0..req_batch {
             accepted_requests += 1;
+            logical_tick += 1;
+
+            // Real foreground handler invocation: decode current representation via compiled
+            // Tier 1 `RepresentationCodec`, apply `book_lowest_free` or `release_seat` handler,
+            // re-encode into active representation, step `TemporalMonitor`, and verify parity!
+            let exported = cur_codec.export_public(&state_words)?;
+            let mut active_mask = match exported.first().map(|f| &f.value) {
+                Some(CanonicalValue::SetU64(elems)) => {
+                    let mut m = 0u64;
+                    for &s in elems {
+                        m |= 1u64 << s;
+                    }
+                    m
+                }
+                _ => {
+                    return Err("progress handler: unexpected exported seat canonical value".into());
+                }
+            };
+            let seat_arg = (p.wrapping_mul(7) + r_idx.wrapping_mul(13)) % 64;
+            if !accepted_requests.is_multiple_of(3) && active_mask != u64::MAX {
+                let free = (!active_mask).trailing_zeros();
+                if free < 64 {
+                    active_mask |= 1u64 << free;
+                    ref_mask |= 1u64 << free;
+                }
+            } else {
+                active_mask &= !(1u64 << seat_arg);
+                ref_mask &= !(1u64 << seat_arg);
+            }
+            state_words = encode_seats_repr(cur_codec, active_mask);
+            monitor.step(ClockMonitorEvent::ClockTick {
+                sample: ClockSample {
+                    epoch,
+                    tick: logical_tick,
+                },
+                env_ok: true,
+            });
+            if active_mask != ref_mask {
+                return Err(format!(
+                    "progress handler state mismatch at req {accepted_requests}: {active_mask:#x} != {ref_mask:#x}"
+                ));
+            }
             completed_requests += 1;
             requests_since_last_switch += 1;
         }
@@ -3094,16 +3633,26 @@ fn run_progress_stress(work_dir: &Path, progress_bound_us: u64) -> Result<JsonVa
             dwell_deferred += 1;
             continue;
         }
+        let next_codec = if cur_codec == BuiltinReprCodec::Bitset64 {
+            BuiltinReprCodec::SortedSet64
+        } else {
+            BuiltinReprCodec::Bitset64
+        };
+        let next_dst_len = if next_codec == BuiltinReprCodec::SortedSet64 {
+            65
+        } else {
+            3
+        };
         let t0 = Instant::now();
         let desc = CutDescriptor {
             old_realization: digest_tag(&format!("prog:r{epoch}")),
             new_realization: digest_tag(&format!("prog:r{}", epoch + 1)),
             old_root: digest_tag(&format!("prog:root{epoch}")),
             new_root: digest_tag(&format!("prog:root{}", epoch + 1)),
-            cut_class: CutClass::Quiescent,
-            transfer_mode: TransferMode::CodeOnly,
+            cut_class: CutClass::ReprChanging,
+            transfer_mode: TransferMode::Canonical,
             schema_digest: schema,
-            public_snapshot_digest: digest_tag(&format!("prog:snap{p}")),
+            public_snapshot_digest: digest_tag(&format!("prog:snap{p}:{ref_mask:016x}")),
             owner_epoch: epoch,
             owner_seq: completed_requests,
             owner_fenced: true,
@@ -3131,9 +3680,36 @@ fn run_progress_stress(work_dir: &Path, progress_bound_us: u64) -> Result<JsonVa
                 rec.decision
             ));
         }
-        let meta_bytes = rec.to_canonical_bytes();
-        if p % 10 == 0 {
-            atomic_write_private(&dir.join("prog.decision"), &meta_bytes)?;
+        // Perform real cross-representation canonical handoff during the switch window.
+        let canon_fields = cur_codec.export_public(&state_words)?;
+        let cp = CanonicalCheckpoint::build(
+            bid,
+            desc.old_realization,
+            "rv64im".into(),
+            cur_codec.as_str().into(),
+            schema_fields.clone(),
+            canon_fields,
+            epoch,
+            completed_requests,
+            vec![],
+            SecretHandoffMeta::default(),
+        )?;
+        state_words = next_codec.import_public(&cp.canonical_state, next_dst_len)?;
+        cur_codec = next_codec;
+        if authorized_switches.is_multiple_of(10) {
+            let meta = ReplacementMeta {
+                format: wrela_serve_core::REPLACEMENT_META_FORMAT.into(),
+                behavior_id: bid,
+                active_receipt_id: desc.new_realization,
+                active_target: "rv64im".into(),
+                active_repr: cur_codec.as_str().into(),
+                epoch: epoch + 1,
+                sequence_num: completed_requests,
+            };
+            atomic_write_private(
+                &dir.join("prog.swap.meta"),
+                meta.to_json().to_canonical_string().as_bytes(),
+            )?;
         }
         let gap_us = t0.elapsed().as_micros() as u64;
         if gap_us > max_service_gap_us {
@@ -3152,6 +3728,10 @@ fn run_progress_stress(work_dir: &Path, progress_bound_us: u64) -> Result<JsonVa
         ("completed_requests", JsonValue::Uint(completed_requests)),
         ("authorized_switches", JsonValue::Uint(authorized_switches)),
         ("dwell_deferred_proposals", JsonValue::Uint(dwell_deferred)),
+        (
+            "final_seat_popcount",
+            JsonValue::Uint(u64::from(ref_mask.count_ones())),
+        ),
         ("max_service_gap_us", JsonValue::Uint(max_service_gap_us)),
         ("progress_bound_us", JsonValue::Uint(progress_bound_us)),
         (

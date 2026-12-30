@@ -246,6 +246,11 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
     pause_bound_us = int(bounds["interactive_pause_bound_us"])
     p99_bound_us = int(bounds["interactive_p99_bound_us"])
     progress_bound_us = int(bounds["progress_max_service_gap_us"])
+    min_seeded_transitions = int(protocol["min_seeded_transitions_per_witness"])
+    max_missed_obligations = int(bounds["max_missed_obligations"])
+    max_false_accepts = int(bounds["max_false_accepts"])
+    max_secret_leaks = int(bounds["max_secret_leaks"])
+    min_correct_refusal_rate = float(bounds["min_correct_refusal_rate"])
 
     blocked_capabilities: List[Dict[str, Any]] = []
     disqualified_modes: List[Dict[str, Any]] = []
@@ -253,12 +258,22 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
     witness_accounting: Dict[str, Dict[str, Any]] = {}
     denominator_integrity_errors: List[str] = []
 
-    # 1. Inspect every witness & mode for obligation safety, refusal separation, and pause bounds.
+    if not raw_sweep.get("witnesses"):
+        blocked_capabilities.append(
+            {
+                "capability": "witness_coverage",
+                "reason": "no_witnesses_reported",
+                "action": "BLOCKED",
+            }
+        )
+
+    # 1. Inspect every witness & mode strictly from raw counts/timings (never trust caller booleans).
     for w_id, w_data in sorted(raw_sweep["witnesses"].items()):
         w_total = 0
         w_elig = 0
         w_succ = 0
         w_drain_succ = 0
+        w_unexp_fail = 0
         w_ref_exp = 0
         w_ref_ok = 0
         w_false_acc = 0
@@ -284,6 +299,8 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
             sl = int(st["secret_leaks"])
 
             # Strict denominator & separation invariants:
+            if min(tot, elig, ref_exp, succ, drain_succ, unexp_fail, unexp_ref, corr_ref, false_acc) < 0:
+                denominator_integrity_errors.append(f"{w_id}/{mode_name}: negative transition counter")
             if tot != elig + ref_exp:
                 denominator_integrity_errors.append(
                     f"{w_id}/{mode_name}: total_attempted ({tot}) != eligible ({elig}) + refusal_expected ({ref_exp})"
@@ -301,6 +318,7 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
             w_elig += elig
             w_succ += succ
             w_drain_succ += drain_succ
+            w_unexp_fail += unexp_fail
             w_ref_exp += ref_exp
             w_ref_ok += corr_ref
             w_false_acc += false_acc
@@ -311,8 +329,18 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
             w_rb_elig += int(st["rollback_eligible_count"])
             w_rb_oneway += int(st["rollback_refused_oneway_count"])
 
-            # Rule 1: Missed obligation / false accept / secret leak / contract mismatch -> BLOCK capability!
-            if obl_v > 0 or false_acc > 0 or sl > 0 or cm > 0:
+            # Rule 1: Missed obligation / unexpected transfer failure or refusal / false accept /
+            # secret leak / contract mismatch -> BLOCK capability (computed strictly from raw counts)!
+            refusal_rate_violation = ref_exp > 0 and (corr_ref / ref_exp) < min_correct_refusal_rate
+            if (
+                obl_v > max_missed_obligations
+                or false_acc > max_false_accepts
+                or sl > max_secret_leaks
+                or cm > 0
+                or unexp_fail > 0
+                or unexp_ref > 0
+                or refusal_rate_violation
+            ):
                 blocked_capabilities.append(
                     {
                         "capability": f"{w_id}:{mode_name}",
@@ -321,6 +349,8 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
                         "false_accepts": false_acc,
                         "secret_leaks": sl,
                         "contract_mismatches": cm,
+                        "unexpected_transfer_failures": unexp_fail,
+                        "unexpected_refusals": unexp_ref,
                         "action": "BLOCKED",
                     }
                 )
@@ -339,14 +369,37 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
                     }
                 )
 
-        if w_id == "durable_payment_lease" and not w_data.get("exact_once_outbox_verified", False):
+        # Enforce minimum seeded transition count (>= 1,000) and non-zero refusal coverage per witness!
+        if w_total < min_seeded_transitions or w_ref_exp <= 0:
             blocked_capabilities.append(
                 {
-                    "capability": "durable_payment_lease:outbox_exact_once",
-                    "reason": "outbox_exact_once_verification_failed",
+                    "capability": f"{w_id}:sample_size_and_refusal_coverage",
+                    "reason": "insufficient_seeded_transitions_or_zero_refusal_coverage",
+                    "observed_total_attempted": w_total,
+                    "min_required_transitions": min_seeded_transitions,
+                    "refusal_expected_attempted": w_ref_exp,
                     "action": "BLOCKED",
                 }
             )
+
+        if w_id == "durable_payment_lease":
+            committed_rcpts = int(w_data.get("committed_receipts_total", 0))
+            dispatched_rcpts = int(w_data.get("dispatched_receipts_total", 0))
+            exact_once_ok = (
+                w_data.get("exact_once_outbox_verified") is True
+                and committed_rcpts > 0
+                and dispatched_rcpts == committed_rcpts
+            )
+            if not exact_once_ok:
+                blocked_capabilities.append(
+                    {
+                        "capability": "durable_payment_lease:outbox_exact_once",
+                        "reason": "outbox_exact_once_verification_failed",
+                        "committed_receipts_total": committed_rcpts,
+                        "dispatched_receipts_total": dispatched_rcpts,
+                        "action": "BLOCKED",
+                    }
+                )
 
         witness_accounting[w_id] = {
             "total_attempted": w_total,
@@ -354,6 +407,7 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
             "successful_transfers_total": w_succ + w_drain_succ,
             "direct_eligible_transfers": w_succ,
             "drain_then_transfer_success": w_drain_succ,
+            "unexpected_transfer_failures": w_unexp_fail,
             "transfer_success_rate": round((w_succ + w_drain_succ) / w_elig, 6) if w_elig > 0 else None,
             "refusal_expected_attempted": w_ref_exp,
             "correct_refusals": w_ref_ok,
@@ -367,11 +421,16 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
             "rollback_refused_oneway_count": w_rb_oneway,
         }
 
-    # 2. Check all 24 deterministic interruption boundaries (any failure blocks the affected capability!).
+    # 2. Check all 24 deterministic interruption boundaries strictly from raw fields (never trust caller `passed`!).
     int_passed = 0
     int_failed = 0
     for row in raw_sweep["interruption_boundaries"]:
-        if row.get("passed") and row.get("missed_obligations", 0) == 0 and row.get("secret_leaks", 0) == 0:
+        single_owner = row.get("single_authoritative_owner") is True
+        missed_obl = int(row["missed_obligations"])
+        dup_eff = int(row["duplicate_logical_effects"])
+        sec_leaks = int(row["secret_leaks"])
+        row_ok = single_owner and missed_obl == 0 and dup_eff == 0 and sec_leaks == 0
+        if row_ok:
             int_passed += 1
         else:
             int_failed += 1
@@ -379,26 +438,27 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
                 {
                     "capability": f"{row['witness']}:interruption:{row['boundary']}",
                     "reason": "interruption_obligation_or_owner_violation",
-                    "missed_obligations": row.get("missed_obligations", 0),
-                    "duplicate_logical_effects": row.get("duplicate_logical_effects", 0),
-                    "secret_leaks": row.get("secret_leaks", 0),
+                    "single_authoritative_owner": single_owner,
+                    "missed_obligations": missed_obl,
+                    "duplicate_logical_effects": dup_eff,
+                    "secret_leaks": sec_leaks,
                     "action": "BLOCKED",
                 }
             )
 
-    # 3. Check state-size scaling rows for pause-bound mode disqualification (retaining safe lower levels!).
+    # 3. Check state-size scaling rows strictly from raw `blackout_p99_us <= pause_bound_us`
+    #    (never trust pre-computed `within_pause_bound`!).
     for srow in raw_sweep["scaling_state_size"]:
         k = int(srow["state_keys"])
         workload_tag = f"stateful_collection@K={k}"
+        mode_within: Dict[str, bool] = {}
+        for mode_key in ("code_only_same_repr", "direct", "canonical", "incremental_low_dirty"):
+            mode_within[mode_key] = int(srow[mode_key]["blackout_p99_us"]) <= pause_bound_us
+
         safe_retained: List[str] = ["quiescent"]
-        if srow["code_only_same_repr"]["within_pause_bound"]:
-            safe_retained.append("code_only_same_repr")
-        if srow["direct"]["within_pause_bound"]:
-            safe_retained.append("direct")
-        if srow["canonical"]["within_pause_bound"]:
-            safe_retained.append("canonical")
-        if srow["incremental_low_dirty"]["within_pause_bound"]:
-            safe_retained.append("incremental_low_dirty")
+        for mode_key in ("code_only_same_repr", "direct", "canonical", "incremental_low_dirty"):
+            if mode_within[mode_key]:
+                safe_retained.append(mode_key)
 
         for mode_key, label, reason_code in (
             ("code_only_same_repr", "code_only_same_repr", "exceeded_interactive_pause_bound"),
@@ -410,7 +470,7 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
                 "exceeded_interactive_pause_bound_in_catchup",
             ),
         ):
-            if not srow[mode_key]["within_pause_bound"]:
+            if not mode_within[mode_key]:
                 disqualified_modes.append(
                     {
                         "workload": workload_tag,
@@ -424,15 +484,20 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
                 )
         retained_safe_levels_by_workload[workload_tag] = safe_retained
 
-    # 4. Check dirty-rate scaling rows for incremental lag-convergence / pause disqualification!
+    # 4. Check dirty-rate scaling rows strictly from raw `remaining_lag_bytes` & `final_catchup_blackout_us`
+    #    (never trust pre-computed `converged_within_budget` or `incremental_qualified`!).
     for drow in raw_sweep["scaling_dirty_rate"]:
         d_rate = int(drow["dirty_mutations_per_tick"])
         workload_tag = f"stateful_collection@K={drow['state_keys']},dirty={d_rate}/tick"
         safe_lower = list(drow["retained_safe_lower_levels"])
-        if not drow["incremental_qualified"]:
+        rem_lag = int(drow["remaining_lag_bytes"])
+        final_us = int(drow["final_catchup_blackout_us"])
+        converged = rem_lag == 0
+        inc_qualified = converged and final_us <= pause_bound_us
+        if not inc_qualified:
             reason = (
                 "dirty_rate_lag_failed_to_converge"
-                if not drow["converged_within_budget"]
+                if not converged
                 else "incremental_final_catchup_exceeded_pause_bound"
             )
             disqualified_modes.append(
@@ -442,7 +507,11 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
                     "reason": reason,
                     "dirty_rate_bytes_per_tick": int(drow["dirty_rate_bytes_per_tick"]),
                     "drain_budget_bytes_per_tick": int(drow["drain_budget_bytes_per_tick"]),
-                    "final_catchup_blackout_ms": us_to_ms(int(drow["final_catchup_blackout_us"])),
+                    "remaining_lag_bytes": rem_lag,
+                    "final_catchup_blackout_ms": us_to_ms(final_us),
+                    "blackout_measurement_kind": drow.get(
+                        "blackout_measurement_kind", "unknown"
+                    ),
                     "bound_pause_ms": us_to_ms(pause_bound_us),
                     "retained_safe_lower_levels": safe_lower,
                 }
@@ -451,21 +520,29 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
         else:
             retained_safe_levels_by_workload[workload_tag] = ["incremental", *safe_lower]
 
-    # 5. Progress stress check
+    # 5. Progress stress check strictly from raw `accepted_requests`, `completed_requests`, `max_service_gap_us`
+    #    (never trust pre-computed `progress_preserved`!).
     prog = raw_sweep["progress_stress"]
-    if not prog.get("progress_preserved", False) or int(prog["max_service_gap_us"]) > progress_bound_us:
+    accepted_req = int(prog["accepted_requests"])
+    completed_req = int(prog["completed_requests"])
+    max_gap_us = int(prog["max_service_gap_us"])
+    prog_ok = accepted_req > 0 and completed_req == accepted_req and max_gap_us <= progress_bound_us
+    if not prog_ok:
         blocked_capabilities.append(
             {
                 "capability": "progress_under_repeated_replacements",
                 "reason": "service_gap_exceeded_progress_bound_or_requests_dropped",
-                "max_service_gap_ms": us_to_ms(int(prog["max_service_gap_us"])),
+                "accepted_requests": accepted_req,
+                "completed_requests": completed_req,
+                "max_service_gap_ms": us_to_ms(max_gap_us),
                 "progress_bound_ms": us_to_ms(progress_bound_us),
                 "action": "BLOCKED",
             }
         )
 
     # 6. H1 parity & cross-target live sandboxed parity
-    if not raw_sweep["h1_parity"].get("parity_ok", False):
+    h1_p = raw_sweep["h1_parity"]
+    if h1_p.get("parity_ok") is not True or len(h1_p.get("failures", [])) != 0:
         blocked_capabilities.append(
             {
                 "capability": "h1_validator_parity",
@@ -475,9 +552,9 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
         )
     x_tgt = raw_sweep["live_sandboxed_cross_target"]
     if not (
-        x_tgt.get("guest_parity_verified", False)
-        and x_tgt.get("rollback_preserves_updated_state", False)
-        and x_tgt.get("mixed_history_contract_preserved", False)
+        x_tgt.get("guest_parity_verified") is True
+        and x_tgt.get("rollback_preserves_updated_state") is True
+        and x_tgt.get("mixed_history_contract_preserved") is True
     ):
         blocked_capabilities.append(
             {
@@ -653,6 +730,20 @@ def render_report_md(results: Dict[str, Any], protocol: Dict[str, Any]) -> str:
                 row_cells.append("REFUSED (unsupported)")
         lines.append(f"| `{cls}` | " + " | ".join(row_cells) + " |")
 
+    pause_bound_us = int(bounds["interactive_pause_bound_us"])
+    progress_bound_us = int(bounds["progress_max_service_gap_us"])
+    rv64_to_wasm_ms = us_to_ms(xt["rv64_to_wasm_blackout_us"])
+    wasm_to_rv64_ms = us_to_ms(xt["wasm_to_rv64_blackout_us"])
+    cold_spawn_vs_bound_note = (
+        f"Note: cold-spawning a fresh `bwrap+seccomp-bpf` target sandbox inside the blackout window "
+        f"(`{rv64_to_wasm_ms} ms` forward / `{wasm_to_rv64_ms} ms` rollback) exceeds the "
+        f"`{bounds['interactive_pause_bound_ms']} ms` interactive pause bound; interactive cross-target "
+        "switches therefore require pre-warming the target sandbox outside the fenced blackout window "
+        "(or remaining on quiescent / same-repr lower levels)."
+        if (xt["rv64_to_wasm_blackout_us"] > pause_bound_us or xt["wasm_to_rv64_blackout_us"] > pause_bound_us)
+        else f"Both directions completed within the `{bounds['interactive_pause_bound_ms']} ms` interactive pause bound."
+    )
+
     lines.extend(
         [
             "",
@@ -661,8 +752,9 @@ def render_report_md(results: Dict[str, Any], protocol: Dict[str, Any]) -> str:
             f"- **RV64IM Sandbox:** `{xt['sandbox_rv64']}` (`p50={us_to_ms(xt['rv64_op_p50_us'])} ms`, `p99={us_to_ms(xt['rv64_op_p99_us'])} ms` over {xt['rv64_prefix_ops']} live ops)",
             f"- **Wasm Sandbox:** `{xt['sandbox_wasm']}` (`p50={us_to_ms(xt['wasm_op_p50_us'])} ms`, `p99={us_to_ms(xt['wasm_op_p99_us'])} ms` over {xt['wasm_continuation_ops']} live ops)",
             f"- **Initial Live Resident State:** `{xt['initial_keys']}` keys (`transferred_bytes={xt['transferred_bytes']}`, `wire_bytes_per_delta={xt['wire_bytes_per_delta']} B`)",
-            f"- **RV64IM → Wasm Canonical Handoff Blackout:** `{us_to_ms(xt['rv64_to_wasm_blackout_us'])} ms`",
-            f"- **Wasm → RV64IM Reverse Code Rollback Blackout (against updated state):** `{us_to_ms(xt['wasm_to_rv64_blackout_us'])} ms`",
+            f"- **RV64IM → Wasm Canonical Handoff Blackout (includes cold sandbox spawn):** `{rv64_to_wasm_ms} ms` (vs. `{bounds['interactive_pause_bound_ms']} ms` interactive pause bound)",
+            f"- **Wasm → RV64IM Reverse Code Rollback Blackout (against updated state, includes cold sandbox spawn):** `{wasm_to_rv64_ms} ms` (vs. `{bounds['interactive_pause_bound_ms']} ms` interactive pause bound)",
+            f"- **Cold-Spawn vs. Interactive Bound Assessment:** {cold_spawn_vs_bound_note}",
             f"- **Guest Parity & Mixed-History Contract Preserved:** `{xt['guest_parity_verified']}` / `{xt['mixed_history_contract_preserved']}`",
             "",
             "## 3. Seeded Transition Sweeps (Separate Transfer vs. Correct-Refusal Accounting)",
@@ -742,7 +834,7 @@ def render_report_md(results: Dict[str, Any], protocol: Dict[str, Any]) -> str:
         inc = srow["incremental_low_dirty"]
 
         def fmt_cell(d: Dict[str, Any]) -> str:
-            flag = "OK" if d["within_pause_bound"] else "**DISQUALIFIED**"
+            flag = "OK" if int(d["blackout_p99_us"]) <= pause_bound_us else "**DISQUALIFIED**"
             return f"{us_to_ms(d['blackout_p99_us'])} ms / {d['transferred_bytes']} B ({flag})"
 
         retained = ", ".join(f"`{x}`" for x in qual["retained_safe_levels_by_workload"].get(wl, []))
@@ -756,17 +848,31 @@ def render_report_md(results: Dict[str, Any], protocol: Dict[str, Any]) -> str:
             "",
             f"## 6. Live Dirty-Rate Convergence Sweep (`K = 4,096`, Drain Budget = `{bounds['catchup_drain_budget_bytes_per_tick']} B/tick`, Max Rounds = `{bounds['max_catchup_rounds']}`)",
             "",
-            "| Dirty Mutations/Tick | Dirty Rate (B/tick) | Rounds Used | Remaining Lag (B) | Final Catch-Up Blackout (ms) | `incremental` Status | Retained Safe Lower Levels |",
-            "|---:|---:|---:|---:|---:|---|---|",
+            "Converged rows (`blackout_measurement_kind = live_measured`) execute every catch-up delta live on disk via `ResidentDeltaStore::append_delta`. "
+            "Unconverged rows where dirty rate exceeds drain budget (`blackout_measurement_kind = projected_from_measured_per_delta_fsync`) report projected "
+            "blackout derived from the live measured per-delta fsync time rather than replaying unbounded lag on disk.",
+            "",
+            "| Dirty Mutations/Tick | Dirty Rate (B/tick) | Rounds Used | Remaining Lag (B) | Disk Replayed (B) | Simulated Drain Budget (B) | Final Catch-Up Blackout (ms) | Measurement Kind | `incremental` Status | Retained Safe Lower Levels |",
+            "|---:|---:|---:|---:|---:|---:|---:|---|---|---|",
         ]
     )
     for drow in raw["scaling_dirty_rate"]:
-        status = "QUALIFIED" if drow["incremental_qualified"] else "**DISQUALIFIED**"
+        rem_lag = int(drow["remaining_lag_bytes"])
+        final_us = int(drow["final_catchup_blackout_us"])
+        inc_ok = rem_lag == 0 and final_us <= pause_bound_us
+        status = "QUALIFIED" if inc_ok else "**DISQUALIFIED**"
+        mkind = drow.get("blackout_measurement_kind", "unknown")
+        blackout_str = (
+            f"{us_to_ms(final_us)} (projected)"
+            if mkind != "live_measured"
+            else f"{us_to_ms(final_us)}"
+        )
         retained = ", ".join(f"`{x}`" for x in drow["retained_safe_lower_levels"])
         lines.append(
             f"| {drow['dirty_mutations_per_tick']} | {drow['dirty_rate_bytes_per_tick']} | "
-            f"{drow['catchup_rounds_used']}/{drow['max_catchup_rounds']} | {drow['remaining_lag_bytes']} | "
-            f"{us_to_ms(drow['final_catchup_blackout_us'])} | {status} | {retained} |"
+            f"{drow['catchup_rounds_used']}/{drow['max_catchup_rounds']} | {rem_lag} | "
+            f"{drow.get('replayed_bytes_written_to_disk', 0)} | {drow.get('simulated_drain_budget_bytes', 0)} | "
+            f"{blackout_str} | `{mkind}` | {status} | {retained} |"
         )
 
     lines.extend(
@@ -798,19 +904,30 @@ def render_report_md(results: Dict[str, Any], protocol: Dict[str, Any]) -> str:
         ]
     )
     for irow in raw["interruption_boundaries"]:
+        irow_ok = (
+            irow.get("single_authoritative_owner") is True
+            and int(irow["missed_obligations"]) == 0
+            and int(irow["duplicate_logical_effects"]) == 0
+            and int(irow["secret_leaks"]) == 0
+        )
         lines.append(
             f"| `{irow['witness']}` | `{irow['boundary']}` | `{irow['recovery_outcome']}` | "
-            f"{us_to_ms(irow['recovery_us'])} | `{irow['passed']}` |"
+            f"{us_to_ms(irow['recovery_us'])} | `{irow_ok}` |"
         )
 
+    prog_ok = (
+        int(prog["accepted_requests"]) > 0
+        and int(prog["completed_requests"]) == int(prog["accepted_requests"])
+        and int(prog["max_service_gap_us"]) <= progress_bound_us
+    )
     lines.extend(
         [
             "",
             "## 9. Progress Under 100 Successive Replacement Proposals",
             "",
             f"- Proposals received: `{prog['proposals_received']}`, authorized switches: `{prog['authorized_switches']}`, dwell-deferred: `{prog['dwell_deferred_proposals']}`",
-            f"- Foreground requests accepted/completed: `{prog['accepted_requests']}/{prog['completed_requests']}`",
-            f"- Max service gap: `{us_to_ms(prog['max_service_gap_us'])} ms` (bound: `{us_to_ms(prog['progress_bound_us'])} ms`) → `progress_preserved={prog['progress_preserved']}`",
+            f"- Foreground requests accepted/completed: `{prog['accepted_requests']}/{prog['completed_requests']}` (live `RepresentationCodec` + `TemporalMonitor` handler invocations)",
+            f"- Max service gap: `{us_to_ms(prog['max_service_gap_us'])} ms` (bound: `{us_to_ms(progress_bound_us)} ms`) → `progress_preserved={prog_ok}`",
             "",
             "## 10. Pre-Registered F4 Extension Hook (`AU-Y2`)",
             "",
@@ -1120,7 +1237,7 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
 
     # 3. Synthetic baseline sweep fixture for qualification-engine unit assertions
     synth_clean_sweep = {
-        "h1_parity": {"parity_ok": True},
+        "h1_parity": {"parity_ok": True, "failures": []},
         "live_sandboxed_cross_target": {
             "guest_parity_verified": True,
             "rollback_preserves_updated_state": True,
@@ -1129,27 +1246,27 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
         "witnesses": {
             "durable_payment_lease": {
                 "exact_once_outbox_verified": True,
-                "committed_receipts_total": 70,
-                "dispatched_receipts_total": 70,
+                "committed_receipts_total": 700,
+                "dispatched_receipts_total": 700,
                 "lease_4_of_5_exact_1_tick_preserved": 12,
                 "lease_5_of_5_expired_refused": 10,
                 "secret_leak_attempts_blocked_sanitized": 5,
                 "one_way_rollback_refusals_verified": 5,
                 "by_mode": {
                     "canonical": {
-                        "total_attempted": 100,
-                        "eligible_attempted": 70,
-                        "successful_transfers": 50,
-                        "drain_then_transfer_success": 20,
+                        "total_attempted": 1000,
+                        "eligible_attempted": 700,
+                        "successful_transfers": 500,
+                        "drain_then_transfer_success": 200,
                         "unexpected_transfer_failures": 0,
-                        "refusal_expected_attempted": 30,
-                        "correct_refusals": 30,
+                        "refusal_expected_attempted": 300,
+                        "correct_refusals": 300,
                         "false_accepts": 0,
                         "unexpected_refusals": 0,
                         "obligation_violations": 0,
                         "contract_mismatches": 0,
                         "secret_leaks": 0,
-                        "rollback_eligible_count": 70,
+                        "rollback_eligible_count": 700,
                         "rollback_refused_oneway_count": 5,
                         "avg_transferred_bytes": 1600,
                         "pause_p50_us": 450,
@@ -1173,6 +1290,10 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
                 "dirty_mutations_per_tick": 4096,
                 "dirty_rate_bytes_per_tick": 655360,
                 "drain_budget_bytes_per_tick": 16384,
+                "remaining_lag_bytes": 655360,
+                "replayed_bytes_written_to_disk": 0,
+                "simulated_drain_budget_bytes": 65536,
+                "blackout_measurement_kind": "projected_from_measured_per_delta_fsync",
                 "final_catchup_blackout_us": 250000,
                 "converged_within_budget": False,
                 "incremental_qualified": False,
@@ -1183,13 +1304,20 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
             {
                 "witness": "durable_payment_lease",
                 "boundary": "pre_commit",
+                "single_authoritative_owner": True,
                 "missed_obligations": 0,
                 "duplicate_logical_effects": 0,
                 "secret_leaks": 0,
                 "passed": True,
             }
         ],
-        "progress_stress": {"progress_preserved": True, "max_service_gap_us": 800, "progress_bound_us": 10000},
+        "progress_stress": {
+            "accepted_requests": 20,
+            "completed_requests": 20,
+            "progress_preserved": True,
+            "max_service_gap_us": 800,
+            "progress_bound_us": 50000,
+        },
     }
 
     # 3a. Pause-bound & dirty-rate disqualification retains safe lower levels WITHOUT blocking capability!
@@ -1219,21 +1347,26 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
         f"verdict={q_blk1['gate_verdict']}, blocked={q_blk1['blocked_capabilities']}",
     )
 
-    # 3c. Synthetic dropped outbox (exact_once_outbox_verified=False) MUST block capability!
+    # 3c. Synthetic dropped outbox (flag=False OR raw count mismatch with flag=True) MUST block capability!
     synth_drop_outbox = copy.deepcopy(synth_clean_sweep)
     synth_drop_outbox["witnesses"]["durable_payment_lease"]["exact_once_outbox_verified"] = False
     q_blk2 = evaluate_qualification(synth_drop_outbox, protocol)
+    synth_drop_outbox_lie = copy.deepcopy(synth_clean_sweep)
+    synth_drop_outbox_lie["witnesses"]["durable_payment_lease"]["dispatched_receipts_total"] = 699
+    q_blk2_lie = evaluate_qualification(synth_drop_outbox_lie, protocol)
     record(
         "st_05_dropped_outbox_obligation_blocks_capability",
         q_blk2["capability_blocked"] is True
-        and any(b["capability"] == "durable_payment_lease:outbox_exact_once" for b in q_blk2["blocked_capabilities"]),
-        f"verdict={q_blk2['gate_verdict']}",
+        and any(b["capability"] == "durable_payment_lease:outbox_exact_once" for b in q_blk2["blocked_capabilities"])
+        and q_blk2_lie["capability_blocked"] is True
+        and any(b["capability"] == "durable_payment_lease:outbox_exact_once" for b in q_blk2_lie["blocked_capabilities"]),
+        f"flag_false_verdict={q_blk2['gate_verdict']}, raw_mismatch_verdict={q_blk2_lie['gate_verdict']}",
     )
 
     # 3d. Synthetic refusal-lumping / denominator tampering MUST trip denominator integrity failure!
     synth_bad_denom = copy.deepcopy(synth_clean_sweep)
     # Tamper: drop 10 refusals from total_attempted!
-    synth_bad_denom["witnesses"]["durable_payment_lease"]["by_mode"]["canonical"]["total_attempted"] = 90
+    synth_bad_denom["witnesses"]["durable_payment_lease"]["by_mode"]["canonical"]["total_attempted"] = 990
     q_bad_den = evaluate_qualification(synth_bad_denom, protocol)
     record(
         "st_06_refusal_denominator_tampering_rejected",
@@ -1245,7 +1378,7 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
     # 3e. Synthetic false accept of negative/unsupported cut MUST block capability!
     synth_false_acc = copy.deepcopy(synth_clean_sweep)
     st_ref = synth_false_acc["witnesses"]["durable_payment_lease"]["by_mode"]["canonical"]
-    st_ref["correct_refusals"] = 29
+    st_ref["correct_refusals"] = 299
     st_ref["false_accepts"] = 1
     q_fa = evaluate_qualification(synth_false_acc, protocol)
     record(
@@ -1287,8 +1420,8 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
         stub_payload = copy.deepcopy(synth_clean_sweep)
         stub_payload["core_kernel_id"] = "0" * 64
         stub_payload["seed"] = protocol["preregistered_seed"]
-        stub_payload["transitions_per_witness"] = 100
-        stub_payload["total_seeded_transitions"] = 100
+        stub_payload["transitions_per_witness"] = 1000
+        stub_payload["total_seeded_transitions"] = 1000
         stub_payload["cut_mode_matrix"] = mat
         stub_payload["h1_parity"] = h1
         stub_payload["live_sandboxed_cross_target"].update(
@@ -1313,7 +1446,6 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
         stub_payload["scaling_state_size"][0]["logical_state_bytes"] = 1048576
         stub_payload["scaling_dirty_rate"][0]["catchup_rounds_used"] = 4
         stub_payload["scaling_dirty_rate"][0]["max_catchup_rounds"] = 4
-        stub_payload["scaling_dirty_rate"][0]["remaining_lag_bytes"] = 655360
         stub_payload["progress_stress"].update(
             {
                 "proposals_received": 10,
@@ -1338,9 +1470,133 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
             f"rc={rc_f4}, arm={out_f4['arm']}, protocol_sha_unchanged=True",
         )
 
-    # 6. If live artifacts already exist on disk, verify digest integrity, zero canary leaks, and zero forbidden keys!
+    # 6. Adversarial qualification hardening probes (Probes B, C, D, E2, E3, J, K)
+    # Probe B: unexpected_transfer_failures > 0 OR unexpected_refusals > 0 with valid denominators MUST BLOCK!
+    probe_b_fail = copy.deepcopy(synth_clean_sweep)
+    b_st = probe_b_fail["witnesses"]["durable_payment_lease"]["by_mode"]["canonical"]
+    b_st["successful_transfers"] -= 1
+    b_st["unexpected_transfer_failures"] = 1
+    q_pb1 = evaluate_qualification(probe_b_fail, protocol)
+
+    probe_b_ref = copy.deepcopy(synth_clean_sweep)
+    b_st2 = probe_b_ref["witnesses"]["durable_payment_lease"]["by_mode"]["canonical"]
+    b_st2["successful_transfers"] -= 1
+    b_st2["unexpected_refusals"] = 1
+    q_pb2 = evaluate_qualification(probe_b_ref, protocol)
+    record(
+        "st_12_probe_b_unexpected_transfer_failure_and_refusal_blocked",
+        q_pb1["capability_blocked"] is True
+        and q_pb1["gate_verdict"] == "BLOCKED"
+        and q_pb2["capability_blocked"] is True
+        and q_pb2["gate_verdict"] == "BLOCKED",
+        f"unexp_fail={q_pb1['gate_verdict']}, unexp_ref={q_pb2['gate_verdict']}",
+    )
+
+    # Probe C: interruption boundary `passed=True` MUST NOT bypass `duplicate_logical_effects > 0`
+    # or `single_authoritative_owner != True`!
+    probe_c_dup = copy.deepcopy(synth_clean_sweep)
+    probe_c_dup["interruption_boundaries"][0]["passed"] = True
+    probe_c_dup["interruption_boundaries"][0]["duplicate_logical_effects"] = 1
+    q_pc1 = evaluate_qualification(probe_c_dup, protocol)
+
+    probe_c_split = copy.deepcopy(synth_clean_sweep)
+    probe_c_split["interruption_boundaries"][0]["passed"] = True
+    probe_c_split["interruption_boundaries"][0]["single_authoritative_owner"] = False
+    q_pc2 = evaluate_qualification(probe_c_split, protocol)
+    record(
+        "st_13_probe_c_interruption_caller_passed_bypass_blocked",
+        q_pc1["capability_blocked"] is True
+        and q_pc1["interruption_boundaries_failed"] == 1
+        and q_pc2["capability_blocked"] is True
+        and q_pc2["interruption_boundaries_failed"] == 1,
+        f"dup_effects={q_pc1['gate_verdict']}, split_owner={q_pc2['gate_verdict']}",
+    )
+
+    # Probe D: progress_stress `progress_preserved=True` MUST NOT bypass `completed_requests < accepted_requests`!
+    probe_d = copy.deepcopy(synth_clean_sweep)
+    probe_d["progress_stress"]["progress_preserved"] = True
+    probe_d["progress_stress"]["completed_requests"] = 19
+    q_pd = evaluate_qualification(probe_d, protocol)
+    record(
+        "st_14_probe_d_progress_caller_boolean_bypass_blocked",
+        q_pd["capability_blocked"] is True
+        and any(b["capability"] == "progress_under_repeated_replacements" for b in q_pd["blocked_capabilities"]),
+        f"dropped_req_verdict={q_pd['gate_verdict']}",
+    )
+
+    # Probes E2 & E3: caller booleans `within_pause_bound=True` and `incremental_qualified=True,
+    # converged_within_budget=True` MUST NOT bypass raw `blackout_p99_us`, `remaining_lag_bytes`,
+    # or `final_catchup_blackout_us`!
+    probe_e2 = copy.deepcopy(synth_clean_sweep)
+    probe_e2["scaling_state_size"][0]["canonical"]["within_pause_bound"] = True
+    q_pe2 = evaluate_qualification(probe_e2, protocol)
+    pe2_disq = {(d["workload"], d["mode"]) for d in q_pe2["disqualified_modes"]}
+
+    probe_e3_lag = copy.deepcopy(synth_clean_sweep)
+    probe_e3_lag["scaling_dirty_rate"][0]["converged_within_budget"] = True
+    probe_e3_lag["scaling_dirty_rate"][0]["incremental_qualified"] = True
+    probe_e3_lag["scaling_dirty_rate"][0]["final_catchup_blackout_us"] = 1000
+    q_pe3_lag = evaluate_qualification(probe_e3_lag, protocol)
+    pe3_lag_disq = {(d["workload"], d["mode"], d["reason"]) for d in q_pe3_lag["disqualified_modes"]}
+
+    probe_e3_pause = copy.deepcopy(synth_clean_sweep)
+    probe_e3_pause["scaling_dirty_rate"][0]["remaining_lag_bytes"] = 0
+    probe_e3_pause["scaling_dirty_rate"][0]["converged_within_budget"] = True
+    probe_e3_pause["scaling_dirty_rate"][0]["incremental_qualified"] = True
+    probe_e3_pause["scaling_dirty_rate"][0]["final_catchup_blackout_us"] = 50000
+    q_pe3_pause = evaluate_qualification(probe_e3_pause, protocol)
+    pe3_pause_disq = {(d["workload"], d["mode"], d["reason"]) for d in q_pe3_pause["disqualified_modes"]}
+    record(
+        "st_15_probes_e2_e3_caller_boolean_disqualification_bypass_rejected",
+        ("stateful_collection@K=65536", "canonical") in pe2_disq
+        and ("stateful_collection@K=4096,dirty=4096/tick", "incremental", "dirty_rate_lag_failed_to_converge") in pe3_lag_disq
+        and ("stateful_collection@K=4096,dirty=4096/tick", "incremental", "incremental_final_catchup_exceeded_pause_bound") in pe3_pause_disq,
+        "Raw blackout_p99_us, remaining_lag_bytes, and final_catchup_blackout_us overrode forged caller booleans",
+    )
+
+    # Probes J & K: enforce `w_total >= min_seeded_transitions_per_witness` (1,000) AND `w_ref_exp > 0`!
+    probe_j = copy.deepcopy(synth_clean_sweep)
+    pj_st = probe_j["witnesses"]["durable_payment_lease"]["by_mode"]["canonical"]
+    pj_st["total_attempted"] = 999
+    pj_st["eligible_attempted"] = 699
+    pj_st["successful_transfers"] = 499
+    q_pj = evaluate_qualification(probe_j, protocol)
+
+    probe_k = copy.deepcopy(synth_clean_sweep)
+    pk_st = probe_k["witnesses"]["durable_payment_lease"]["by_mode"]["canonical"]
+    pk_st["total_attempted"] = 1000
+    pk_st["eligible_attempted"] = 1000
+    pk_st["successful_transfers"] = 800
+    pk_st["drain_then_transfer_success"] = 200
+    pk_st["refusal_expected_attempted"] = 0
+    pk_st["correct_refusals"] = 0
+    q_pk = evaluate_qualification(probe_k, protocol)
+    record(
+        "st_16_probes_j_k_min_transitions_and_nonzero_refusals_enforced",
+        q_pj["capability_blocked"] is True
+        and q_pk["capability_blocked"] is True
+        and any(b["capability"] == "durable_payment_lease:sample_size_and_refusal_coverage" for b in q_pj["blocked_capabilities"])
+        and any(b["capability"] == "durable_payment_lease:sample_size_and_refusal_coverage" for b in q_pk["blocked_capabilities"]),
+        f"under_1000={q_pj['gate_verdict']}, zero_refusals={q_pk['gate_verdict']}",
+    )
+
+    # 7. If live artifacts already exist on disk, re-derive `evaluate_qualification` +
+    #    `build_dashboard_summary` directly from `results_p5_g4.json`, assert exact `payload_sha256`
+    #    equality with `dashboard_summary_p5.json`, AND prove tampered `results_p5_g4.json` diverges!
     if RESULTS_G4_PATH.is_file() and DASHBOARD_SUMMARY_PATH.is_file() and REPORT_MD_PATH.is_file():
+        res_doc = json.loads(RESULTS_G4_PATH.read_text(encoding="utf-8"))
         dash = json.loads(DASHBOARD_SUMMARY_PATH.read_text(encoding="utf-8"))
+        protocol_sha = sha256_file(PROTOCOL_PATH)
+        driver_sha = sha256_file(DRIVER_DIR / "src" / "main.rs")
+
+        rederived_qual = evaluate_qualification(res_doc["raw_sweep"], protocol)
+        rederived_certs = compute_certificate_scaling(protocol)
+        rederived_results = {
+            **res_doc,
+            "certificate_scaling": rederived_certs,
+            "qualification": rederived_qual,
+        }
+        rederived_dash = build_dashboard_summary(rederived_results, protocol, protocol_sha, driver_sha)
         computed_sha = sha256_canonical(dash["payload"])
         leaks_all = (
             scan_for_secret_canaries(RESULTS_G4_PATH.read_text(encoding="utf-8"), canaries)
@@ -1353,10 +1609,33 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
             dash["immutable"] is True
             and dash["authorizes_installation"] is False
             and dash["blocks_f5"] is False
+            and res_doc["protocol_sha256"] == protocol_sha
+            and res_doc["driver_src_sha256"] == driver_sha
+            and rederived_qual == res_doc["qualification"]
+            and rederived_dash["payload"] == dash["payload"]
+            and rederived_dash["payload_sha256"] == dash["payload_sha256"]
             and dash["payload_sha256"] == computed_sha
             and len(leaks_all) == 0
             and len(forb) == 0,
-            f"payload_sha256_exact=True, secret_leaks=0, forbidden_keys=0",
+            "rederived_qual_exact=True, rederived_payload_sha256_exact=True, secret_leaks=0, forbidden_keys=0",
+        )
+
+        # Negative tamper check against live results_p5_g4.json: mutating a raw sweep metric MUST
+        # diverge from dashboard_summary_p5.json's payload_sha256!
+        tampered_res = copy.deepcopy(res_doc)
+        tampered_res["raw_sweep"]["scaling_state_size"][-1]["canonical"]["blackout_p99_us"] = 1000
+        tampered_qual = evaluate_qualification(tampered_res["raw_sweep"], protocol)
+        tampered_full = {
+            **tampered_res,
+            "certificate_scaling": rederived_certs,
+            "qualification": tampered_qual,
+        }
+        tampered_dash = build_dashboard_summary(tampered_full, protocol, protocol_sha, driver_sha)
+        record(
+            "st_17_tampered_results_json_diverges_from_dashboard_summary",
+            tampered_qual != res_doc["qualification"]
+            and tampered_dash["payload_sha256"] != dash["payload_sha256"],
+            f"tampered_sha={tampered_dash['payload_sha256'][:16]}... != committed_sha={dash['payload_sha256'][:16]}...",
         )
 
     return 0, {

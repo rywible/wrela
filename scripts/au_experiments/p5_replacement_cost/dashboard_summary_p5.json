@@ -6,7 +6,7 @@
   "activation_authority": false,
   "composite_score_forbidden": true,
   "blocks_f5": false,
-  "captured_utc": "2026-12-30T03:12:07Z",
+  "captured_utc": "2026-12-30T03:30:46Z",
   "host_context": {
     "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
     "vcpus": 32,
@@ -22,7 +22,7 @@
     },
     {
       "path": "scripts/au_experiments/p5_replacement_cost/p5_driver/src/main.rs",
-      "sha256": "b8afd8383cc68ff7b0f891c61ba02c54c36389b91b887405ed8aeb1cf8232950",
+      "sha256": "c69d60bd25e531eebba5f226a03ab833baeb1d6f59dba70e6e4c1be49a6b940a",
       "role": "compiled_tier2b_live_driver"
     }
   ],
@@ -43,6 +43,7 @@
         "successful_transfers_total": 705,
         "direct_eligible_transfers": 555,
         "drain_then_transfer_success": 150,
+        "unexpected_transfer_failures": 0,
         "transfer_success_rate": 1.0,
         "refusal_expected_attempted": 495,
         "correct_refusals": 495,
@@ -61,6 +62,7 @@
         "successful_transfers_total": 935,
         "direct_eligible_transfers": 935,
         "drain_then_transfer_success": 0,
+        "unexpected_transfer_failures": 0,
         "transfer_success_rate": 1.0,
         "refusal_expected_attempted": 265,
         "correct_refusals": 265,
@@ -79,6 +81,7 @@
         "successful_transfers_total": 960,
         "direct_eligible_transfers": 960,
         "drain_then_transfer_success": 0,
+        "unexpected_transfer_failures": 0,
         "transfer_success_rate": 1.0,
         "refusal_expected_attempted": 240,
         "correct_refusals": 240,
@@ -105,23 +108,26 @@
     "qualification_summary": {
       "gate_verdict": "QUALIFIED_WITH_MODE_BOUNDS",
       "capability_blocked": false,
-      "disqualified_modes_count": 10,
+      "disqualified_modes_count": 15,
       "disqualified_workloads": [
         "stateful_collection@K=16384",
         "stateful_collection@K=4096",
         "stateful_collection@K=4096,dirty=4096/tick",
         "stateful_collection@K=4096,dirty=512/tick",
         "stateful_collection@K=4096,dirty=64/tick",
+        "stateful_collection@K=4096,dirty=8/tick",
+        "stateful_collection@K=512",
+        "stateful_collection@K=64",
         "stateful_collection@K=65536"
       ]
     },
     "live_sandboxed_cross_target_ms": {
-      "rv64_to_wasm_blackout_ms": 43.153,
-      "wasm_to_rv64_blackout_ms": 39.516,
-      "rv64_op_p99_ms": 4.659,
-      "wasm_op_p99_ms": 4.587
+      "rv64_to_wasm_blackout_ms": 70.273,
+      "wasm_to_rv64_blackout_ms": 69.351,
+      "rv64_op_p99_ms": 5.175,
+      "wasm_op_p99_ms": 5.266
     },
     "f4_extension_hook_ready": true
   },
-  "payload_sha256": "d3ed5ace93e899aa9f1394e298cf93294f76b63dd989f670ddc4c54e5a0739cc"
+  "payload_sha256": "40a0a998fa4d4aa072ea316e7450fa01b85ba667424cc9cffe9b7be76b7bfa3f"
 }
