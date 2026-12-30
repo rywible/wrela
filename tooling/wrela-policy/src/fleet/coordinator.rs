@@ -19,24 +19,24 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use wrela_admit::cas::{
     atomic_write, canonicalize_with_existing_ancestor, reject_path_overlapping_cas, sync_dir,
 };
 use wrela_admit::json::{JsonValue, parse_json};
-use wrela_admit::sha256::{BehaviorId, Digest, Hasher};
+use wrela_admit::sha256::{BehaviorId, Digest, Hasher, ct_eq_digest, hmac_sha256, sha256};
 
 use crate::fleet::anti_dos::{
     AntiDosConfig, AntiDosGate, AntiDosMetricsSnapshot, PreWorkProposalEnvelope, QuarantineConfig,
     QuarantineStore, precheck_raw_json_bounds,
 };
 use crate::fleet::lease::{
-    CreditReservation, LeaseLifecycle, LeaseRecord, LeaseScope, MAX_LEASE_TTL_SECS, NewLeaseParams,
-    RangePartitionKey, RangePartitioner, SearchRangeLease,
+    CreditReservation, LeaseLifecycle, LeaseRecord, LeaseScope, MAX_LEASE_RANGE_SPAN,
+    MAX_LEASE_TTL_SECS, NewLeaseParams, RangePartitionKey, RangePartitioner, SearchRangeLease,
 };
 use crate::fleet::{
     FleetError, FleetRejectionBoundary, check_allowed_keys, opt_digest, req_digest,
@@ -49,7 +49,42 @@ pub const COORDINATOR_STATE_SCHEMA_VERSION: u64 = 1;
 pub const FLEET_WIRE_MAGIC: [u8; 4] = *b"WFL1";
 pub const MAX_WIRE_HEADER_BYTES: usize = 1024;
 pub const MAX_CONCURRENT_TCP_CONNECTIONS: usize = 32;
+pub const MAX_UNAUTHENTICATED_TCP_CONNECTIONS: usize = 16;
+pub const MAX_PER_WORKER_TCP_CONNECTIONS: usize = 4;
 pub const WORKER_CREDENTIAL_DOMAIN: &str = "wrela.fleet.worker_credential.v1";
+pub const WFL1_AUTH_MAC_DOMAIN: &str = "wrela.fleet.wfl1.auth_mac.v1";
+pub const WFL1_MAX_CLOCK_SKEW_SECS: u64 = 300;
+pub const MAX_REPLAY_NONCES_PER_PRINCIPAL: usize = 4096;
+pub const DEFAULT_PRE_AUTH_DEADLINE_MS: u64 = 750;
+pub const DEFAULT_BODY_READ_DEADLINE_MS: u64 = 2_000;
+
+/// Computes the domain-separated per-request RFC 2104 HMAC-SHA256 authenticator for a
+/// `WFL1` frame, binding `(domain, op, owner_id, worker_id, nonce, timestamp_unix, sha256(body))`.
+pub fn compute_wfl1_request_mac(
+    auth_key: Digest,
+    op: &str,
+    owner_id: &str,
+    worker_id: &str,
+    nonce: &str,
+    timestamp_unix: u64,
+    body_sha256: Digest,
+) -> Digest {
+    let mut msg = Vec::with_capacity(
+        WFL1_AUTH_MAC_DOMAIN.len() + op.len() + owner_id.len() + worker_id.len() + nonce.len() + 80,
+    );
+    let push_lp = |buf: &mut Vec<u8>, bytes: &[u8]| {
+        buf.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+        buf.extend_from_slice(bytes);
+    };
+    push_lp(&mut msg, WFL1_AUTH_MAC_DOMAIN.as_bytes());
+    push_lp(&mut msg, op.as_bytes());
+    push_lp(&mut msg, owner_id.as_bytes());
+    push_lp(&mut msg, worker_id.as_bytes());
+    push_lp(&mut msg, nonce.as_bytes());
+    msg.extend_from_slice(&timestamp_unix.to_be_bytes());
+    msg.extend_from_slice(body_sha256.as_bytes());
+    hmac_sha256(auth_key.as_bytes(), &msg)
+}
 
 const FORBIDDEN_COORDINATOR_OPS: &[&str] = &[
     "activate",
@@ -467,6 +502,8 @@ pub struct LeaseIssueRequest {
 }
 
 impl LeaseIssueRequest {
+    /// Serializes the wire request body strictly WITHOUT transmitting raw `credential_digest`
+    /// (authentication is bound per-request via the `WFL1` HMAC header).
     pub fn to_json(&self) -> JsonValue {
         let explicit_range = match self.explicit_range {
             Some((s, e)) => JsonValue::object(vec![
@@ -478,10 +515,6 @@ impl LeaseIssueRequest {
         JsonValue::object(vec![
             ("owner_id", JsonValue::from(self.owner_id.as_str())),
             ("worker_id", JsonValue::from(self.worker_id.as_str())),
-            (
-                "credential_digest",
-                JsonValue::Str(self.credential_digest.to_hex()),
-            ),
             ("scope", self.scope.to_json()),
             ("range_width", JsonValue::Uint(self.range_width)),
             ("explicit_range", explicit_range),
@@ -501,13 +534,20 @@ impl LeaseIssueRequest {
         ])
     }
 
-    pub fn from_json(val: &JsonValue) -> Result<Self, FleetError> {
+    pub fn from_wire_json(
+        val: &JsonValue,
+        authenticated_credential: Digest,
+    ) -> Result<Self, FleetError> {
+        if val.get("credential_digest").is_some() {
+            return Err(FleetError::AuthenticationFailed(
+                "raw credential_digest is forbidden on WFL1 wire; use per-request HMAC".into(),
+            ));
+        }
         check_allowed_keys(
             val,
             &[
                 "owner_id",
                 "worker_id",
-                "credential_digest",
                 "scope",
                 "range_width",
                 "explicit_range",
@@ -552,8 +592,7 @@ impl LeaseIssueRequest {
                 .req_str("worker_id")
                 .map_err(FleetError::LeaseFormat)?
                 .to_string(),
-            credential_digest: req_digest(val, "credential_digest")
-                .map_err(FleetError::LeaseFormat)?,
+            credential_digest: authenticated_credential,
             scope: LeaseScope::from_json(
                 val.req_object("scope").map_err(FleetError::LeaseFormat)?,
             )?,
@@ -586,6 +625,7 @@ pub struct FleetProposalSubmission {
 }
 
 impl FleetProposalSubmission {
+    /// Serializes the wire submission body strictly WITHOUT transmitting raw `credential_digest`.
     pub fn to_json(&self) -> Result<JsonValue, FleetError> {
         let env_json = match self.envelope {
             Some(ref e) => e.to_json()?,
@@ -596,10 +636,6 @@ impl FleetProposalSubmission {
             ("fencing_epoch", JsonValue::Uint(self.fencing_epoch)),
             ("owner_id", JsonValue::from(self.owner_id.as_str())),
             ("worker_id", JsonValue::from(self.worker_id.as_str())),
-            (
-                "credential_digest",
-                JsonValue::Str(self.credential_digest.to_hex()),
-            ),
             (
                 "actual_compute_units",
                 JsonValue::Uint(self.actual_compute_units),
@@ -612,9 +648,19 @@ impl FleetProposalSubmission {
         ]))
     }
 
-    pub fn from_json(val: &JsonValue, max_decoded_payload_bytes: u64) -> Result<Self, FleetError> {
+    pub fn from_wire_json(
+        val: &JsonValue,
+        max_decoded_payload_bytes: u64,
+        authenticated_credential: Digest,
+    ) -> Result<Self, FleetError> {
         if let Some(entries) = val.as_object() {
             for (k, _) in entries {
+                if k == "credential_digest" {
+                    return Err(FleetError::AuthenticationFailed(
+                        "raw credential_digest is forbidden on WFL1 wire; use per-request HMAC"
+                            .into(),
+                    ));
+                }
                 if matches!(
                     k.as_str(),
                     "activate" | "install" | "write_cas" | "widen_grant"
@@ -640,7 +686,6 @@ impl FleetProposalSubmission {
                 "fencing_epoch",
                 "owner_id",
                 "worker_id",
-                "credential_digest",
                 "actual_compute_units",
                 "actual_verification_credits",
                 "envelope",
@@ -672,8 +717,7 @@ impl FleetProposalSubmission {
                 .req_str("worker_id")
                 .map_err(FleetError::LeaseFormat)?
                 .to_string(),
-            credential_digest: req_digest(val, "credential_digest")
-                .map_err(FleetError::LeaseFormat)?,
+            credential_digest: authenticated_credential,
             actual_compute_units: val
                 .req_u64("actual_compute_units")
                 .map_err(FleetError::LeaseFormat)?,
@@ -1054,9 +1098,19 @@ impl PersistedFleetCoordinatorState {
         let next_lease_seq = val
             .req_u64("next_lease_seq")
             .map_err(FleetError::CorruptState)?;
+        if next_lease_seq == 0 {
+            return Err(FleetError::CorruptState(
+                "persisted next_lease_seq must be >= 1".into(),
+            ));
+        }
         let next_fencing_epoch = val
             .req_u64("next_fencing_epoch")
             .map_err(FleetError::CorruptState)?;
+        if next_fencing_epoch == 0 {
+            return Err(FleetError::CorruptState(
+                "persisted next_fencing_epoch must be >= 1".into(),
+            ));
+        }
         let allowance = FleetGlobalAllowance::from_json(
             val.req_object("allowance")
                 .map_err(FleetError::CorruptState)?,
@@ -1080,12 +1134,22 @@ impl PersistedFleetCoordinatorState {
                     cred.worker_id
                 )));
             }
-            registered_workers.insert(k.clone(), cred);
+            if registered_workers.insert(k.clone(), cred).is_some() {
+                return Err(FleetError::CorruptState(format!(
+                    "duplicate registered_workers entry '{k}'"
+                )));
+            }
         }
 
         let mut leases = BTreeMap::new();
         let mut expected_reserved_c = 0u64;
         let mut expected_reserved_v = 0u64;
+        let mut expected_charged_c = 0u64;
+        let mut expected_charged_v = 0u64;
+        let mut max_lease_fencing_epoch = 0u64;
+        let mut active_intervals_by_key: BTreeMap<RangePartitionKey, Vec<(u64, u64, String)>> =
+            BTreeMap::new();
+
         for (k, v) in val
             .req_object("leases")
             .map_err(FleetError::CorruptState)?
@@ -1099,14 +1163,111 @@ impl PersistedFleetCoordinatorState {
                     rec.lease.lease_id
                 )));
             }
-            if rec.lifecycle.is_active() {
-                expected_reserved_c =
-                    expected_reserved_c.saturating_add(rec.lease.quota_reservation.compute_units);
-                expected_reserved_v = expected_reserved_v
-                    .saturating_add(rec.lease.quota_reservation.verification_credits);
+            max_lease_fencing_epoch = max_lease_fencing_epoch.max(rec.lease.fencing_epoch);
+            match &rec.lifecycle {
+                LeaseLifecycle::Active { .. } => {
+                    expected_reserved_c = expected_reserved_c
+                        .checked_add(rec.lease.quota_reservation.compute_units)
+                        .ok_or_else(|| {
+                            FleetError::CorruptState("persisted reserved compute overflow".into())
+                        })?;
+                    expected_reserved_v = expected_reserved_v
+                        .checked_add(rec.lease.quota_reservation.verification_credits)
+                        .ok_or_else(|| {
+                            FleetError::CorruptState(
+                                "persisted reserved verification overflow".into(),
+                            )
+                        })?;
+                    active_intervals_by_key
+                        .entry(rec.lease.partition_key())
+                        .or_default()
+                        .push((
+                            rec.lease.range_start,
+                            rec.lease.range_end,
+                            rec.lease.lease_id.clone(),
+                        ));
+                }
+                LeaseLifecycle::Reconciled {
+                    actual_compute_units,
+                    actual_verification_credits,
+                    refunded_compute_units,
+                    refunded_verification_credits,
+                    ..
+                } => {
+                    if actual_compute_units.checked_add(*refunded_compute_units)
+                        != Some(rec.lease.quota_reservation.compute_units)
+                    {
+                        return Err(FleetError::CorruptState(format!(
+                            "reconciled lease '{}' compute conservation violated: actual({}) + refunded({}) != reserved({})",
+                            rec.lease.lease_id,
+                            actual_compute_units,
+                            refunded_compute_units,
+                            rec.lease.quota_reservation.compute_units
+                        )));
+                    }
+                    if actual_verification_credits.checked_add(*refunded_verification_credits)
+                        != Some(rec.lease.quota_reservation.verification_credits)
+                    {
+                        return Err(FleetError::CorruptState(format!(
+                            "reconciled lease '{}' verification conservation violated: actual({}) + refunded({}) != reserved({})",
+                            rec.lease.lease_id,
+                            actual_verification_credits,
+                            refunded_verification_credits,
+                            rec.lease.quota_reservation.verification_credits
+                        )));
+                    }
+                    expected_charged_c = expected_charged_c
+                        .checked_add(*actual_compute_units)
+                        .ok_or_else(|| {
+                            FleetError::CorruptState("persisted charged compute overflow".into())
+                        })?;
+                    expected_charged_v = expected_charged_v
+                        .checked_add(*actual_verification_credits)
+                        .ok_or_else(|| {
+                            FleetError::CorruptState(
+                                "persisted charged verification overflow".into(),
+                            )
+                        })?;
+                }
+                LeaseLifecycle::TimedOutConservativelyCharged {
+                    charged_compute_units,
+                    charged_verification_credits,
+                    ..
+                } => {
+                    if *charged_compute_units != rec.lease.quota_reservation.compute_units
+                        || *charged_verification_credits
+                            != rec.lease.quota_reservation.verification_credits
+                    {
+                        return Err(FleetError::CorruptState(format!(
+                            "timed-out lease '{}' conservative charge ({}, {}) != reserved ({}, {})",
+                            rec.lease.lease_id,
+                            charged_compute_units,
+                            charged_verification_credits,
+                            rec.lease.quota_reservation.compute_units,
+                            rec.lease.quota_reservation.verification_credits
+                        )));
+                    }
+                    expected_charged_c = expected_charged_c
+                        .checked_add(*charged_compute_units)
+                        .ok_or_else(|| {
+                            FleetError::CorruptState("persisted charged compute overflow".into())
+                        })?;
+                    expected_charged_v = expected_charged_v
+                        .checked_add(*charged_verification_credits)
+                        .ok_or_else(|| {
+                            FleetError::CorruptState(
+                                "persisted charged verification overflow".into(),
+                            )
+                        })?;
+                }
             }
-            leases.insert(k.clone(), rec);
+            if leases.insert(k.clone(), rec).is_some() {
+                return Err(FleetError::CorruptState(format!(
+                    "duplicate persisted lease key '{k}'"
+                )));
+            }
         }
+
         if expected_reserved_c != allowance.reserved_compute_units
             || expected_reserved_v != allowance.reserved_verification_credits
         {
@@ -1114,6 +1275,32 @@ impl PersistedFleetCoordinatorState {
                 "persisted reserved allowance mismatch: active leases hold ({expected_reserved_c}, {expected_reserved_v}) vs ledger ({}, {})",
                 allowance.reserved_compute_units, allowance.reserved_verification_credits
             )));
+        }
+        if expected_charged_c != allowance.charged_compute_units
+            || expected_charged_v != allowance.charged_verification_credits
+        {
+            return Err(FleetError::CorruptState(format!(
+                "persisted charged allowance mismatch: settled/expired leases sum to ({expected_charged_c}, {expected_charged_v}) vs ledger ({}, {})",
+                allowance.charged_compute_units, allowance.charged_verification_credits
+            )));
+        }
+        if next_fencing_epoch <= max_lease_fencing_epoch {
+            return Err(FleetError::CorruptState(format!(
+                "persisted next_fencing_epoch ({next_fencing_epoch}) must be strictly greater than max lease fencing_epoch ({max_lease_fencing_epoch})"
+            )));
+        }
+        for (key, mut intervals) in active_intervals_by_key {
+            intervals.sort_unstable();
+            for pair in intervals.windows(2) {
+                let (s1, e1, ref id1) = pair[0];
+                let (s2, e2, ref id2) = pair[1];
+                if s2 < e1 {
+                    return Err(FleetError::CorruptState(format!(
+                        "persisted active leases '{id1}' [{s1}, {e1}) and '{id2}' [{s2}, {e2}) overlap on partition '{}'",
+                        key.canonical_key_str()
+                    )));
+                }
+            }
         }
 
         let mut dedup_index = BTreeMap::new();
@@ -1271,8 +1458,13 @@ impl PrivateFleetCoordinator {
                     )));
                 }
                 // Advance fencing epoch monotonically on recovery so post-restart leases
-                // can never collide with pre-crash epochs.
-                loaded.next_fencing_epoch = loaded.next_fencing_epoch.saturating_add(1);
+                // can never collide with pre-crash epochs; fail closed on u64::MAX exhaustion.
+                loaded.next_fencing_epoch =
+                    loaded.next_fencing_epoch.checked_add(1).ok_or_else(|| {
+                        FleetError::CorruptState(
+                            "persisted next_fencing_epoch exhausted u64::MAX on recovery".into(),
+                        )
+                    })?;
                 loaded
             }
             None => PersistedFleetCoordinatorState {
@@ -1376,7 +1568,7 @@ impl PrivateFleetCoordinator {
         }
         let cred_digest = derive_worker_credential_digest(owner_id, worker_id, worker_secret);
         for existing in self.state.registered_workers.values() {
-            if existing.credential_digest == cred_digest
+            if ct_eq_digest(existing.credential_digest, cred_digest)
                 && (existing.owner_id != owner_id || existing.worker_id != worker_id)
             {
                 return Err(FleetError::AuthenticationFailed(
@@ -1395,10 +1587,12 @@ impl PrivateFleetCoordinator {
             worker_id: worker_id.to_string(),
             credential_digest: cred_digest,
         };
-        self.state
+        let mut candidate = self.state.clone();
+        candidate
             .registered_workers
             .insert(worker_id.to_string(), cred.clone());
-        self.store.save(&self.state)?;
+        self.store.save(&candidate)?;
+        self.state = candidate;
         Ok(cred)
     }
 
@@ -1419,12 +1613,108 @@ impl PrivateFleetCoordinator {
                 rec.owner_id
             )));
         }
-        if rec.credential_digest != credential_digest {
+        if !ct_eq_digest(rec.credential_digest, credential_digest) {
             return Err(FleetError::AuthenticationFailed(format!(
                 "invalid credential digest for worker '{worker_id}'"
             )));
         }
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn authenticate_wfl1_worker_mac(
+        &self,
+        op: &str,
+        owner_id: &str,
+        worker_id: &str,
+        nonce: &str,
+        timestamp_unix: u64,
+        body_sha256: Digest,
+        presented_mac: Digest,
+    ) -> Result<Digest, FleetError> {
+        let Some(rec) = self.state.registered_workers.get(worker_id) else {
+            return Err(FleetError::AuthenticationFailed(format!(
+                "unknown worker_id '{worker_id}'"
+            )));
+        };
+        if rec.owner_id != owner_id {
+            return Err(FleetError::AuthenticationFailed(format!(
+                "worker '{worker_id}' is scoped to owner '{}', not '{owner_id}'",
+                rec.owner_id
+            )));
+        }
+        let expected_mac = compute_wfl1_request_mac(
+            rec.credential_digest,
+            op,
+            owner_id,
+            worker_id,
+            nonce,
+            timestamp_unix,
+            body_sha256,
+        );
+        if !ct_eq_digest(expected_mac, presented_mac) {
+            return Err(FleetError::AuthenticationFailed(format!(
+                "invalid WFL1 request HMAC for worker '{worker_id}'"
+            )));
+        }
+        Ok(rec.credential_digest)
+    }
+
+    fn charge_rejected_and_save(
+        &mut self,
+        owner_id: &str,
+        worker_id: &str,
+        boundary: FleetRejectionBoundary,
+        now_unix: u64,
+        reason: impl Into<String>,
+        is_duplicate: bool,
+    ) {
+        let mut candidate = self.state.clone();
+        candidate.anti_dos.charge_rejected_attempt(
+            owner_id,
+            worker_id,
+            boundary,
+            now_unix,
+            reason,
+            is_duplicate,
+        );
+        if self.store.save(&candidate).is_ok() {
+            self.state = candidate;
+        }
+    }
+
+    fn check_worker_rate_limits_pre_body(
+        &mut self,
+        owner_id: &str,
+        worker_id: &str,
+        now_unix: u64,
+    ) -> Result<(), FleetError> {
+        let mut candidate = self.state.clone();
+        if let Err(err) = candidate
+            .anti_dos
+            .check_rate_limits(owner_id, worker_id, now_unix)
+        {
+            if self.store.save(&candidate).is_ok() {
+                self.state = candidate;
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn record_rate_counted_request_and_save(
+        &mut self,
+        owner_id: &str,
+        worker_id: &str,
+        now_unix: u64,
+    ) {
+        let mut candidate = self.state.clone();
+        candidate
+            .anti_dos
+            .record_rate_counted_request(owner_id, worker_id, now_unix);
+        if self.store.save(&candidate).is_ok() {
+            self.state = candidate;
+        }
     }
 
     /// Reconciles all expired active leases at `now_unix`, conservatively charging 100% of
@@ -1448,10 +1738,11 @@ impl PrivateFleetCoordinator {
             return Ok(summary);
         }
 
+        let mut candidate = self.state.clone();
         for id in expired_ids {
-            if let Some(rec) = self.state.leases.get_mut(&id) {
+            if let Some(rec) = candidate.leases.get_mut(&id) {
                 let res = rec.lease.quota_reservation;
-                self.state.allowance.conservatively_charge_unsettled(&res);
+                candidate.allowance.conservatively_charge_unsettled(&res);
                 rec.lifecycle = LeaseLifecycle::TimedOutConservativelyCharged {
                     charged_compute_units: res.compute_units,
                     charged_verification_credits: res.verification_credits,
@@ -1468,13 +1759,15 @@ impl PrivateFleetCoordinator {
                     .saturating_add(res.verification_credits);
             }
         }
-        self.state.allowance.validate()?;
-        self.store.save(&self.state)?;
+        candidate.allowance.validate()?;
+        self.store.save(&candidate)?;
+        self.state = candidate;
         Ok(summary)
     }
 
-    /// Issues a strictly disjoint expiring search-range lease after reserving credit against
-    /// the global allowance BEFORE dispatch and persisting atomically.
+    /// Issues a strictly disjoint expiring search-range lease after enforcing per-owner/per-worker
+    /// rate & quota isolation, validating all bounds, constructing `SearchRangeLease`, reserving
+    /// credit against the global allowance, and committing atomically ONLY after `store.save` succeeds.
     pub fn issue_lease_at(
         &mut self,
         req: LeaseIssueRequest,
@@ -1483,208 +1776,399 @@ impl PrivateFleetCoordinator {
         self.authenticate_worker(&req.owner_id, &req.worker_id, req.credential_digest)?;
         let _ = self.reconcile_expired_at(now_unix)?;
 
-        req.scope.validate()?;
-        req.quota_reservation.validate()?;
-        if req.quota_reservation.compute_units > req.scope.max_budget_units {
-            return Err(FleetError::CreditAllowanceExhausted {
-                subject: format!("scope:{}", req.scope.behavior_id),
-                needed_units: req.quota_reservation.compute_units,
-                available_units: req.scope.max_budget_units,
-                detail: "requested lease compute reservation exceeds scope max_budget_units".into(),
-            });
+        let owner_id_ref = req.owner_id.clone();
+        let worker_id_ref = req.worker_id.clone();
+
+        // Enforce rate limits on request_lease BEFORE staging any lease work!
+        {
+            let mut rate_cand = self.state.clone();
+            if let Err(err) =
+                rate_cand
+                    .anti_dos
+                    .check_rate_limits(&owner_id_ref, &worker_id_ref, now_unix)
+            {
+                if self.store.save(&rate_cand).is_ok() {
+                    self.state = rate_cand;
+                }
+                return Err(err);
+            }
         }
 
-        let active_count = self
-            .state
-            .leases
-            .values()
-            .filter(|r| r.lifecycle.is_active())
-            .count();
-        if active_count >= self.config.max_active_leases {
-            return Err(FleetError::CreditAllowanceExhausted {
-                subject: "max_active_leases".into(),
-                needed_units: (active_count + 1) as u64,
-                available_units: self.config.max_active_leases as u64,
-                detail: "coordinator active lease concurrency cap reached".into(),
-            });
-        }
+        let staged =
+            (|| -> Result<(SearchRangeLease, PersistedFleetCoordinatorState), FleetError> {
+                let mut candidate = self.state.clone();
 
-        let ttl = req
-            .requested_ttl_secs
-            .unwrap_or(self.config.default_lease_ttl_secs);
-        if ttl == 0 || ttl > MAX_LEASE_TTL_SECS {
-            return Err(FleetError::LeaseFormat(format!(
-                "requested lease TTL {ttl}s outside valid range 1..={MAX_LEASE_TTL_SECS}"
-            )));
-        }
-        let expires_at_unix = now_unix
-            .checked_add(ttl)
-            .ok_or_else(|| FleetError::LeaseFormat("lease expires_at_unix overflow".into()))?;
+                req.scope.validate()?;
+                req.quota_reservation.validate()?;
+                if req.range_width == 0 || req.range_width > MAX_LEASE_RANGE_SPAN {
+                    return Err(FleetError::LeaseFormat(format!(
+                        "range_width {} outside valid range 1..={MAX_LEASE_RANGE_SPAN}",
+                        req.range_width
+                    )));
+                }
+                if req.quota_reservation.compute_units > req.scope.max_budget_units {
+                    return Err(FleetError::CreditAllowanceExhausted {
+                        subject: format!("scope:{}", req.scope.behavior_id),
+                        needed_units: req.quota_reservation.compute_units,
+                        available_units: req.scope.max_budget_units,
+                        detail:
+                            "requested lease compute reservation exceeds scope max_budget_units"
+                                .into(),
+                    });
+                }
 
-        // Validate retry semantics: retries are ONLY allowed after the prior lease has
-        // already been conservatively charged (NEVER while unsettled/active!), and strictly
-        // bounded by `max_retries`.
-        let mut retry_attempt = 0u32;
-        let mut explicit_range = req.explicit_range;
-        if let Some(ref prior_id) = req.retry_of_lease_id {
-            let prior = self.state.leases.get(prior_id).ok_or_else(|| {
-                FleetError::LeaseFormat(format!("retry_of_lease_id '{prior_id}' not found"))
-            })?;
-            match &prior.lifecycle {
-                LeaseLifecycle::TimedOutConservativelyCharged {
-                    reissued_as_lease_id: None,
-                    ..
-                } => {
-                    if prior.retry_attempt >= prior.lease.quota_reservation.max_retries {
-                        return Err(FleetError::PreWorkComplexityLimit {
-                            limit_name: "lease_max_retries".into(),
-                            observed: u64::from(prior.retry_attempt.saturating_add(1)),
-                            limit: u64::from(prior.lease.quota_reservation.max_retries),
-                        });
+                let ttl = req
+                    .requested_ttl_secs
+                    .unwrap_or(self.config.default_lease_ttl_secs);
+                if ttl == 0 || ttl > MAX_LEASE_TTL_SECS {
+                    return Err(FleetError::LeaseFormat(format!(
+                        "requested lease TTL {ttl}s outside valid range 1..={MAX_LEASE_TTL_SECS}"
+                    )));
+                }
+                let expires_at_unix = now_unix.checked_add(ttl).ok_or_else(|| {
+                    FleetError::LeaseFormat("lease expires_at_unix overflow".into())
+                })?;
+
+                // Global, per-owner, and per-worker active lease concurrency + reserved credit caps!
+                let mut global_active = 0usize;
+                let mut owner_active = 0usize;
+                let mut worker_active = 0usize;
+                let mut owner_reserved_compute = 0u64;
+                let mut worker_reserved_compute = 0u64;
+                let mut owner_reserved_verif = 0u64;
+                let mut worker_reserved_verif = 0u64;
+                for rec in candidate.leases.values() {
+                    if !rec.lifecycle.is_active() {
+                        continue;
                     }
-                    retry_attempt = prior.retry_attempt.saturating_add(1);
-                    if explicit_range.is_none() {
+                    global_active += 1;
+                    if rec.lease.owner_id == req.owner_id {
+                        owner_active += 1;
+                        owner_reserved_compute = owner_reserved_compute
+                            .checked_add(rec.lease.quota_reservation.compute_units)
+                            .ok_or_else(|| {
+                                FleetError::CorruptState("owner reserved compute overflow".into())
+                            })?;
+                        owner_reserved_verif = owner_reserved_verif
+                            .checked_add(rec.lease.quota_reservation.verification_credits)
+                            .ok_or_else(|| {
+                                FleetError::CorruptState(
+                                    "owner reserved verification overflow".into(),
+                                )
+                            })?;
+                    }
+                    if rec.lease.worker_id == req.worker_id {
+                        worker_active += 1;
+                        worker_reserved_compute = worker_reserved_compute
+                            .checked_add(rec.lease.quota_reservation.compute_units)
+                            .ok_or_else(|| {
+                                FleetError::CorruptState("worker reserved compute overflow".into())
+                            })?;
+                        worker_reserved_verif = worker_reserved_verif
+                            .checked_add(rec.lease.quota_reservation.verification_credits)
+                            .ok_or_else(|| {
+                                FleetError::CorruptState(
+                                    "worker reserved verification overflow".into(),
+                                )
+                            })?;
+                    }
+                }
+                if global_active >= self.config.max_active_leases {
+                    return Err(FleetError::CreditAllowanceExhausted {
+                        subject: "max_active_leases".into(),
+                        needed_units: (global_active + 1) as u64,
+                        available_units: self.config.max_active_leases as u64,
+                        detail: "coordinator active lease concurrency cap reached".into(),
+                    });
+                }
+                if owner_active >= self.config.anti_dos.max_active_leases_per_owner {
+                    return Err(FleetError::CreditAllowanceExhausted {
+                        subject: format!("owner_active_leases:{}", req.owner_id),
+                        needed_units: (owner_active + 1) as u64,
+                        available_units: self.config.anti_dos.max_active_leases_per_owner as u64,
+                        detail: "per-owner active lease concurrency cap reached".into(),
+                    });
+                }
+                if worker_active >= self.config.anti_dos.max_active_leases_per_worker {
+                    return Err(FleetError::CreditAllowanceExhausted {
+                        subject: format!("worker_active_leases:{}", req.worker_id),
+                        needed_units: (worker_active + 1) as u64,
+                        available_units: self.config.anti_dos.max_active_leases_per_worker as u64,
+                        detail: "per-worker active lease concurrency cap reached".into(),
+                    });
+                }
+                let next_owner_compute = owner_reserved_compute
+                    .checked_add(req.quota_reservation.compute_units)
+                    .ok_or_else(|| FleetError::CreditAllowanceExhausted {
+                        subject: format!("owner_reserved_compute:{}", req.owner_id),
+                        needed_units: req.quota_reservation.compute_units,
+                        available_units: 0,
+                        detail: "per-owner reserved compute overflow".into(),
+                    })?;
+                if next_owner_compute > self.config.anti_dos.max_reserved_compute_units_per_owner {
+                    return Err(FleetError::CreditAllowanceExhausted {
+                        subject: format!("owner_reserved_compute:{}", req.owner_id),
+                        needed_units: req.quota_reservation.compute_units,
+                        available_units: self
+                            .config
+                            .anti_dos
+                            .max_reserved_compute_units_per_owner
+                            .saturating_sub(owner_reserved_compute),
+                        detail: "per-owner reserved compute cap exceeded".into(),
+                    });
+                }
+                let next_worker_compute = worker_reserved_compute
+                    .checked_add(req.quota_reservation.compute_units)
+                    .ok_or_else(|| FleetError::CreditAllowanceExhausted {
+                        subject: format!("worker_reserved_compute:{}", req.worker_id),
+                        needed_units: req.quota_reservation.compute_units,
+                        available_units: 0,
+                        detail: "per-worker reserved compute overflow".into(),
+                    })?;
+                if next_worker_compute > self.config.anti_dos.max_reserved_compute_units_per_worker
+                {
+                    return Err(FleetError::CreditAllowanceExhausted {
+                        subject: format!("worker_reserved_compute:{}", req.worker_id),
+                        needed_units: req.quota_reservation.compute_units,
+                        available_units: self
+                            .config
+                            .anti_dos
+                            .max_reserved_compute_units_per_worker
+                            .saturating_sub(worker_reserved_compute),
+                        detail: "per-worker reserved compute cap exceeded".into(),
+                    });
+                }
+                let owner_verif_avail = candidate
+                    .anti_dos
+                    .owner_available_credits(&req.owner_id)
+                    .saturating_sub(owner_reserved_verif);
+                if req.quota_reservation.verification_credits > owner_verif_avail {
+                    return Err(FleetError::CreditAllowanceExhausted {
+                        subject: format!("owner_reserved_verif:{}", req.owner_id),
+                        needed_units: req.quota_reservation.verification_credits,
+                        available_units: owner_verif_avail,
+                        detail: "per-owner reserved verification credit cap exceeded".into(),
+                    });
+                }
+                let worker_verif_avail = candidate
+                    .anti_dos
+                    .worker_available_credits(&req.worker_id)
+                    .saturating_sub(worker_reserved_verif);
+                if req.quota_reservation.verification_credits > worker_verif_avail {
+                    return Err(FleetError::CreditAllowanceExhausted {
+                        subject: format!("worker_reserved_verif:{}", req.worker_id),
+                        needed_units: req.quota_reservation.verification_credits,
+                        available_units: worker_verif_avail,
+                        detail: "per-worker reserved verification credit cap exceeded".into(),
+                    });
+                }
+
+                let scope_digest = req.scope.scope_digest()?;
+
+                // Validate retry semantics: strict owner_id match, scope_digest match, exact
+                // range match, conservatively charged prior lease, and bounded retries.
+                let mut retry_attempt = 0u32;
+                let mut explicit_range = req.explicit_range;
+                if let Some(ref prior_id) = req.retry_of_lease_id {
+                    let prior = candidate.leases.get(prior_id).ok_or_else(|| {
+                        FleetError::LeaseFormat(format!("retry_of_lease_id '{prior_id}' not found"))
+                    })?;
+                    if req.owner_id != prior.lease.owner_id {
+                        return Err(FleetError::AuthenticationFailed(format!(
+                            "owner '{}' cannot retry lease '{}' owned by '{}'",
+                            req.owner_id, prior_id, prior.lease.owner_id
+                        )));
+                    }
+                    if scope_digest != prior.lease.scope_digest {
+                        return Err(FleetError::LocalScopeMismatch(format!(
+                            "retry_of_lease_id '{}' scope_digest {} != prior scope_digest {}",
+                            prior_id, scope_digest, prior.lease.scope_digest
+                        )));
+                    }
+                    if let Some((s, e)) = explicit_range {
+                        if (s, e) != (prior.lease.range_start, prior.lease.range_end) {
+                            return Err(FleetError::LeaseFormat(format!(
+                                "retry_of_lease_id '{}' explicit_range [{s}, {e}) != prior range [{}, {})",
+                                prior_id, prior.lease.range_start, prior.lease.range_end
+                            )));
+                        }
+                    } else {
                         explicit_range = Some((prior.lease.range_start, prior.lease.range_end));
                     }
+                    match &prior.lifecycle {
+                        LeaseLifecycle::TimedOutConservativelyCharged {
+                            reissued_as_lease_id: None,
+                            ..
+                        } => {
+                            if prior.retry_attempt >= prior.lease.quota_reservation.max_retries {
+                                return Err(FleetError::PreWorkComplexityLimit {
+                                    limit_name: "lease_max_retries".into(),
+                                    observed: u64::from(prior.retry_attempt.saturating_add(1)),
+                                    limit: u64::from(prior.lease.quota_reservation.max_retries),
+                                });
+                            }
+                            retry_attempt = prior.retry_attempt.saturating_add(1);
+                        }
+                        LeaseLifecycle::TimedOutConservativelyCharged {
+                            reissued_as_lease_id: Some(existing_retry),
+                            ..
+                        } => {
+                            return Err(FleetError::LeaseOverlap {
+                                requested_start: prior.lease.range_start,
+                                requested_end: prior.lease.range_end,
+                                existing_lease_id: existing_retry.clone(),
+                                existing_start: prior.lease.range_start,
+                                existing_end: prior.lease.range_end,
+                            });
+                        }
+                        LeaseLifecycle::Active { .. } => {
+                            return Err(FleetError::LeaseOverlap {
+                                requested_start: prior.lease.range_start,
+                                requested_end: prior.lease.range_end,
+                                existing_lease_id: prior_id.clone(),
+                                existing_start: prior.lease.range_start,
+                                existing_end: prior.lease.range_end,
+                            });
+                        }
+                        LeaseLifecycle::Reconciled { .. } => {
+                            return Err(FleetError::FencingEpochStale {
+                                lease_id: prior_id.clone(),
+                                presented_epoch: prior.lease.fencing_epoch,
+                                expected_epoch: candidate.next_fencing_epoch,
+                                reason: "cannot retry an already reconciled lease".into(),
+                            });
+                        }
+                    }
                 }
-                LeaseLifecycle::TimedOutConservativelyCharged {
-                    reissued_as_lease_id: Some(existing_retry),
-                    ..
-                } => {
-                    return Err(FleetError::LeaseOverlap {
-                        requested_start: prior.lease.range_start,
-                        requested_end: prior.lease.range_end,
-                        existing_lease_id: existing_retry.clone(),
-                        existing_start: prior.lease.range_start,
-                        existing_end: prior.lease.range_end,
-                    });
+
+                let key = RangePartitionKey {
+                    behavior_id: req.scope.behavior_id,
+                    generation_id: req.scope.generation_id,
+                    target_name: req.scope.target_name.clone(),
+                };
+
+                // Validate ALL range bounds and compute/reserve disjoint interval on candidate!
+                let (range_start, range_end) = match explicit_range {
+                    Some((s, e)) => {
+                        if s >= e {
+                            return Err(FleetError::LeaseFormat(format!(
+                                "explicit range [{s}, {e}) invalid: start must be strictly less than end"
+                            )));
+                        }
+                        let span = e - s;
+                        if span > MAX_LEASE_RANGE_SPAN {
+                            return Err(FleetError::LeaseFormat(format!(
+                                "explicit range span {span} exceeds maximum {MAX_LEASE_RANGE_SPAN}"
+                            )));
+                        }
+                        candidate.partitioner.reserve_explicit_disjoint(
+                            &key,
+                            s,
+                            e,
+                            &candidate.leases,
+                        )?;
+                        (s, e)
+                    }
+                    None => candidate.partitioner.allocate_next_disjoint(
+                        &key,
+                        req.range_width,
+                        &candidate.leases,
+                    )?,
+                };
+
+                // Reserve credit against global allowance STRICTLY BEFORE dispatch!
+                candidate
+                    .allowance
+                    .reserve_before_dispatch(&req.quota_reservation)?;
+
+                let lease_id = format!(
+                    "{}-lease-{:06}",
+                    candidate.coordinator_id, candidate.next_lease_seq
+                );
+                candidate.next_lease_seq =
+                    candidate.next_lease_seq.checked_add(1).ok_or_else(|| {
+                        FleetError::CorruptState("coordinator lease_seq exhausted u64::MAX".into())
+                    })?;
+                let fencing_epoch = candidate.next_fencing_epoch;
+                candidate.next_fencing_epoch =
+                    candidate.next_fencing_epoch.checked_add(1).ok_or_else(|| {
+                        FleetError::CorruptState(
+                            "coordinator fencing_epoch exhausted u64::MAX".into(),
+                        )
+                    })?;
+
+                // Build & validate SearchRangeLease BEFORE persisting/committing!
+                let lease = SearchRangeLease::build(NewLeaseParams {
+                    lease_id: lease_id.clone(),
+                    owner_id: req.owner_id.clone(),
+                    worker_id: req.worker_id.clone(),
+                    behavior_id: req.scope.behavior_id,
+                    generation_id: req.scope.generation_id,
+                    target_name: req.scope.target_name.clone(),
+                    range_start,
+                    range_end,
+                    seed: req.seed,
+                    scope_digest,
+                    quota_reservation: req.quota_reservation,
+                    issued_at_unix: now_unix,
+                    expires_at_unix,
+                    fencing_epoch,
+                })?;
+
+                if let Some(ref prior_id) = req.retry_of_lease_id
+                    && let Some(prior_rec) = candidate.leases.get_mut(prior_id)
+                    && let LeaseLifecycle::TimedOutConservativelyCharged {
+                        ref mut reissued_as_lease_id,
+                        ..
+                    } = prior_rec.lifecycle
+                {
+                    *reissued_as_lease_id = Some(lease_id.clone());
                 }
-                LeaseLifecycle::Active { .. } => {
-                    return Err(FleetError::LeaseOverlap {
-                        requested_start: prior.lease.range_start,
-                        requested_end: prior.lease.range_end,
-                        existing_lease_id: prior_id.clone(),
-                        existing_start: prior.lease.range_start,
-                        existing_end: prior.lease.range_end,
-                    });
-                }
-                LeaseLifecycle::Reconciled { .. } => {
-                    return Err(FleetError::FencingEpochStale {
-                        lease_id: prior_id.clone(),
-                        presented_epoch: prior.lease.fencing_epoch,
-                        expected_epoch: self.state.next_fencing_epoch,
-                        reason: "cannot retry an already reconciled lease".into(),
-                    });
-                }
+
+                candidate.leases.insert(
+                    lease_id,
+                    LeaseRecord {
+                        lease: lease.clone(),
+                        scope: req.scope,
+                        lifecycle: LeaseLifecycle::Active {
+                            dispatched_at_unix: now_unix,
+                        },
+                        retry_attempt,
+                    },
+                );
+                candidate.anti_dos.record_rate_counted_request(
+                    &req.owner_id,
+                    &req.worker_id,
+                    now_unix,
+                );
+                candidate.allowance.validate()?;
+                Ok((lease, candidate))
+            })();
+
+        match staged {
+            Ok((lease, candidate)) => {
+                // Commit ONLY after durable save succeeds (automatic rollback on I/O failure!).
+                self.store.save(&candidate)?;
+                self.state = candidate;
+                Ok(lease)
+            }
+            Err(err) => {
+                self.charge_rejected_and_save(
+                    &owner_id_ref,
+                    &worker_id_ref,
+                    err.boundary(),
+                    now_unix,
+                    err.to_string(),
+                    false,
+                );
+                Err(err)
             }
         }
-
-        let key = RangePartitionKey {
-            behavior_id: req.scope.behavior_id,
-            generation_id: req.scope.generation_id,
-            target_name: req.scope.target_name.clone(),
-        };
-
-        // Check disjointness BEFORE mutating allowance or cursors.
-        let (range_start, range_end) = match explicit_range {
-            Some((s, e)) => {
-                RangePartitioner::verify_disjoint_from_active(&key, s, e, &self.state.leases)?;
-                (s, e)
-            }
-            None => {
-                if req.range_width == 0 {
-                    return Err(FleetError::LeaseFormat("range_width must be >= 1".into()));
-                }
-                let start = self.state.partitioner.cursor_for(&key);
-                let end = start
-                    .checked_add(req.range_width)
-                    .ok_or_else(|| FleetError::LeaseFormat("range cursor overflow".into()))?;
-                RangePartitioner::verify_disjoint_from_active(
-                    &key,
-                    start,
-                    end,
-                    &self.state.leases,
-                )?;
-                (start, end)
-            }
-        };
-
-        // Reserve credit against global allowance STRICTLY BEFORE dispatch!
-        self.state
-            .allowance
-            .reserve_before_dispatch(&req.quota_reservation)?;
-
-        // Advance partition cursor after allowance reservation succeeds.
-        if explicit_range.is_some() {
-            self.state.partitioner.reserve_explicit_disjoint(
-                &key,
-                range_start,
-                range_end,
-                &self.state.leases,
-            )?;
-        } else {
-            let _ = self.state.partitioner.allocate_next_disjoint(
-                &key,
-                req.range_width,
-                &self.state.leases,
-            )?;
-        }
-
-        let lease_id = format!(
-            "{}-lease-{:06}",
-            self.state.coordinator_id, self.state.next_lease_seq
-        );
-        self.state.next_lease_seq = self.state.next_lease_seq.saturating_add(1);
-        let fencing_epoch = self.state.next_fencing_epoch;
-        self.state.next_fencing_epoch = self.state.next_fencing_epoch.saturating_add(1);
-
-        let scope_digest = req.scope.scope_digest()?;
-        let lease = SearchRangeLease::build(NewLeaseParams {
-            lease_id: lease_id.clone(),
-            owner_id: req.owner_id,
-            worker_id: req.worker_id,
-            behavior_id: req.scope.behavior_id,
-            generation_id: req.scope.generation_id,
-            target_name: req.scope.target_name.clone(),
-            range_start,
-            range_end,
-            seed: req.seed,
-            scope_digest,
-            quota_reservation: req.quota_reservation,
-            issued_at_unix: now_unix,
-            expires_at_unix,
-            fencing_epoch,
-        })?;
-
-        if let Some(ref prior_id) = req.retry_of_lease_id
-            && let Some(prior_rec) = self.state.leases.get_mut(prior_id)
-            && let LeaseLifecycle::TimedOutConservativelyCharged {
-                ref mut reissued_as_lease_id,
-                ..
-            } = prior_rec.lifecycle
-        {
-            *reissued_as_lease_id = Some(lease_id.clone());
-        }
-
-        self.state.leases.insert(
-            lease_id,
-            LeaseRecord {
-                lease: lease.clone(),
-                scope: req.scope,
-                lifecycle: LeaseLifecycle::Active {
-                    dispatched_at_unix: now_unix,
-                },
-                retry_attempt,
-            },
-        );
-        self.state.allowance.validate()?;
-        self.store.save(&self.state)?;
-        Ok(lease)
     }
 
     /// Processes a worker's result return: authenticates, sweeps expired leases, enforces
-    /// fencing & expiry, runs the full pre-work anti-DoS gate + out-of-CAS quarantine,
-    /// deduplicates by [`ProposalContentDigest`], and reconciles lease credit.
+    /// fencing & expiry, runs the full pre-work anti-DoS gate + lease scope verification
+    /// BEFORE quarantine, deduplicates by [`ProposalContentDigest`], and reconciles lease credit.
     pub fn submit_result_at(
         &mut self,
         sub: FleetProposalSubmission,
@@ -1703,7 +2187,7 @@ impl PrivateFleetCoordinator {
                     expected_epoch: self.state.next_fencing_epoch,
                     reason: "unknown lease_id".into(),
                 };
-                self.state.anti_dos.charge_rejected_attempt(
+                self.charge_rejected_and_save(
                     &sub.owner_id,
                     &sub.worker_id,
                     err.boundary(),
@@ -1711,7 +2195,6 @@ impl PrivateFleetCoordinator {
                     err.to_string(),
                     false,
                 );
-                self.store.save(&self.state)?;
                 return Err(err);
             }
         };
@@ -1725,7 +2208,7 @@ impl PrivateFleetCoordinator {
                 sub.owner_id,
                 sub.worker_id
             ));
-            self.state.anti_dos.charge_rejected_attempt(
+            self.charge_rejected_and_save(
                 &sub.owner_id,
                 &sub.worker_id,
                 err.boundary(),
@@ -1733,7 +2216,6 @@ impl PrivateFleetCoordinator {
                 err.to_string(),
                 false,
             );
-            self.store.save(&self.state)?;
             return Err(err);
         }
 
@@ -1754,7 +2236,7 @@ impl PrivateFleetCoordinator {
                         observed_unix: now_unix,
                     }
                 };
-                self.state.anti_dos.charge_rejected_attempt(
+                self.charge_rejected_and_save(
                     &sub.owner_id,
                     &sub.worker_id,
                     err.boundary(),
@@ -1762,7 +2244,6 @@ impl PrivateFleetCoordinator {
                     err.to_string(),
                     false,
                 );
-                self.store.save(&self.state)?;
                 return Err(err);
             }
             LeaseLifecycle::Reconciled { .. } => {
@@ -1772,7 +2253,7 @@ impl PrivateFleetCoordinator {
                     expected_epoch: self.state.next_fencing_epoch,
                     reason: "lease already reconciled/closed".into(),
                 };
-                self.state.anti_dos.charge_rejected_attempt(
+                self.charge_rejected_and_save(
                     &sub.owner_id,
                     &sub.worker_id,
                     err.boundary(),
@@ -1780,7 +2261,6 @@ impl PrivateFleetCoordinator {
                     err.to_string(),
                     false,
                 );
-                self.store.save(&self.state)?;
                 return Err(err);
             }
             LeaseLifecycle::Active { .. } => {}
@@ -1793,7 +2273,7 @@ impl PrivateFleetCoordinator {
                 expected_epoch: lease_rec.lease.fencing_epoch,
                 reason: "presented fencing_epoch does not match active lease epoch".into(),
             };
-            self.state.anti_dos.charge_rejected_attempt(
+            self.charge_rejected_and_save(
                 &sub.owner_id,
                 &sub.worker_id,
                 err.boundary(),
@@ -1801,7 +2281,6 @@ impl PrivateFleetCoordinator {
                 err.to_string(),
                 false,
             );
-            self.store.save(&self.state)?;
             return Err(err);
         }
 
@@ -1812,7 +2291,7 @@ impl PrivateFleetCoordinator {
                 expires_at_unix: lease_rec.lease.expires_at_unix,
                 observed_unix: now_unix,
             };
-            self.state.anti_dos.charge_rejected_attempt(
+            self.charge_rejected_and_save(
                 &sub.owner_id,
                 &sub.worker_id,
                 err.boundary(),
@@ -1820,19 +2299,46 @@ impl PrivateFleetCoordinator {
                 err.to_string(),
                 false,
             );
-            self.store.save(&self.state)?;
             return Err(err);
+        }
+
+        // Stage 0 & Stage 1 ALWAYS execute BEFORE payload complexity, SHA-256 verification,
+        // or dedup lookup so rate-limited offenders cannot force expensive work!
+        {
+            let mut pre_cand = self.state.clone();
+            if let Err(err) = pre_cand.anti_dos.check_raw_wire_size(
+                &sub.owner_id,
+                &sub.worker_id,
+                raw_wire_bytes,
+                now_unix,
+            ) {
+                if self.store.save(&pre_cand).is_ok() {
+                    self.state = pre_cand;
+                }
+                return Err(err);
+            }
+            if let Err(err) =
+                pre_cand
+                    .anti_dos
+                    .check_rate_limits(&sub.owner_id, &sub.worker_id, now_unix)
+            {
+                if self.store.save(&pre_cand).is_ok() {
+                    self.state = pre_cand;
+                }
+                return Err(err);
+            }
         }
 
         // Empty-discovery clean completion (worker searched range, found nothing).
         let Some(envelope) = sub.envelope else {
+            let mut candidate = self.state.clone();
             let (charged_c, refunded_c, charged_v, refunded_v) =
-                self.state.allowance.reconcile_settled(
+                candidate.allowance.reconcile_settled(
                     &lease_rec.lease.quota_reservation,
                     sub.actual_compute_units,
                     sub.actual_verification_credits,
                 );
-            if let Some(rec) = self.state.leases.get_mut(&sub.lease_id) {
+            if let Some(rec) = candidate.leases.get_mut(&sub.lease_id) {
                 rec.lifecycle = LeaseLifecycle::Reconciled {
                     actual_compute_units: charged_c,
                     actual_verification_credits: charged_v,
@@ -1842,8 +2348,12 @@ impl PrivateFleetCoordinator {
                     result_digest: None,
                 };
             }
-            self.state.allowance.validate()?;
-            self.store.save(&self.state)?;
+            candidate
+                .anti_dos
+                .record_rate_counted_request(&sub.owner_id, &sub.worker_id, now_unix);
+            candidate.allowance.validate()?;
+            self.store.save(&candidate)?;
+            self.state = candidate;
             return Ok(FleetResultVerdict {
                 lease_id: sub.lease_id,
                 fencing_epoch: sub.fencing_epoch,
@@ -1860,33 +2370,13 @@ impl PrivateFleetCoordinator {
             });
         };
 
-        // Stage 0 & Stage 1 ALWAYS execute BEFORE payload complexity, SHA-256 verification,
-        // or dedup lookup so rate-limited offenders cannot force expensive work!
-        if let Err(err) = self.state.anti_dos.check_raw_wire_size(
-            &sub.owner_id,
-            &sub.worker_id,
-            raw_wire_bytes,
-            now_unix,
-        ) {
-            self.store.save(&self.state)?;
-            return Err(err);
-        }
-        if let Err(err) =
-            self.state
-                .anti_dos
-                .check_rate_limits(&sub.owner_id, &sub.worker_id, now_unix)
-        {
-            self.store.save(&self.state)?;
-            return Err(err);
-        }
-
-        // Stage 2: complexity & payload bounds BEFORE hashing or dedup!
+        // Stage 2: complexity, payload, and per-lease CreditReservation bounds BEFORE hashing or dedup!
         if let Err(err) = self
             .state
             .anti_dos
             .validate_complexity_and_payload(&envelope)
         {
-            self.state.anti_dos.charge_rejected_attempt(
+            self.charge_rejected_and_save(
                 &sub.owner_id,
                 &sub.worker_id,
                 err.boundary(),
@@ -1894,16 +2384,28 @@ impl PrivateFleetCoordinator {
                 err.to_string(),
                 false,
             );
-            self.store.save(&self.state)?;
+            return Err(err);
+        }
+        if let Err(err) =
+            verify_envelope_within_lease_reservation(&envelope, &lease_rec.lease.quota_reservation)
+        {
+            self.charge_rejected_and_save(
+                &sub.owner_id,
+                &sub.worker_id,
+                err.boundary(),
+                now_unix,
+                err.to_string(),
+                false,
+            );
             return Err(err);
         }
 
-        // Stage 3: verify exact payload byte digests -> canonical content_digest.
+        // Stage 3: verify exact payload byte digests -> canonical content_digest (once!).
         let computed_digest = match envelope.as_bundle().validate() {
             Ok(d) => d,
             Err(e) => {
                 let err = FleetError::LeaseFormat(format!("invalid proposal bundle: {e}"));
-                self.state.anti_dos.charge_rejected_attempt(
+                self.charge_rejected_and_save(
                     &sub.owner_id,
                     &sub.worker_id,
                     err.boundary(),
@@ -1911,10 +2413,25 @@ impl PrivateFleetCoordinator {
                     err.to_string(),
                     false,
                 );
-                self.store.save(&self.state)?;
                 return Err(err);
             }
         };
+
+        // Stage 3.5: validate proposal strictly matches lease's pinned scope BEFORE dedup,
+        // BEFORE quarantine writes, BEFORE incrementing accepted_attempts, and BEFORE
+        // touching global_verification_credit_pool!
+        if let Err(err) = verify_proposal_matches_lease_scope(&envelope.proposal, &lease_rec.scope)
+        {
+            self.charge_rejected_and_save(
+                &sub.owner_id,
+                &sub.worker_id,
+                err.boundary(),
+                now_unix,
+                err.to_string(),
+                false,
+            );
+            return Err(err);
+        }
 
         // Stage 4: content-digest deduplication (with offender spam charging & cap).
         if let Some(first_lease_id) = self
@@ -1929,7 +2446,8 @@ impl PrivateFleetCoordinator {
                 .worker_snapshot(&sub.worker_id)
                 .map_or(0, |w| w.duplicate_attempts);
 
-            self.state.anti_dos.charge_rejected_attempt(
+            let mut candidate = self.state.clone();
+            candidate.anti_dos.charge_rejected_attempt(
                 &sub.owner_id,
                 &sub.worker_id,
                 FleetRejectionBoundary::DuplicateResult,
@@ -1937,11 +2455,12 @@ impl PrivateFleetCoordinator {
                 format!("duplicate proposal digest {}", computed_digest.to_hex()),
                 true,
             );
-            if let Some(entry) = self.state.dedup_index.get_mut(&computed_digest) {
+            if let Some(entry) = candidate.dedup_index.get_mut(&computed_digest) {
                 entry.duplicate_count = entry.duplicate_count.saturating_add(1);
             }
             if worker_dup_count >= self.config.anti_dos.max_duplicate_spam_per_worker {
-                self.store.save(&self.state)?;
+                self.store.save(&candidate)?;
+                self.state = candidate;
                 return Err(FleetError::DuplicateResult {
                     content_digest: computed_digest.digest(),
                     first_lease_id,
@@ -1950,12 +2469,12 @@ impl PrivateFleetCoordinator {
 
             // Clean cross-worker deduplication: settle the lease without duplicating discovery!
             let (charged_c, refunded_c, charged_v, refunded_v) =
-                self.state.allowance.reconcile_settled(
+                candidate.allowance.reconcile_settled(
                     &lease_rec.lease.quota_reservation,
                     sub.actual_compute_units,
                     sub.actual_verification_credits,
                 );
-            if let Some(rec) = self.state.leases.get_mut(&sub.lease_id) {
+            if let Some(rec) = candidate.leases.get_mut(&sub.lease_id) {
                 rec.lifecycle = LeaseLifecycle::Reconciled {
                     actual_compute_units: charged_c,
                     actual_verification_credits: charged_v,
@@ -1965,8 +2484,9 @@ impl PrivateFleetCoordinator {
                     result_digest: Some(computed_digest),
                 };
             }
-            self.state.allowance.validate()?;
-            self.store.save(&self.state)?;
+            candidate.allowance.validate()?;
+            self.store.save(&candidate)?;
+            self.state = candidate;
             return Ok(FleetResultVerdict {
                 lease_id: sub.lease_id,
                 fencing_epoch: sub.fencing_epoch,
@@ -1983,46 +2503,29 @@ impl PrivateFleetCoordinator {
             });
         }
 
-        // Stages 5-7: outstanding bytes, verification credit pre-reservation, and out-of-CAS quarantine!
-        let quarantine_receipt = match self.state.anti_dos.check_reserve_and_quarantine(
+        // Stages 5-7: outstanding bytes, verification credit pre-reservation, and out-of-CAS
+        // quarantine (ZERO redundant re-validation of stages 0-4!).
+        let mut candidate = self.state.clone();
+        let quarantine_receipt = match candidate.anti_dos.reserve_and_quarantine_validated(
             &sub.owner_id,
             &sub.worker_id,
-            raw_wire_bytes,
+            computed_digest,
             &envelope,
             now_unix,
             &self.quarantine,
-            None,
         ) {
             Ok(r) => r,
             Err(err) => {
-                // Persist offender charge!
-                self.store.save(&self.state)?;
+                // Persist offender charge recorded inside candidate.anti_dos!
+                if self.store.save(&candidate).is_ok() {
+                    self.state = candidate;
+                }
                 return Err(err);
             }
         };
 
-        // Validate proposal strictly matches the lease's pinned scope.
-        if let Err(err) = verify_proposal_matches_lease_scope(&envelope.proposal, &lease_rec.scope)
-        {
-            self.state.anti_dos.settle_quarantined_work(
-                &sub.owner_id,
-                &sub.worker_id,
-                &quarantine_receipt,
-            );
-            self.state.anti_dos.charge_rejected_attempt(
-                &sub.owner_id,
-                &sub.worker_id,
-                err.boundary(),
-                now_unix,
-                err.to_string(),
-                false,
-            );
-            self.store.save(&self.state)?;
-            return Err(err);
-        }
-
         let content_digest = quarantine_receipt.content_digest;
-        self.state.anti_dos.settle_quarantined_work(
+        candidate.anti_dos.settle_quarantined_work(
             &sub.owner_id,
             &sub.worker_id,
             &quarantine_receipt,
@@ -2043,20 +2546,19 @@ impl PrivateFleetCoordinator {
                 .to_string_lossy()
                 .into_owned(),
         };
-        self.state.dedup_index.insert(content_digest, entry);
+        candidate.dedup_index.insert(content_digest, entry);
 
         // Reconcile lease reservation against actual usage (at least the pre-reserved
         // verification credit cost is charged!).
         let effective_verif = sub
             .actual_verification_credits
             .max(quarantine_receipt.reserved_verification_credits);
-        let (charged_c, refunded_c, charged_v, refunded_v) =
-            self.state.allowance.reconcile_settled(
-                &lease_rec.lease.quota_reservation,
-                sub.actual_compute_units,
-                effective_verif,
-            );
-        if let Some(rec) = self.state.leases.get_mut(&sub.lease_id) {
+        let (charged_c, refunded_c, charged_v, refunded_v) = candidate.allowance.reconcile_settled(
+            &lease_rec.lease.quota_reservation,
+            sub.actual_compute_units,
+            effective_verif,
+        );
+        if let Some(rec) = candidate.leases.get_mut(&sub.lease_id) {
             rec.lifecycle = LeaseLifecycle::Reconciled {
                 actual_compute_units: charged_c,
                 actual_verification_credits: charged_v,
@@ -2066,8 +2568,9 @@ impl PrivateFleetCoordinator {
                 result_digest: Some(content_digest),
             };
         }
-        self.state.allowance.validate()?;
-        self.store.save(&self.state)?;
+        candidate.allowance.validate()?;
+        self.store.save(&candidate)?;
+        self.state = candidate;
 
         Ok(FleetResultVerdict {
             lease_id: sub.lease_id,
@@ -2097,7 +2600,7 @@ impl PrivateFleetCoordinator {
         if validate_fleet_id(owner_id, "owner_id").is_ok()
             && validate_fleet_id(worker_id, "worker_id").is_ok()
         {
-            self.state.anti_dos.charge_rejected_attempt(
+            self.charge_rejected_and_save(
                 owner_id,
                 worker_id,
                 err.boundary(),
@@ -2105,7 +2608,6 @@ impl PrivateFleetCoordinator {
                 err.to_string(),
                 false,
             );
-            let _ = self.store.save(&self.state);
         }
     }
 
@@ -2135,6 +2637,37 @@ impl PrivateFleetCoordinator {
         }
         Ok(out)
     }
+}
+
+fn verify_envelope_within_lease_reservation(
+    envelope: &PreWorkProposalEnvelope,
+    res: &CreditReservation,
+) -> Result<(), FleetError> {
+    let effective_output = envelope
+        .actual_decoded_bytes()
+        .max(envelope.complexity.decoded_bytes);
+    if effective_output > res.max_output_bytes {
+        return Err(FleetError::PreWorkPayloadLimit {
+            limit_name: "lease_max_output_bytes".into(),
+            observed: effective_output,
+            limit: res.max_output_bytes,
+        });
+    }
+    if envelope.complexity.estimated_wall_ms > res.max_wall_ms {
+        return Err(FleetError::PreWorkComplexityLimit {
+            limit_name: "lease_max_wall_ms".into(),
+            observed: envelope.complexity.estimated_wall_ms,
+            limit: res.max_wall_ms,
+        });
+    }
+    if envelope.complexity.estimated_memory_kib > res.max_memory_kib {
+        return Err(FleetError::PreWorkComplexityLimit {
+            limit_name: "lease_max_memory_kib".into(),
+            observed: envelope.complexity.estimated_memory_kib,
+            limit: res.max_memory_kib,
+        });
+    }
+    Ok(())
 }
 
 fn verify_proposal_matches_lease_scope(
@@ -2218,14 +2751,65 @@ pub(crate) fn write_wfl1_frame(
     Ok(())
 }
 
-/// Reads a framed `WFL1` response message enforcing `max_body_bytes` BEFORE allocation.
+/// Reads exact `buf.len()` bytes before a strict total wall-clock `deadline`, defeating
+/// slowloris drip-feed connections that reset per-syscall read timeouts.
+pub(crate) fn read_exact_with_deadline(
+    stream: &mut TcpStream,
+    mut buf: &mut [u8],
+    deadline: Instant,
+) -> Result<(), FleetError> {
+    while !buf.is_empty() {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(FleetError::TransportFraming(
+                "wire frame read exceeded total wall-clock deadline".into(),
+            ));
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        let slice_timeout = remaining.max(Duration::from_millis(1));
+        let _ = stream.set_read_timeout(Some(slice_timeout));
+        match stream.read(buf) {
+            Ok(0) => {
+                return Err(FleetError::TransportFraming(
+                    "unexpected EOF before wire frame completed".into(),
+                ));
+            }
+            Ok(n) => {
+                buf = &mut buf[n..];
+            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(ref e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                if Instant::now() >= deadline {
+                    return Err(FleetError::TransportFraming(
+                        "wire frame read exceeded total wall-clock deadline".into(),
+                    ));
+                }
+            }
+            Err(e) => {
+                return Err(FleetError::TransportFraming(format!(
+                    "wire frame read error: {e}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reads a framed `WFL1` response message enforcing `max_body_bytes` BEFORE allocation
+/// under a bounded total wall-clock deadline.
 pub(crate) fn read_wfl1_response(
     stream: &mut TcpStream,
     max_body_bytes: u64,
+    total_timeout: Duration,
 ) -> Result<JsonValue, FleetError> {
+    let deadline = Instant::now() + total_timeout;
     let mut prefix = [0u8; 12];
-    stream
-        .read_exact(&mut prefix)
+    read_exact_with_deadline(stream, &mut prefix, deadline)
         .map_err(|e| FleetError::TransportFraming(format!("read response prefix failed: {e}")))?;
     if prefix[0..4] != FLEET_WIRE_MAGIC {
         return Err(FleetError::TransportFraming(
@@ -2248,14 +2832,13 @@ pub(crate) fn read_wfl1_response(
     }
     let mut header_buf = vec![0u8; hlen];
     if hlen > 0 {
-        stream.read_exact(&mut header_buf).map_err(|e| {
+        read_exact_with_deadline(stream, &mut header_buf, deadline).map_err(|e| {
             FleetError::TransportFraming(format!("read response header failed: {e}"))
         })?;
     }
     let mut body_buf = vec![0u8; blen as usize];
     if blen > 0 {
-        stream
-            .read_exact(&mut body_buf)
+        read_exact_with_deadline(stream, &mut body_buf, deadline)
             .map_err(|e| FleetError::TransportFraming(format!("read response body failed: {e}")))?;
     }
     let text = std::str::from_utf8(&body_buf)
@@ -2264,12 +2847,181 @@ pub(crate) fn read_wfl1_response(
         .map_err(|e| FleetError::TransportFraming(format!("malformed response JSON: {e}")))
 }
 
+#[derive(Default)]
+struct PrincipalReplayWindow {
+    seen_nonces: BTreeMap<String, u64>,
+    min_accepted_unix: u64,
+}
+
+#[derive(Default)]
+struct Wfl1ReplayCache {
+    principals: BTreeMap<String, PrincipalReplayWindow>,
+}
+
+impl Wfl1ReplayCache {
+    fn check_and_record(
+        &mut self,
+        principal: &str,
+        nonce: &str,
+        timestamp_unix: u64,
+        auth_now_unix: u64,
+    ) -> Result<(), FleetError> {
+        if nonce.is_empty()
+            || nonce.len() > 64
+            || !nonce
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(FleetError::AuthenticationFailed(
+                "invalid WFL1 request nonce format".into(),
+            ));
+        }
+        if auth_now_unix.abs_diff(timestamp_unix) > WFL1_MAX_CLOCK_SKEW_SECS {
+            return Err(FleetError::AuthenticationFailed(format!(
+                "WFL1 request timestamp {timestamp_unix} outside +/-{WFL1_MAX_CLOCK_SKEW_SECS}s skew window (server={auth_now_unix})"
+            )));
+        }
+        let win = self.principals.entry(principal.to_string()).or_default();
+        let cutoff = auth_now_unix.saturating_sub(WFL1_MAX_CLOCK_SKEW_SECS);
+        win.seen_nonces.retain(|_, ts| *ts >= cutoff);
+
+        if timestamp_unix < win.min_accepted_unix {
+            return Err(FleetError::AuthenticationFailed(
+                "WFL1 request timestamp predates replay-window watermark".into(),
+            ));
+        }
+        if win.seen_nonces.contains_key(nonce) {
+            return Err(FleetError::AuthenticationFailed(format!(
+                "replayed WFL1 request nonce '{nonce}'"
+            )));
+        }
+        if win.seen_nonces.len() >= MAX_REPLAY_NONCES_PER_PRINCIPAL {
+            let min_ts = win.seen_nonces.values().copied().min().unwrap_or(0);
+            if timestamp_unix <= min_ts {
+                return Err(FleetError::AuthenticationFailed(
+                    "WFL1 replay cache saturated; refusing non-advancing timestamp".into(),
+                ));
+            }
+            win.seen_nonces.retain(|_, ts| *ts > min_ts);
+            win.min_accepted_unix = win.min_accepted_unix.max(min_ts.saturating_add(1));
+        }
+        win.seen_nonces.insert(nonce.to_string(), timestamp_unix);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct TcpConnectionSlots {
+    active_total: usize,
+    active_unauth: usize,
+    active_control: usize,
+    per_worker: BTreeMap<String, usize>,
+}
+
+enum SlotRole {
+    Unauth,
+    Worker(String),
+    Control,
+    None,
+}
+
+struct ConnectionSlotGuard {
+    slots: Arc<Mutex<TcpConnectionSlots>>,
+    role: SlotRole,
+}
+
+impl ConnectionSlotGuard {
+    fn try_acquire_unauth(slots: &Arc<Mutex<TcpConnectionSlots>>) -> Option<Self> {
+        let mut g = slots.lock().ok()?;
+        if g.active_total >= MAX_CONCURRENT_TCP_CONNECTIONS
+            || g.active_unauth >= MAX_UNAUTHENTICATED_TCP_CONNECTIONS
+        {
+            return None;
+        }
+        g.active_total += 1;
+        g.active_unauth += 1;
+        Some(Self {
+            slots: Arc::clone(slots),
+            role: SlotRole::Unauth,
+        })
+    }
+
+    fn promote_to_worker(&mut self, worker_id: &str) -> Result<(), FleetError> {
+        let mut g = self
+            .slots
+            .lock()
+            .map_err(|_| FleetError::TransportFraming("connection slot lock poisoned".into()))?;
+        if matches!(self.role, SlotRole::Unauth) {
+            g.active_unauth = g.active_unauth.saturating_sub(1);
+            self.role = SlotRole::None;
+        }
+        let cur = g.per_worker.get(worker_id).copied().unwrap_or(0);
+        if cur >= MAX_PER_WORKER_TCP_CONNECTIONS {
+            return Err(FleetError::PreWorkRateLimit {
+                subject: format!("worker_tcp_slots:{worker_id}"),
+                limit_per_window: MAX_PER_WORKER_TCP_CONNECTIONS as u64,
+                observed_count: (cur + 1) as u64,
+            });
+        }
+        g.per_worker.insert(worker_id.to_string(), cur + 1);
+        self.role = SlotRole::Worker(worker_id.to_string());
+        Ok(())
+    }
+
+    fn promote_to_control(&mut self) -> Result<(), FleetError> {
+        let mut g = self
+            .slots
+            .lock()
+            .map_err(|_| FleetError::TransportFraming("connection slot lock poisoned".into()))?;
+        if matches!(self.role, SlotRole::Unauth) {
+            g.active_unauth = g.active_unauth.saturating_sub(1);
+            self.role = SlotRole::None;
+        }
+        if g.active_control >= 8 {
+            return Err(FleetError::PreWorkRateLimit {
+                subject: "control_tcp_slots".into(),
+                limit_per_window: 8,
+                observed_count: (g.active_control + 1) as u64,
+            });
+        }
+        g.active_control += 1;
+        self.role = SlotRole::Control;
+        Ok(())
+    }
+}
+
+impl Drop for ConnectionSlotGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.slots.lock() {
+            g.active_total = g.active_total.saturating_sub(1);
+            match &self.role {
+                SlotRole::Unauth => {
+                    g.active_unauth = g.active_unauth.saturating_sub(1);
+                }
+                SlotRole::Worker(wid) => {
+                    if let Some(cnt) = g.per_worker.get_mut(wid) {
+                        *cnt = cnt.saturating_sub(1);
+                        if *cnt == 0 {
+                            g.per_worker.remove(wid);
+                        }
+                    }
+                }
+                SlotRole::Control => {
+                    g.active_control = g.active_control.saturating_sub(1);
+                }
+                SlotRole::None => {}
+            }
+        }
+    }
+}
+
 /// Handle to a running loopback TCP [`FleetTcpServer`].
 pub struct FleetTcpServerHandle {
     local_addr: SocketAddr,
     stop_flag: Arc<AtomicBool>,
     clock_override: Arc<AtomicU64>,
     coordinator: Arc<Mutex<PrivateFleetCoordinator>>,
+    slots: Arc<Mutex<TcpConnectionSlots>>,
     join_handle: Option<thread::JoinHandle<()>>,
 }
 
@@ -2290,6 +3042,10 @@ impl FleetTcpServerHandle {
 
     pub fn coordinator(&self) -> Arc<Mutex<PrivateFleetCoordinator>> {
         Arc::clone(&self.coordinator)
+    }
+
+    pub fn active_tcp_connections(&self) -> usize {
+        self.slots.lock().map_or(0, |g| g.active_total)
     }
 
     pub fn shutdown(mut self) {
@@ -2313,7 +3069,7 @@ impl Drop for FleetTcpServerHandle {
 }
 
 /// Real loopback TCP server (`127.0.0.1`) serving [`PrivateFleetCoordinator`] over the
-/// bounded `WFL1` framed protocol.
+/// bounded, HMAC-authenticated, replay-protected `WFL1` framed protocol.
 pub struct FleetTcpServer;
 
 impl FleetTcpServer {
@@ -2325,6 +3081,24 @@ impl FleetTcpServer {
         bind_addr: SocketAddr,
         initial_clock_override: u64,
         control_credential: Option<Digest>,
+    ) -> Result<FleetTcpServerHandle, FleetError> {
+        Self::start_with_deadlines(
+            coordinator,
+            bind_addr,
+            initial_clock_override,
+            control_credential,
+            Duration::from_millis(DEFAULT_PRE_AUTH_DEADLINE_MS),
+            Duration::from_millis(DEFAULT_BODY_READ_DEADLINE_MS),
+        )
+    }
+
+    pub fn start_with_deadlines(
+        coordinator: PrivateFleetCoordinator,
+        bind_addr: SocketAddr,
+        initial_clock_override: u64,
+        control_credential: Option<Digest>,
+        pre_auth_deadline: Duration,
+        body_read_deadline: Duration,
     ) -> Result<FleetTcpServerHandle, FleetError> {
         if !bind_addr.ip().is_loopback() {
             return Err(FleetError::TransportFraming(format!(
@@ -2344,12 +3118,14 @@ impl FleetTcpServer {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let clock_override = Arc::new(AtomicU64::new(initial_clock_override));
         let shared = Arc::new(Mutex::new(coordinator));
-        let active_conns = Arc::new(AtomicUsize::new(0));
+        let slots = Arc::new(Mutex::new(TcpConnectionSlots::default()));
+        let replay_cache = Arc::new(Mutex::new(Wfl1ReplayCache::default()));
 
         let stop_bg = Arc::clone(&stop_flag);
         let clock_bg = Arc::clone(&clock_override);
         let coord_bg = Arc::clone(&shared);
-        let conns_bg = Arc::clone(&active_conns);
+        let slots_bg = Arc::clone(&slots);
+        let replay_bg = Arc::clone(&replay_cache);
 
         let join_handle = thread::spawn(move || {
             while !stop_bg.load(Ordering::SeqCst) {
@@ -2358,25 +3134,27 @@ impl FleetTcpServer {
                         if stop_bg.load(Ordering::SeqCst) {
                             break;
                         }
-                        if conns_bg.fetch_add(1, Ordering::SeqCst) >= MAX_CONCURRENT_TCP_CONNECTIONS
-                        {
-                            conns_bg.fetch_sub(1, Ordering::SeqCst);
+                        let Some(slot_guard) = ConnectionSlotGuard::try_acquire_unauth(&slots_bg)
+                        else {
                             drop(stream);
                             continue;
-                        }
+                        };
                         let c = Arc::clone(&coord_bg);
                         let clk = Arc::clone(&clock_bg);
                         let stop_c = Arc::clone(&stop_bg);
-                        let conns_c = Arc::clone(&conns_bg);
+                        let replay_c = Arc::clone(&replay_bg);
                         thread::spawn(move || {
                             let _ = handle_tcp_connection(
                                 stream,
+                                slot_guard,
                                 &c,
                                 &clk,
                                 &stop_c,
+                                &replay_c,
                                 control_credential,
+                                pre_auth_deadline,
+                                body_read_deadline,
                             );
-                            conns_c.fetch_sub(1, Ordering::SeqCst);
                         });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -2394,24 +3172,36 @@ impl FleetTcpServer {
             stop_flag,
             clock_override,
             coordinator: shared,
+            slots,
             join_handle: Some(join_handle),
         })
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_tcp_connection(
     mut stream: TcpStream,
+    mut slot_guard: ConnectionSlotGuard,
     coord: &Arc<Mutex<PrivateFleetCoordinator>>,
     clock_override: &Arc<AtomicU64>,
     stop_flag: &Arc<AtomicBool>,
+    replay_cache: &Arc<Mutex<Wfl1ReplayCache>>,
     control_credential: Option<Digest>,
+    pre_auth_timeout: Duration,
+    body_read_timeout: Duration,
 ) -> Result<(), FleetError> {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+
+    // Strict total wall-clock pre-auth deadline covering BOTH 12B prefix AND header!
+    let pre_auth_deadline = Instant::now() + pre_auth_timeout;
 
     let mut prefix = [0u8; 12];
-    if stream.read_exact(&mut prefix).is_err() {
+    if let Err(err) = read_exact_with_deadline(&mut stream, &mut prefix, pre_auth_deadline) {
+        let _ = send_json_response(
+            &mut stream,
+            &FleetRpcErrorResponse::from_error(&err).to_json(),
+        );
         return Ok(());
     }
     if prefix[0..4] != FLEET_WIRE_MAGIC {
@@ -2434,9 +3224,13 @@ fn handle_tcp_connection(
     }
 
     let mut header_buf = vec![0u8; hlen];
-    stream
-        .read_exact(&mut header_buf)
-        .map_err(|e| FleetError::TransportFraming(e.to_string()))?;
+    if let Err(err) = read_exact_with_deadline(&mut stream, &mut header_buf, pre_auth_deadline) {
+        let _ = send_json_response(
+            &mut stream,
+            &FleetRpcErrorResponse::from_error(&err).to_json(),
+        );
+        return Ok(());
+    }
     let header_str = match std::str::from_utf8(&header_buf) {
         Ok(s) => s,
         Err(e) => {
@@ -2459,15 +3253,111 @@ fn handle_tcp_connection(
             return Ok(());
         }
     };
-    let op = header_val.req_str("op").unwrap_or("").to_string();
-    let owner_id = header_val.req_str("owner_id").unwrap_or("").to_string();
-    let worker_id = header_val.req_str("worker_id").unwrap_or("").to_string();
-    let header_cred = match req_digest(&header_val, "credential_digest") {
+    if header_val.get("credential_digest").is_some() {
+        let err = FleetError::AuthenticationFailed(
+            "static bearer credential_digest is forbidden on WFL1 wire; use per-request HMAC"
+                .into(),
+        );
+        let _ = send_json_response(
+            &mut stream,
+            &FleetRpcErrorResponse::from_error(&err).to_json(),
+        );
+        return Ok(());
+    }
+    if let Err(e) = check_allowed_keys(
+        &header_val,
+        &[
+            "op",
+            "owner_id",
+            "worker_id",
+            "nonce",
+            "timestamp_unix",
+            "body_sha256",
+            "auth_mac",
+        ],
+        "WFL1 header",
+    ) {
+        let err = FleetError::AuthenticationFailed(e);
+        let _ = send_json_response(
+            &mut stream,
+            &FleetRpcErrorResponse::from_error(&err).to_json(),
+        );
+        return Ok(());
+    }
+
+    let op = match header_val.req_str("op") {
+        Ok(s) => s.to_string(),
+        Err(e) => {
+            let err = FleetError::TransportFraming(e);
+            let _ = send_json_response(
+                &mut stream,
+                &FleetRpcErrorResponse::from_error(&err).to_json(),
+            );
+            return Ok(());
+        }
+    };
+    let owner_id = match header_val.req_str("owner_id") {
+        Ok(s) => s.to_string(),
+        Err(e) => {
+            let err = FleetError::AuthenticationFailed(e);
+            let _ = send_json_response(
+                &mut stream,
+                &FleetRpcErrorResponse::from_error(&err).to_json(),
+            );
+            return Ok(());
+        }
+    };
+    let worker_id = match header_val.req_str("worker_id") {
+        Ok(s) => s.to_string(),
+        Err(e) => {
+            let err = FleetError::AuthenticationFailed(e);
+            let _ = send_json_response(
+                &mut stream,
+                &FleetRpcErrorResponse::from_error(&err).to_json(),
+            );
+            return Ok(());
+        }
+    };
+    let nonce = match header_val.req_str("nonce") {
+        Ok(s) => s.to_string(),
+        Err(e) => {
+            let err = FleetError::AuthenticationFailed(e);
+            let _ = send_json_response(
+                &mut stream,
+                &FleetRpcErrorResponse::from_error(&err).to_json(),
+            );
+            return Ok(());
+        }
+    };
+    let timestamp_unix = match header_val.req_u64("timestamp_unix") {
+        Ok(v) => v,
+        Err(e) => {
+            let err = FleetError::AuthenticationFailed(e);
+            let _ = send_json_response(
+                &mut stream,
+                &FleetRpcErrorResponse::from_error(&err).to_json(),
+            );
+            return Ok(());
+        }
+    };
+    let header_body_sha256 = match req_digest(&header_val, "body_sha256") {
         Ok(d) => d,
         Err(e) => {
             let err = FleetError::AuthenticationFailed(format!(
-                "missing or invalid wire header credential_digest: {e}"
+                "missing or invalid WFL1 body_sha256: {e}"
             ));
+            let _ = send_json_response(
+                &mut stream,
+                &FleetRpcErrorResponse::from_error(&err).to_json(),
+            );
+            return Ok(());
+        }
+    };
+    let presented_mac = match req_digest(&header_val, "auth_mac") {
+        Ok(d) => d,
+        Err(e) => {
+            let err =
+                FleetError::AuthenticationFailed(format!("missing or invalid WFL1 auth_mac: {e}"));
             let _ = send_json_response(
                 &mut stream,
                 &FleetRpcErrorResponse::from_error(&err).to_json(),
@@ -2480,27 +3370,89 @@ fn handle_tcp_connection(
         let ov = clock_override.load(Ordering::SeqCst);
         if ov == 0 { now_unix_secs() } else { ov }
     };
+    let auth_now = now_unix_secs();
 
-    // Authenticate caller BEFORE charging any pre-parse rejection so a rogue client
-    // CANNOT spoof an honest worker's identity to drain the honest worker's quota!
+    // Authenticate per-request HMAC in constant time BEFORE charging any pre-parse rejection
+    // so a rogue client CANNOT spoof an honest worker's identity to drain their quota!
     let is_control_op = matches!(op.as_str(), "advance_test_clock" | "shutdown");
-    let is_control_caller = control_credential.is_some_and(|c| c == header_cred);
-    let worker_authenticated = if is_control_caller {
-        false
+    let is_control_caller = control_credential.is_some_and(|ctrl_key| {
+        let expected = compute_wfl1_request_mac(
+            ctrl_key,
+            &op,
+            &owner_id,
+            &worker_id,
+            &nonce,
+            timestamp_unix,
+            header_body_sha256,
+        );
+        ct_eq_digest(expected, presented_mac)
+    });
+    let authenticated_worker_cred: Option<Digest> = if is_control_caller {
+        None
     } else {
         let auth_res = coord
             .lock()
             .map_err(|_| FleetError::TransportFraming("coordinator lock poisoned".into()))?
-            .authenticate_worker(&owner_id, &worker_id, header_cred);
-        if let Err(err) = auth_res {
+            .authenticate_wfl1_worker_mac(
+                &op,
+                &owner_id,
+                &worker_id,
+                &nonce,
+                timestamp_unix,
+                header_body_sha256,
+                presented_mac,
+            );
+        match auth_res {
+            Ok(cred) => Some(cred),
+            Err(err) => {
+                let _ = send_json_response(
+                    &mut stream,
+                    &FleetRpcErrorResponse::from_error(&err).to_json(),
+                );
+                return Ok(());
+            }
+        }
+    };
+    let worker_authenticated = authenticated_worker_cred.is_some();
+
+    // Enforce bounded timestamp skew AND per-principal replay rejection fail-closed!
+    // Executed BEFORE charging any worker quota so passive wire replays cannot DoS honest workers.
+    let replay_principal = if is_control_caller {
+        "__control__".to_string()
+    } else {
+        format!("w:{owner_id}:{worker_id}")
+    };
+    {
+        let mut rcache = replay_cache
+            .lock()
+            .map_err(|_| FleetError::TransportFraming("replay cache lock poisoned".into()))?;
+        if let Err(err) =
+            rcache.check_and_record(&replay_principal, &nonce, timestamp_unix, auth_now)
+        {
             let _ = send_json_response(
                 &mut stream,
                 &FleetRpcErrorResponse::from_error(&err).to_json(),
             );
             return Ok(());
         }
-        true
+    }
+
+    // Release unauth slot and enforce per-worker concurrent TCP slot cap!
+    let slot_res = if is_control_caller {
+        slot_guard.promote_to_control()
+    } else {
+        slot_guard.promote_to_worker(&worker_id)
     };
+    if let Err(err) = slot_res {
+        if worker_authenticated && let Ok(mut guard) = coord.lock() {
+            guard.record_pre_parse_rejection(&owner_id, &worker_id, &err, now);
+        }
+        let _ = send_json_response(
+            &mut stream,
+            &FleetRpcErrorResponse::from_error(&err).to_json(),
+        );
+        return Ok(());
+    }
 
     if is_control_op && !is_control_caller {
         let err = FleetError::AuthenticationFailed(format!(
@@ -2569,19 +3521,55 @@ fn handle_tcp_connection(
         return Ok(());
     }
 
+    // Enforce per-owner & per-worker rate limits STRICTLY BEFORE allocating/parsing body
+    // (covers submit_result, request_lease, poll_discoveries, and malformed-body floods!).
+    if worker_authenticated {
+        let rate_res = coord
+            .lock()
+            .map_err(|_| FleetError::TransportFraming("coordinator lock poisoned".into()))?
+            .check_worker_rate_limits_pre_body(&owner_id, &worker_id, now);
+        if let Err(err) = rate_res {
+            let _ = send_json_response(
+                &mut stream,
+                &FleetRpcErrorResponse::from_error(&err).to_json(),
+            );
+            return Ok(());
+        }
+    }
+
+    let body_deadline = Instant::now() + body_read_timeout;
     let mut body_buf = vec![0u8; blen as usize];
     if blen > 0
-        && let Err(e) = stream.read_exact(&mut body_buf)
+        && let Err(e) = read_exact_with_deadline(&mut stream, &mut body_buf, body_deadline)
     {
-        let resp = FleetRpcErrorResponse {
-            boundary: FleetRejectionBoundary::TransportFraming,
-            message: format!("truncated wire body: {e}"),
-        };
-        let _ = send_json_response(&mut stream, &resp.to_json());
+        let err = FleetError::TransportFraming(format!("truncated or slowloris wire body: {e}"));
+        if worker_authenticated && let Ok(mut guard) = coord.lock() {
+            guard.record_pre_parse_rejection(&owner_id, &worker_id, &err, now);
+        }
+        let _ = send_json_response(
+            &mut stream,
+            &FleetRpcErrorResponse::from_error(&err).to_json(),
+        );
         return Ok(());
     }
 
-    // Raw JSON byte + nesting depth pre-check BEFORE parse_json (allows envelope wrapper depth +6).
+    // Verify exact body integrity against the MAC-authenticated body_sha256 in constant time!
+    let actual_body_sha256 = sha256(&body_buf);
+    if !ct_eq_digest(actual_body_sha256, header_body_sha256) {
+        let err = FleetError::AuthenticationFailed(
+            "WFL1 body_sha256 mismatch against MAC-authenticated header".into(),
+        );
+        if worker_authenticated && let Ok(mut guard) = coord.lock() {
+            guard.record_pre_parse_rejection(&owner_id, &worker_id, &err, now);
+        }
+        let _ = send_json_response(
+            &mut stream,
+            &FleetRpcErrorResponse::from_error(&err).to_json(),
+        );
+        return Ok(());
+    }
+
+    // Raw JSON byte + nesting depth + flat element cap pre-check BEFORE parse_json!
     let raw_depth_cap = max_ast_depth.saturating_add(6);
     if !body_buf.is_empty()
         && let Err(err) = precheck_raw_json_bounds(&body_buf, max_wire_bytes, raw_depth_cap)
@@ -2603,6 +3591,9 @@ fn handle_tcp_connection(
             Ok(s) => s,
             Err(e) => {
                 let err = FleetError::TransportFraming(format!("non-UTF8 body: {e}"));
+                if worker_authenticated && let Ok(mut guard) = coord.lock() {
+                    guard.record_pre_parse_rejection(&owner_id, &worker_id, &err, now);
+                }
                 let _ = send_json_response(
                     &mut stream,
                     &FleetRpcErrorResponse::from_error(&err).to_json(),
@@ -2614,6 +3605,9 @@ fn handle_tcp_connection(
             Ok(v) => v,
             Err(e) => {
                 let err = FleetError::TransportFraming(format!("malformed body JSON: {e}"));
+                if worker_authenticated && let Ok(mut guard) = coord.lock() {
+                    guard.record_pre_parse_rejection(&owner_id, &worker_id, &err, now);
+                }
                 let _ = send_json_response(
                     &mut stream,
                     &FleetRpcErrorResponse::from_error(&err).to_json(),
@@ -2627,8 +3621,7 @@ fn handle_tcp_connection(
         &op,
         &owner_id,
         &worker_id,
-        header_cred,
-        worker_authenticated,
+        authenticated_worker_cred,
         &body_val,
         total_wire_bytes,
         max_decoded_bytes,
@@ -2646,8 +3639,7 @@ fn dispatch_rpc(
     op: &str,
     header_owner_id: &str,
     header_worker_id: &str,
-    header_cred: Digest,
-    worker_authenticated: bool,
+    authenticated_worker_cred: Option<Digest>,
     body_val: &JsonValue,
     total_wire_bytes: u64,
     max_decoded_bytes: u64,
@@ -2656,6 +3648,7 @@ fn dispatch_rpc(
     clock_override: &Arc<AtomicU64>,
     stop_flag: &Arc<AtomicBool>,
 ) -> JsonValue {
+    let worker_authenticated = authenticated_worker_cred.is_some();
     let mut guard = match coord.lock() {
         Ok(g) => g,
         Err(_) => {
@@ -2669,25 +3662,20 @@ fn dispatch_rpc(
 
     match op {
         "request_lease" => {
-            let req = match LeaseIssueRequest::from_json(body_val) {
+            let Some(auth_cred) = authenticated_worker_cred else {
+                let err = FleetError::AuthenticationFailed(
+                    "request_lease requires authenticated worker credential".into(),
+                );
+                return FleetRpcErrorResponse::from_error(&err).to_json();
+            };
+            let req = match LeaseIssueRequest::from_wire_json(body_val, auth_cred) {
                 Ok(r) => r,
                 Err(err) => {
-                    if worker_authenticated {
-                        guard.record_pre_parse_rejection(
-                            header_owner_id,
-                            header_worker_id,
-                            &err,
-                            now,
-                        );
-                    }
+                    guard.record_pre_parse_rejection(header_owner_id, header_worker_id, &err, now);
                     return FleetRpcErrorResponse::from_error(&err).to_json();
                 }
             };
-            if worker_authenticated
-                && (req.owner_id != header_owner_id
-                    || req.worker_id != header_worker_id
-                    || req.credential_digest != header_cred)
-            {
+            if req.owner_id != header_owner_id || req.worker_id != header_worker_id {
                 let err = FleetError::AuthenticationFailed(
                     "request_lease body identity disagrees with authenticated wire header".into(),
                 );
@@ -2703,25 +3691,24 @@ fn dispatch_rpc(
             }
         }
         "submit_result" => {
-            let sub = match FleetProposalSubmission::from_json(body_val, max_decoded_bytes) {
+            let Some(auth_cred) = authenticated_worker_cred else {
+                let err = FleetError::AuthenticationFailed(
+                    "submit_result requires authenticated worker credential".into(),
+                );
+                return FleetRpcErrorResponse::from_error(&err).to_json();
+            };
+            let sub = match FleetProposalSubmission::from_wire_json(
+                body_val,
+                max_decoded_bytes,
+                auth_cred,
+            ) {
                 Ok(s) => s,
                 Err(err) => {
-                    if worker_authenticated {
-                        guard.record_pre_parse_rejection(
-                            header_owner_id,
-                            header_worker_id,
-                            &err,
-                            now,
-                        );
-                    }
+                    guard.record_pre_parse_rejection(header_owner_id, header_worker_id, &err, now);
                     return FleetRpcErrorResponse::from_error(&err).to_json();
                 }
             };
-            if worker_authenticated
-                && (sub.owner_id != header_owner_id
-                    || sub.worker_id != header_worker_id
-                    || sub.credential_digest != header_cred)
-            {
+            if sub.owner_id != header_owner_id || sub.worker_id != header_worker_id {
                 let err = FleetError::AuthenticationFailed(
                     "submit_result body identity disagrees with authenticated wire header".into(),
                 );
@@ -2736,21 +3723,37 @@ fn dispatch_rpc(
                 Err(err) => FleetRpcErrorResponse::from_error(&err).to_json(),
             }
         }
-        "reconcile_expired" => match guard.reconcile_expired_at(now) {
-            Ok(summary) => JsonValue::object(vec![
-                ("ok", JsonValue::Bool(true)),
-                ("summary", summary.to_json()),
-            ]),
-            Err(err) => FleetRpcErrorResponse::from_error(&err).to_json(),
-        },
+        "reconcile_expired" => {
+            if worker_authenticated {
+                guard.record_rate_counted_request_and_save(header_owner_id, header_worker_id, now);
+            }
+            match guard.reconcile_expired_at(now) {
+                Ok(summary) => JsonValue::object(vec![
+                    ("ok", JsonValue::Bool(true)),
+                    ("summary", summary.to_json()),
+                ]),
+                Err(err) => FleetRpcErrorResponse::from_error(&err).to_json(),
+            }
+        }
         "poll_discoveries" => {
             let bid = match opt_digest(body_val, "behavior_id") {
                 Ok(d) => d.map(BehaviorId::new),
                 Err(e) => {
                     let err = FleetError::LeaseFormat(e);
+                    if worker_authenticated {
+                        guard.record_pre_parse_rejection(
+                            header_owner_id,
+                            header_worker_id,
+                            &err,
+                            now,
+                        );
+                    }
                     return FleetRpcErrorResponse::from_error(&err).to_json();
                 }
             };
+            if worker_authenticated {
+                guard.record_rate_counted_request_and_save(header_owner_id, header_worker_id, now);
+            }
             match guard.poll_discoveries(bid) {
                 Ok(items) => {
                     let mut arr = Vec::with_capacity(items.len());
@@ -2773,10 +3776,15 @@ fn dispatch_rpc(
                 Err(err) => FleetRpcErrorResponse::from_error(&err).to_json(),
             }
         }
-        "status" => JsonValue::object(vec![
-            ("ok", JsonValue::Bool(true)),
-            ("status", guard.status_snapshot().to_json()),
-        ]),
+        "status" => {
+            if worker_authenticated {
+                guard.record_rate_counted_request_and_save(header_owner_id, header_worker_id, now);
+            }
+            JsonValue::object(vec![
+                ("ok", JsonValue::Bool(true)),
+                ("status", guard.status_snapshot().to_json()),
+            ])
+        }
         "advance_test_clock" => {
             let new_unix = match body_val.req_u64("unix_secs") {
                 Ok(v) => v,
@@ -2796,11 +3804,13 @@ fn dispatch_rpc(
             stop_flag.store(true, Ordering::SeqCst);
             JsonValue::object(vec![("ok", JsonValue::Bool(true))])
         }
-        other => FleetRpcErrorResponse {
-            boundary: FleetRejectionBoundary::TransportFraming,
-            message: format!("unknown fleet RPC op '{other}'"),
+        other => {
+            let err = FleetError::TransportFraming(format!("unknown fleet RPC op '{other}'"));
+            if worker_authenticated {
+                guard.record_pre_parse_rejection(header_owner_id, header_worker_id, &err, now);
+            }
+            FleetRpcErrorResponse::from_error(&err).to_json()
         }
-        .to_json(),
     }
 }
 

@@ -52,14 +52,15 @@ use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::{CoreKernelId, TargetConeId, core_kernel_identity_digest};
 use wrela_admit::sha256::{Digest, sha256};
 use wrela_policy::fleet::{
-    AntiDosConfig, AntiDosGate, CreditReservation, FleetCoordinatorConfig, FleetGlobalAllowance,
-    FleetLoopbackTimingReport, FleetProposalSubmission, FleetRejectionBoundary, FleetTcpServer,
-    IndependentInstallation, InstallationActivePin, InstallationPolicy, IsolatedWorkerNode,
-    LOOPBACK_TIMING_SCOPE_LABEL, LeaseIssueRequest, LeaseScope, PreWorkProposalEnvelope,
+    AntiDosConfig, AntiDosGate, CreditReservation, FLEET_WIRE_MAGIC, FleetCoordinatorConfig,
+    FleetGlobalAllowance, FleetLoopbackTimingReport, FleetProposalSubmission,
+    FleetRejectionBoundary, FleetTcpServer, IndependentInstallation, InstallationActivePin,
+    InstallationPolicy, IsolatedWorkerNode, LOOPBACK_TIMING_SCOPE_LABEL, LeaseIssueRequest,
+    LeaseScope, MAX_LEASE_RANGE_SPAN, MAX_PER_WORKER_TCP_CONNECTIONS, PreWorkProposalEnvelope,
     PrivateFleetCoordinator, ProfileExportMode, ProfileExportPolicy, ProfilePrivacyGuard,
     ProposalComplexityMetrics, QuarantineConfig, QuarantineStore, SearchRangeLease,
     WorkerLocalSpendConfig, WorkerNodeConfig, WorkerTcpClient, check_rpc_ok,
-    derive_worker_credential_digest,
+    derive_worker_credential_digest, precheck_raw_json_bounds,
 };
 use wrela_policy::scratch::TempDirGuard;
 use wrela_policy::search::{
@@ -917,7 +918,7 @@ fn fleet_lease_vectors_json_roundtrip_and_negative_rejections() {
 
     // 2. Negative lease vectors.
     let neg_leases = doc.req_array("negative_lease_vectors").unwrap();
-    assert_eq!(neg_leases.len(), 8);
+    assert_eq!(neg_leases.len(), 9);
     for entry in neg_leases {
         let id = entry.req_str("id").unwrap();
         let exp_boundary = FleetRejectionBoundary::parse(
@@ -2194,6 +2195,10 @@ fn anti_dos_active_flood_charges_offender_and_preserves_honest_worker_fair_progr
         rate_window_secs: 60,
         owner_max_requests_per_window: 20,
         worker_max_requests_per_window: 16,
+        max_active_leases_per_owner: 4,
+        max_active_leases_per_worker: 2,
+        max_reserved_compute_units_per_owner: 500,
+        max_reserved_compute_units_per_worker: 250,
         max_wire_frame_bytes: 256 * 1024,
         max_decoded_payload_bytes: 128 * 1024,
         max_expanded_payload_bytes: 256 * 1024,
@@ -2856,4 +2861,1351 @@ fn independent_installation_rejects_bad_scope_budget_profile_and_5of6_receipts()
         reload_err.boundary(),
         FleetRejectionBoundary::StorageIntegrity
     );
+}
+
+// ---------------------------------------------------------------------------
+// Test 8: Regression — Atomic Rollback on Invalid Lease Bounds & Explicit Cursor DoS
+// ---------------------------------------------------------------------------
+
+#[test]
+fn request_lease_atomic_rollback_on_invalid_bounds_and_explicit_high_range_cursor_isolation() {
+    let tmp = TempDirGuard::create("au-m4-atomic-cursor").expect("tempdir");
+    let fixtures = load_g4_fixtures();
+    let gen_m0 = sha256(b"wrela.gen.m0.atomic-cursor");
+    let cas_guard = tmp.path().join("unused_cas");
+    let store_dir = tmp.path().join("coord_store");
+    let q_dir = tmp.path().join("coord_q");
+
+    let cfg = FleetCoordinatorConfig {
+        coordinator_id: "atomic-coord".into(),
+        max_active_leases: 16,
+        default_lease_ttl_secs: 60,
+        initial_global_allowance: FleetGlobalAllowance::new(1_000, 300).unwrap(),
+        anti_dos: AntiDosConfig::default(),
+        quarantine: QuarantineConfig::default(),
+    };
+    let mut coord = PrivateFleetCoordinator::open(cfg.clone(), &store_dir, &q_dir, &cas_guard)
+        .expect("open coordinator");
+    let c_rogue = coord
+        .register_worker("owner-rogue", "worker-rogue", "atomic-rogue-secret-01")
+        .unwrap();
+    let c_honest = coord
+        .register_worker("owner-honest", "worker-honest", "atomic-honest-secret-02")
+        .unwrap();
+
+    let scope = scope_from_snap(&fixtures.min_snap, gen_m0, 200);
+    let allowance_before = coord.state().allowance;
+    let seq_before = coord.state().next_lease_seq;
+    let epoch_before = coord.state().next_fencing_epoch;
+
+    // 1. Invalid range_width > MAX_LEASE_RANGE_SPAN and range_width == 0.
+    for bad_width in [0u64, MAX_LEASE_RANGE_SPAN + 1] {
+        let err = coord
+            .issue_lease_at(
+                LeaseIssueRequest {
+                    owner_id: "owner-rogue".into(),
+                    worker_id: "worker-rogue".into(),
+                    credential_digest: c_rogue.credential_digest,
+                    scope: scope.clone(),
+                    range_width: bad_width,
+                    explicit_range: None,
+                    retry_of_lease_id: None,
+                    seed: 1,
+                    quota_reservation: std_reservation(100, 20, 1),
+                    requested_ttl_secs: Some(60),
+                },
+                TEST_BASE_UNIX,
+            )
+            .expect_err("invalid range_width must fail closed");
+        assert_eq!(err.boundary(), FleetRejectionBoundary::LeaseFormat);
+        assert_eq!(
+            coord.state().allowance,
+            allowance_before,
+            "zero FleetGlobalAllowance drift on invalid range_width={bad_width}"
+        );
+        assert_eq!(coord.state().next_lease_seq, seq_before);
+        assert_eq!(coord.state().next_fencing_epoch, epoch_before);
+    }
+
+    // 2. Invalid explicit_range: (10,10), (10,5), (0, 1_000_001).
+    for bad_range in [(10, 10), (10, 5), (0, MAX_LEASE_RANGE_SPAN + 1)] {
+        let err = coord
+            .issue_lease_at(
+                LeaseIssueRequest {
+                    owner_id: "owner-rogue".into(),
+                    worker_id: "worker-rogue".into(),
+                    credential_digest: c_rogue.credential_digest,
+                    scope: scope.clone(),
+                    range_width: 100,
+                    explicit_range: Some(bad_range),
+                    retry_of_lease_id: None,
+                    seed: 2,
+                    quota_reservation: std_reservation(100, 20, 1),
+                    requested_ttl_secs: Some(60),
+                },
+                TEST_BASE_UNIX,
+            )
+            .expect_err("invalid explicit_range must fail closed");
+        assert_eq!(err.boundary(), FleetRejectionBoundary::LeaseFormat);
+        assert_eq!(
+            coord.state().allowance,
+            allowance_before,
+            "zero FleetGlobalAllowance drift on invalid explicit_range={bad_range:?}"
+        );
+        assert!(coord.state().leases.is_empty());
+    }
+
+    // Clean coordinator reload after rejected invalid requests!
+    drop(coord);
+    let mut reloaded = PrivateFleetCoordinator::open(cfg.clone(), &store_dir, &q_dir, &cas_guard)
+        .expect("coordinator must reload cleanly with zero allowance drift");
+    assert_eq!(reloaded.state().allowance, allowance_before);
+
+    // 3. Explicit high-range cursor DoS: (u64::MAX - 1, u64::MAX) MUST NOT poison cursor!
+    let high_lease = reloaded
+        .issue_lease_at(
+            LeaseIssueRequest {
+                owner_id: "owner-rogue".into(),
+                worker_id: "worker-rogue".into(),
+                credential_digest: c_rogue.credential_digest,
+                scope: scope.clone(),
+                range_width: 1,
+                explicit_range: Some((u64::MAX - 1, u64::MAX)),
+                retry_of_lease_id: None,
+                seed: 3,
+                quota_reservation: std_reservation(50, 10, 1),
+                requested_ttl_secs: Some(60),
+            },
+            TEST_BASE_UNIX,
+        )
+        .expect("valid explicit high range succeeds without jumping cursor");
+    assert_eq!(
+        (high_lease.range_start, high_lease.range_end),
+        (u64::MAX - 1, u64::MAX)
+    );
+
+    // Also place an active explicit island at [1000, 2000) to verify clean interval skipping!
+    let island = reloaded
+        .issue_lease_at(
+            LeaseIssueRequest {
+                owner_id: "owner-rogue".into(),
+                worker_id: "worker-rogue".into(),
+                credential_digest: c_rogue.credential_digest,
+                scope: scope.clone(),
+                range_width: 1_000,
+                explicit_range: Some((1_000, 2_000)),
+                retry_of_lease_id: None,
+                seed: 4,
+                quota_reservation: std_reservation(50, 10, 1),
+                requested_ttl_secs: Some(60),
+            },
+            TEST_BASE_UNIX,
+        )
+        .unwrap();
+    assert_eq!((island.range_start, island.range_end), (1_000, 2_000));
+
+    // Honest workers auto-partition cleanly starting at 0 and skipping the active island!
+    let h1 = reloaded
+        .issue_lease_at(
+            LeaseIssueRequest {
+                owner_id: "owner-honest".into(),
+                worker_id: "worker-honest".into(),
+                credential_digest: c_honest.credential_digest,
+                scope: scope.clone(),
+                range_width: 1_000,
+                explicit_range: None,
+                retry_of_lease_id: None,
+                seed: 10,
+                quota_reservation: std_reservation(50, 10, 1),
+                requested_ttl_secs: Some(60),
+            },
+            TEST_BASE_UNIX,
+        )
+        .expect("auto-partitioning after u64::MAX explicit range must not overflow");
+    assert_eq!((h1.range_start, h1.range_end), (0, 1_000));
+
+    let h2 = reloaded
+        .issue_lease_at(
+            LeaseIssueRequest {
+                owner_id: "owner-honest".into(),
+                worker_id: "worker-honest".into(),
+                credential_digest: c_honest.credential_digest,
+                scope,
+                range_width: 1_000,
+                explicit_range: None,
+                retry_of_lease_id: None,
+                seed: 11,
+                quota_reservation: std_reservation(50, 10, 1),
+                requested_ttl_secs: Some(60),
+            },
+            TEST_BASE_UNIX,
+        )
+        .expect("auto-partitioning must cleanly skip active explicit interval [1000,2000)");
+    assert_eq!((h2.range_start, h2.range_end), (2_000, 3_000));
+}
+
+// ---------------------------------------------------------------------------
+// Test 9: Regression — request_lease Quota/Rate Starvation & retry_of_lease_id Hijacking
+// ---------------------------------------------------------------------------
+
+#[test]
+fn request_lease_quota_isolation_and_cross_owner_cross_scope_retry_hijack_blocked() {
+    let tmp = TempDirGuard::create("au-m4-quota-retry").expect("tempdir");
+    let fixtures = load_g4_fixtures();
+    let gen_m0 = sha256(b"wrela.gen.m0.quota-retry");
+    let cas_guard = tmp.path().join("unused_cas");
+
+    let anti_dos_cfg = AntiDosConfig {
+        rate_window_secs: 60,
+        owner_max_requests_per_window: 10,
+        worker_max_requests_per_window: 6,
+        max_active_leases_per_owner: 3,
+        max_active_leases_per_worker: 2,
+        max_reserved_compute_units_per_owner: 300,
+        max_reserved_compute_units_per_worker: 150,
+        ..AntiDosConfig::default()
+    };
+    let mut coord = PrivateFleetCoordinator::open(
+        FleetCoordinatorConfig {
+            coordinator_id: "quota-coord".into(),
+            max_active_leases: 16,
+            default_lease_ttl_secs: 30,
+            initial_global_allowance: FleetGlobalAllowance::new(2_000, 500).unwrap(),
+            anti_dos: anti_dos_cfg,
+            quarantine: QuarantineConfig::default(),
+        },
+        tmp.path().join("coord_store"),
+        tmp.path().join("coord_q"),
+        &cas_guard,
+    )
+    .unwrap();
+
+    let c_rogue = coord
+        .register_worker("owner-rogue", "worker-rogue", "quota-rogue-secret-01")
+        .unwrap();
+    let c_honest = coord
+        .register_worker("owner-honest", "worker-honest", "quota-honest-secret-02")
+        .unwrap();
+
+    let scope_min = scope_from_snap(&fixtures.min_snap, gen_m0, 200);
+    let scope_seats = scope_from_snap(&fixtures.seats_snap, gen_m0, 200);
+
+    // 1. Rogue hits per-worker reserved compute cap (150), active lease cap (2), and rate limit (6).
+    let _r1 = coord
+        .issue_lease_at(
+            LeaseIssueRequest {
+                owner_id: "owner-rogue".into(),
+                worker_id: "worker-rogue".into(),
+                credential_digest: c_rogue.credential_digest,
+                scope: scope_min.clone(),
+                range_width: 500,
+                explicit_range: None,
+                retry_of_lease_id: None,
+                seed: 1,
+                quota_reservation: std_reservation(100, 20, 1),
+                requested_ttl_secs: Some(30),
+            },
+            TEST_BASE_UNIX,
+        )
+        .unwrap();
+    // Second lease asking for 100 more exceeds per-worker reserved compute cap 150!
+    let cap_err = coord
+        .issue_lease_at(
+            LeaseIssueRequest {
+                owner_id: "owner-rogue".into(),
+                worker_id: "worker-rogue".into(),
+                credential_digest: c_rogue.credential_digest,
+                scope: scope_min.clone(),
+                range_width: 500,
+                explicit_range: None,
+                retry_of_lease_id: None,
+                seed: 2,
+                quota_reservation: std_reservation(100, 20, 1),
+                requested_ttl_secs: Some(30),
+            },
+            TEST_BASE_UNIX,
+        )
+        .expect_err("must enforce per-worker reserved compute cap");
+    assert_eq!(
+        cap_err.boundary(),
+        FleetRejectionBoundary::CreditAllowanceExhausted
+    );
+
+    // Smaller 50-unit lease fits compute cap (150) -> now rogue has 2 active leases (cap=2).
+    let _r2 = coord
+        .issue_lease_at(
+            LeaseIssueRequest {
+                owner_id: "owner-rogue".into(),
+                worker_id: "worker-rogue".into(),
+                credential_digest: c_rogue.credential_digest,
+                scope: scope_min.clone(),
+                range_width: 500,
+                explicit_range: None,
+                retry_of_lease_id: None,
+                seed: 3,
+                quota_reservation: std_reservation(50, 10, 1),
+                requested_ttl_secs: Some(30),
+            },
+            TEST_BASE_UNIX,
+        )
+        .unwrap();
+    // Third active lease hits per-worker active lease cap (2)!
+    let active_err = coord
+        .issue_lease_at(
+            LeaseIssueRequest {
+                owner_id: "owner-rogue".into(),
+                worker_id: "worker-rogue".into(),
+                credential_digest: c_rogue.credential_digest,
+                scope: scope_min.clone(),
+                range_width: 500,
+                explicit_range: None,
+                retry_of_lease_id: None,
+                seed: 4,
+                quota_reservation: std_reservation(10, 5, 1),
+                requested_ttl_secs: Some(30),
+            },
+            TEST_BASE_UNIX,
+        )
+        .expect_err("must enforce per-worker active lease cap");
+    assert_eq!(
+        active_err.boundary(),
+        FleetRejectionBoundary::CreditAllowanceExhausted
+    );
+
+    // Continue flooding request_lease until rogue hits PreWorkRateLimit!
+    let mut hit_rate = false;
+    for s in 5..12u64 {
+        let err = coord
+            .issue_lease_at(
+                LeaseIssueRequest {
+                    owner_id: "owner-rogue".into(),
+                    worker_id: "worker-rogue".into(),
+                    credential_digest: c_rogue.credential_digest,
+                    scope: scope_min.clone(),
+                    range_width: 500,
+                    explicit_range: None,
+                    retry_of_lease_id: None,
+                    seed: s,
+                    quota_reservation: std_reservation(10, 5, 1),
+                    requested_ttl_secs: Some(30),
+                },
+                TEST_BASE_UNIX,
+            )
+            .unwrap_err();
+        if err.boundary() == FleetRejectionBoundary::PreWorkRateLimit {
+            hit_rate = true;
+            break;
+        }
+    }
+    assert!(
+        hit_rate,
+        "request_lease flood must trigger PreWorkRateLimit"
+    );
+    let rogue_q = coord
+        .state()
+        .anti_dos
+        .worker_snapshot("worker-rogue")
+        .unwrap();
+    assert!(rogue_q.rejected_attempts >= 4);
+    assert!(rogue_q.penalty_credits_charged >= rogue_q.rejected_attempts * 5);
+
+    // Meanwhile unrelated honest worker acquires a lease cleanly with ZERO starvation!
+    let honest_lease = coord
+        .issue_lease_at(
+            LeaseIssueRequest {
+                owner_id: "owner-honest".into(),
+                worker_id: "worker-honest".into(),
+                credential_digest: c_honest.credential_digest,
+                scope: scope_min.clone(),
+                range_width: 1_000,
+                explicit_range: None,
+                retry_of_lease_id: None,
+                seed: 100,
+                quota_reservation: std_reservation(100, 20, 2),
+                requested_ttl_secs: Some(30),
+            },
+            TEST_BASE_UNIX,
+        )
+        .expect("honest worker must not be starved by rogue request_lease flood");
+
+    // 2. Expire honest_lease (advance clock +61s so rate window also resets) and test retry hijacking!
+    let t_after = TEST_BASE_UNIX + 61;
+    let _ = coord.reconcile_expired_at(t_after).unwrap();
+
+    // 2a. Cross-owner hijack: owner-rogue tries to retry owner-honest's timed-out lease!
+    let cross_owner_err = coord
+        .issue_lease_at(
+            LeaseIssueRequest {
+                owner_id: "owner-rogue".into(),
+                worker_id: "worker-rogue".into(),
+                credential_digest: c_rogue.credential_digest,
+                scope: scope_min.clone(),
+                range_width: 1_000,
+                explicit_range: None,
+                retry_of_lease_id: Some(honest_lease.lease_id.clone()),
+                seed: 200,
+                quota_reservation: std_reservation(100, 20, 1),
+                requested_ttl_secs: Some(30),
+            },
+            t_after,
+        )
+        .expect_err("cross-owner retry_of_lease_id hijack must fail closed");
+    assert_eq!(
+        cross_owner_err.boundary(),
+        FleetRejectionBoundary::AuthenticationFailed
+    );
+
+    // 2b. Cross-scope hijack: owner-honest tries to retry with seats_bitset instead of min_u64!
+    let cross_scope_err = coord
+        .issue_lease_at(
+            LeaseIssueRequest {
+                owner_id: "owner-honest".into(),
+                worker_id: "worker-honest".into(),
+                credential_digest: c_honest.credential_digest,
+                scope: scope_seats,
+                range_width: 1_000,
+                explicit_range: None,
+                retry_of_lease_id: Some(honest_lease.lease_id.clone()),
+                seed: 201,
+                quota_reservation: std_reservation(100, 20, 1),
+                requested_ttl_secs: Some(30),
+            },
+            t_after,
+        )
+        .expect_err("cross-scope retry_of_lease_id must fail closed");
+    assert_eq!(
+        cross_scope_err.boundary(),
+        FleetRejectionBoundary::LocalScopeMismatch
+    );
+
+    // 2c. Mismatched explicit_range on retry must fail closed!
+    let bad_range_err = coord
+        .issue_lease_at(
+            LeaseIssueRequest {
+                owner_id: "owner-honest".into(),
+                worker_id: "worker-honest".into(),
+                credential_digest: c_honest.credential_digest,
+                scope: scope_min.clone(),
+                range_width: 1_000,
+                explicit_range: Some((
+                    honest_lease.range_start + 500,
+                    honest_lease.range_end + 500,
+                )),
+                retry_of_lease_id: Some(honest_lease.lease_id.clone()),
+                seed: 202,
+                quota_reservation: std_reservation(100, 20, 1),
+                requested_ttl_secs: Some(30),
+            },
+            t_after,
+        )
+        .expect_err("retry with mismatched explicit_range must fail closed");
+    assert_eq!(
+        bad_range_err.boundary(),
+        FleetRejectionBoundary::LeaseFormat
+    );
+
+    // 2d. Legitimate matching owner + scope + range retry STILL succeeds!
+    let ok_retry = coord
+        .issue_lease_at(
+            LeaseIssueRequest {
+                owner_id: "owner-honest".into(),
+                worker_id: "worker-honest".into(),
+                credential_digest: c_honest.credential_digest,
+                scope: scope_min,
+                range_width: 1_000,
+                explicit_range: Some((honest_lease.range_start, honest_lease.range_end)),
+                retry_of_lease_id: Some(honest_lease.lease_id.clone()),
+                seed: 203,
+                quota_reservation: std_reservation(100, 20, 1),
+                requested_ttl_secs: Some(30),
+            },
+            t_after,
+        )
+        .expect("matching owner/scope/range retry must succeed");
+    assert_eq!(
+        (ok_retry.range_start, ok_retry.range_end),
+        (honest_lease.range_start, honest_lease.range_end)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test 10: Regression — Live WFL1 HMAC Wire Replay, Skew & Static-Bearer Rejection
+// ---------------------------------------------------------------------------
+
+#[test]
+fn wfl1_captured_frame_replay_skew_and_static_bearer_rejected_fail_closed() {
+    let tmp = TempDirGuard::create("au-m4-wfl1-replay").expect("tempdir");
+    let fixtures = load_g4_fixtures();
+    let gen_m0 = sha256(b"wrela.gen.m0.replay");
+    let cas_guard = tmp.path().join("unused_cas");
+
+    let mut coord = PrivateFleetCoordinator::open(
+        FleetCoordinatorConfig {
+            coordinator_id: "replay-coord".into(),
+            max_active_leases: 8,
+            default_lease_ttl_secs: 60,
+            initial_global_allowance: FleetGlobalAllowance::new(1_000, 200).unwrap(),
+            anti_dos: AntiDosConfig::default(),
+            quarantine: QuarantineConfig::default(),
+        },
+        tmp.path().join("coord_store"),
+        tmp.path().join("coord_q"),
+        &cas_guard,
+    )
+    .unwrap();
+    let cred = coord
+        .register_worker("owner-a", "worker-1", "replay-test-secret-0001")
+        .unwrap();
+    let server =
+        FleetTcpServer::start(coord, "127.0.0.1:0".parse().unwrap(), TEST_BASE_UNIX, None).unwrap();
+    let addr = server.local_addr();
+    let client = WorkerTcpClient::new(addr, "owner-a", "worker-1", cred.credential_digest).unwrap();
+
+    let scope = scope_from_snap(&fixtures.min_snap, gen_m0, 200);
+    let req = LeaseIssueRequest {
+        owner_id: "owner-a".into(),
+        worker_id: "worker-1".into(),
+        credential_digest: cred.credential_digest,
+        scope,
+        range_width: 500,
+        explicit_range: None,
+        retry_of_lease_id: None,
+        seed: 77,
+        quota_reservation: std_reservation(100, 20, 1),
+        requested_ttl_secs: Some(60),
+    };
+    let req_body = req.to_json().to_canonical_string().into_bytes();
+
+    // Build and capture a live valid WFL1 request_lease frame!
+    let captured_frame = client
+        .build_signed_wfl1_frame("request_lease", &req_body)
+        .unwrap();
+    let cred_hex = cred.credential_digest.to_hex();
+    assert!(
+        !String::from_utf8_lossy(&captured_frame).contains(&cred_hex),
+        "raw credential_digest must NEVER appear in plaintext on the WFL1 wire"
+    );
+
+    // 1. First delivery succeeds and issues 1 lease.
+    let resp1 = client.send_raw_wire_bytes(&captured_frame).unwrap();
+    check_rpc_ok(&resp1).expect("first delivery of valid WFL1 frame must succeed");
+    let st_after_first = client.status().unwrap();
+    assert_eq!(st_after_first.active_leases, 1);
+    assert_eq!(st_after_first.allowance.reserved_compute_units, 100);
+
+    // 2. Live replay of the EXACT captured WFL1 request_lease frame fails closed at AuthenticationFailed!
+    let resp_replay = client.send_raw_wire_bytes(&captured_frame).unwrap();
+    let replay_err =
+        check_rpc_ok(&resp_replay).expect_err("replayed WFL1 frame must be rejected fail-closed");
+    assert_eq!(
+        replay_err.boundary(),
+        FleetRejectionBoundary::AuthenticationFailed
+    );
+    let st_after_replay = client.status().unwrap();
+    assert_eq!(
+        st_after_replay.active_leases, 1,
+        "replayed frame must issue 0 new leases"
+    );
+    assert_eq!(
+        st_after_replay.allowance.reserved_compute_units, 100,
+        "replayed frame must reserve 0 extra credits"
+    );
+    // Passive replay must NOT penalize the honest worker's quota!
+    assert_eq!(
+        server
+            .coordinator()
+            .lock()
+            .unwrap()
+            .state()
+            .anti_dos
+            .worker_snapshot("worker-1")
+            .unwrap()
+            .rejected_attempts,
+        0
+    );
+
+    // 3. Stale timestamp outside skew window fails closed at AuthenticationFailed!
+    let stale_frame = client
+        .build_signed_wfl1_frame_at("request_lease", &req_body, "stale-nonce-1", 1_000_000)
+        .unwrap();
+    let resp_stale = client.send_raw_wire_bytes(&stale_frame).unwrap();
+    assert_eq!(
+        check_rpc_ok(&resp_stale).unwrap_err().boundary(),
+        FleetRejectionBoundary::AuthenticationFailed
+    );
+
+    // 4. Legacy static bearer credential_digest in WFL1 header fails closed at AuthenticationFailed!
+    let legacy_header = JsonValue::object(vec![
+        ("op", JsonValue::from("status")),
+        ("owner_id", JsonValue::from("owner-a")),
+        ("worker_id", JsonValue::from("worker-1")),
+        (
+            "credential_digest",
+            JsonValue::Str(cred.credential_digest.to_hex()),
+        ),
+    ])
+    .to_canonical_string()
+    .into_bytes();
+    let mut legacy_frame = Vec::new();
+    legacy_frame.extend_from_slice(&FLEET_WIRE_MAGIC);
+    legacy_frame.extend_from_slice(&(legacy_header.len() as u32).to_be_bytes());
+    legacy_frame.extend_from_slice(&(2u32).to_be_bytes());
+    legacy_frame.extend_from_slice(&legacy_header);
+    legacy_frame.extend_from_slice(b"{}");
+    let resp_legacy = client.send_raw_wire_bytes(&legacy_frame).unwrap();
+    assert_eq!(
+        check_rpc_ok(&resp_legacy).unwrap_err().boundary(),
+        FleetRejectionBoundary::AuthenticationFailed
+    );
+
+    // 5. Tampered body byte after valid header MAC fails body_sha256 check at AuthenticationFailed!
+    let mut tampered_frame = client.build_signed_wfl1_frame("status", b"{}").unwrap();
+    let last_idx = tampered_frame.len() - 1;
+    tampered_frame[last_idx] = b' ';
+    let resp_tampered = client.send_raw_wire_bytes(&tampered_frame).unwrap();
+    assert_eq!(
+        check_rpc_ok(&resp_tampered).unwrap_err().boundary(),
+        FleetRejectionBoundary::AuthenticationFailed
+    );
+
+    server.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// Test 11: Regression — Slowloris Drip-Feed Deadline, Slot Caps & Malformed/Poll Flood Charging
+// ---------------------------------------------------------------------------
+
+#[test]
+fn tcp_slowloris_deadline_slot_isolation_and_malformed_body_poll_flood_charging() {
+    let tmp = TempDirGuard::create("au-m4-slowloris").expect("tempdir");
+    let cas_guard = tmp.path().join("unused_cas");
+
+    let anti_dos_cfg = AntiDosConfig {
+        rate_window_secs: 60,
+        owner_max_requests_per_window: 12,
+        worker_max_requests_per_window: 10,
+        ..AntiDosConfig::default()
+    };
+    let mut coord = PrivateFleetCoordinator::open(
+        FleetCoordinatorConfig {
+            coordinator_id: "slow-coord".into(),
+            max_active_leases: 8,
+            default_lease_ttl_secs: 60,
+            initial_global_allowance: FleetGlobalAllowance::new(1_000, 200).unwrap(),
+            anti_dos: anti_dos_cfg,
+            quarantine: QuarantineConfig::default(),
+        },
+        tmp.path().join("coord_store"),
+        tmp.path().join("coord_q"),
+        &cas_guard,
+    )
+    .unwrap();
+    let c_rogue = coord
+        .register_worker("owner-rogue", "worker-rogue", "slow-rogue-secret-01")
+        .unwrap();
+    let c_honest = coord
+        .register_worker("owner-honest", "worker-honest", "slow-honest-secret-02")
+        .unwrap();
+
+    // Use tight wall-clock deadlines (300ms pre-auth, 450ms body) to verify fast deterministic eviction!
+    let server = FleetTcpServer::start_with_deadlines(
+        coord,
+        "127.0.0.1:0".parse().unwrap(),
+        TEST_BASE_UNIX,
+        None,
+        Duration::from_millis(300),
+        Duration::from_millis(450),
+    )
+    .unwrap();
+    let addr = server.local_addr();
+
+    // 1. Pre-auth slowloris drip-feed: 1 byte every 80ms across 12 bytes (960ms > 300ms total deadline)
+    //    must be evicted decisively well before completing the 12-byte prefix!
+    let t0 = Instant::now();
+    let mut slow_stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).unwrap();
+    let _ = slow_stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut drip_cut = false;
+    for &b in b"WFL1\x00\x00\x00\x10\x00\x00\x00\x02" {
+        if slow_stream.write_all(&[b]).is_err() {
+            drip_cut = true;
+            break;
+        }
+        let _ = slow_stream.flush();
+        thread::sleep(Duration::from_millis(80));
+        if t0.elapsed() > Duration::from_millis(700) {
+            break;
+        }
+    }
+    let mut resp_buf = Vec::new();
+    let _ = slow_stream.read_to_end(&mut resp_buf);
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "slowloris connection must terminate within bounded total deadline (took {elapsed:?})"
+    );
+    assert!(
+        drip_cut || !resp_buf.is_empty(),
+        "server must cut or reject slowloris drip-feed peer"
+    );
+    drop(slow_stream);
+
+    // 2. Per-worker concurrent TCP slot isolation: rogue holding MAX_PER_WORKER_TCP_CONNECTIONS
+    //    slow-body connections cannot starve honest worker, and rogue's excess connection is rejected!
+    let rogue = WorkerTcpClient::new(
+        addr,
+        "owner-rogue",
+        "worker-rogue",
+        c_rogue.credential_digest,
+    )
+    .unwrap();
+    let honest = WorkerTcpClient::new(
+        addr,
+        "owner-honest",
+        "worker-honest",
+        c_honest.credential_digest,
+    )
+    .unwrap();
+
+    let mut held_streams = Vec::new();
+    for _ in 0..MAX_PER_WORKER_TCP_CONNECTIONS {
+        // Send authenticated header declaring a 100-byte body, then stall without sending body!
+        let full = rogue
+            .build_signed_wfl1_frame("status", &[b' '; 100])
+            .unwrap();
+        let header_only = &full[..full.len() - 100];
+        let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).unwrap();
+        s.write_all(header_only).unwrap();
+        s.flush().unwrap();
+        held_streams.push(s);
+    }
+    thread::sleep(Duration::from_millis(40));
+    // Honest worker still completes status() immediately despite rogue saturating its per-worker slots!
+    assert!(honest.status().is_ok());
+    // Rogue's 5th concurrent connection hits per-worker TCP slot cap (PreWorkRateLimit)!
+    let slot_err = rogue
+        .status()
+        .expect_err("rogue exceeding MAX_PER_WORKER_TCP_CONNECTIONS must fail closed");
+    assert_eq!(
+        slot_err.boundary(),
+        FleetRejectionBoundary::PreWorkRateLimit
+    );
+    // Wait for slow body deadline to evict rogue's stalled sockets & charge rogue!
+    thread::sleep(Duration::from_millis(550));
+    drop(held_streams);
+
+    // Wait briefly for server threads to release slots.
+    let wait_start = Instant::now();
+    while server.active_tcp_connections() > 0 && wait_start.elapsed() < Duration::from_secs(2) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        server.active_tcp_connections(),
+        0,
+        "all evicted slowloris TCP slots must be cleanly released"
+    );
+
+    // 3. Authenticated malformed-body / non-UTF8 / flat comma-bomb / unknown-op / poll_discoveries flood charging!
+    // Advance clock +61s for a clean rate window to test every single charging path explicitly.
+    server.set_clock_unix(TEST_BASE_UNIX + 61);
+    let rej_before = server
+        .coordinator()
+        .lock()
+        .unwrap()
+        .state()
+        .anti_dos
+        .worker_snapshot("worker-rogue")
+        .map_or(0, |w| w.rejected_attempts);
+
+    // 3a. Non-UTF8 body -> TransportFraming + charged!
+    let r_utf8 = rogue
+        .send_raw_framed("status", &[0xff, 0xfe, 0xfd])
+        .unwrap();
+    assert_eq!(
+        check_rpc_ok(&r_utf8).unwrap_err().boundary(),
+        FleetRejectionBoundary::TransportFraming
+    );
+    // 3b. Malformed JSON body -> TransportFraming + charged!
+    let r_json = rogue.send_raw_framed("status", b"{bad json").unwrap();
+    assert_eq!(
+        check_rpc_ok(&r_json).unwrap_err().boundary(),
+        FleetRejectionBoundary::TransportFraming
+    );
+    // 3c. Unknown op -> TransportFraming + charged!
+    let r_op = rogue.send_raw_framed("nonexistent_op", b"{}").unwrap();
+    assert_eq!(
+        check_rpc_ok(&r_op).unwrap_err().boundary(),
+        FleetRejectionBoundary::TransportFraming
+    );
+    // 3d. Flat comma/element bomb (5000 elements, depth=1) caught BEFORE parse_json!
+    let mut flat_bomb = String::from("[0");
+    for _ in 0..5_000 {
+        flat_bomb.push_str(",0");
+    }
+    flat_bomb.push(']');
+    assert_eq!(
+        precheck_raw_json_bounds(flat_bomb.as_bytes(), 256 * 1024, 64)
+            .unwrap_err()
+            .boundary(),
+        FleetRejectionBoundary::PreWorkComplexityLimit
+    );
+    let r_flat = rogue
+        .send_raw_framed("submit_result", flat_bomb.as_bytes())
+        .unwrap();
+    assert_eq!(
+        check_rpc_ok(&r_flat).unwrap_err().boundary(),
+        FleetRejectionBoundary::PreWorkComplexityLimit
+    );
+
+    let rej_after_malformed = server
+        .coordinator()
+        .lock()
+        .unwrap()
+        .state()
+        .anti_dos
+        .worker_snapshot("worker-rogue")
+        .unwrap()
+        .rejected_attempts;
+    assert_eq!(
+        rej_after_malformed,
+        rej_before + 4,
+        "non-UTF8, malformed JSON, unknown op, and flat JSON bomb must each be charged"
+    );
+
+    // 3e. poll_discoveries flood hits PreWorkRateLimit BEFORE parsing body and charges offender!
+    let mut poll_rate_limited = false;
+    for _ in 0..12 {
+        match rogue.poll_discoveries(None, 1024 * 1024) {
+            Ok(_) => {}
+            Err(e) => {
+                assert_eq!(e.boundary(), FleetRejectionBoundary::PreWorkRateLimit);
+                poll_rate_limited = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        poll_rate_limited,
+        "poll_discoveries flood must hit PreWorkRateLimit"
+    );
+
+    server.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// Test 12: Regression — Scope Mismatch Rejected BEFORE Quarantine, Accepted Count & Global Pool
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scope_mismatch_rejected_before_quarantine_and_global_credit_pool() {
+    let tmp = TempDirGuard::create("au-m4-scope-before-q").expect("tempdir");
+    let fixtures = load_g4_fixtures();
+    let gen_m0 = sha256(b"wrela.gen.m0.scope-before-q");
+    let cas_guard = tmp.path().join("unused_cas");
+
+    let mut coord = PrivateFleetCoordinator::open(
+        FleetCoordinatorConfig {
+            coordinator_id: "scope-q-coord".into(),
+            max_active_leases: 8,
+            default_lease_ttl_secs: 60,
+            initial_global_allowance: FleetGlobalAllowance::new(1_000, 200).unwrap(),
+            anti_dos: AntiDosConfig::default(),
+            quarantine: QuarantineConfig::default(),
+        },
+        tmp.path().join("coord_store"),
+        tmp.path().join("coord_q"),
+        &cas_guard,
+    )
+    .unwrap();
+    let cred = coord
+        .register_worker("owner-a", "worker-1", "scope-q-secret-0001")
+        .unwrap();
+
+    // Acquire lease scoped to seats_bitset!
+    let scope_seats = scope_from_snap(&fixtures.seats_snap, gen_m0, 200);
+    let lease = coord
+        .issue_lease_at(
+            LeaseIssueRequest {
+                owner_id: "owner-a".into(),
+                worker_id: "worker-1".into(),
+                credential_digest: cred.credential_digest,
+                scope: scope_seats,
+                range_width: 500,
+                explicit_range: None,
+                retry_of_lease_id: None,
+                seed: 55,
+                quota_reservation: std_reservation(100, 25, 1),
+                requested_ttl_secs: Some(60),
+            },
+            TEST_BASE_UNIX,
+        )
+        .unwrap();
+
+    let (q_files_before, _) = coord.quarantine_store().usage_counts().unwrap();
+    assert_eq!(q_files_before, 0);
+    let pool_avail_before = coord
+        .state()
+        .anti_dos
+        .global_available_verification_credits();
+
+    // Submit a proposal for min_u64 against the seats_bitset lease!
+    let wrong_env = build_envelope_for_fixture(
+        &fixtures.min_snap,
+        &fixtures.min_cand,
+        &fixtures.min_proof,
+        fixtures.min_cost,
+        Some("worker-1"),
+        Some("wrong-scope"),
+    );
+    let err = coord
+        .submit_result_at(
+            FleetProposalSubmission {
+                lease_id: lease.lease_id.clone(),
+                fencing_epoch: lease.fencing_epoch,
+                owner_id: "owner-a".into(),
+                worker_id: "worker-1".into(),
+                credential_digest: cred.credential_digest,
+                actual_compute_units: 20,
+                actual_verification_credits: 10,
+                envelope: Some(wrong_env),
+            },
+            4096,
+            TEST_BASE_UNIX + 1,
+        )
+        .expect_err("scope-mismatched submission must fail closed");
+    assert_eq!(err.boundary(), FleetRejectionBoundary::LocalScopeMismatch);
+
+    // Must write 0 files to QuarantineStore, leave accepted_attempts == 0, and leave
+    // global_verification_credit_pool completely untouched!
+    let (q_files_after, _) = coord.quarantine_store().usage_counts().unwrap();
+    assert_eq!(
+        q_files_after, 0,
+        "scope-mismatched submission must write 0 files to QuarantineStore"
+    );
+    let w_snap = coord.state().anti_dos.worker_snapshot("worker-1").unwrap();
+    assert_eq!(
+        w_snap.accepted_attempts, 0,
+        "scope-mismatched submission must not increment accepted_attempts"
+    );
+    assert_eq!(w_snap.rejected_attempts, 1);
+    assert_eq!(
+        coord
+            .state()
+            .anti_dos
+            .global_available_verification_credits(),
+        pool_avail_before,
+        "scope-mismatched submission must leave global_verification_credit_pool untouched"
+    );
+    assert_eq!(coord.state().dedup_index.len(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Test 13: Regression — Persisted State Tamper Detection & Polish Enforcement
+// ---------------------------------------------------------------------------
+
+#[test]
+fn persisted_state_tamper_detection_and_local_reservation_privacy_tightening() {
+    let tmp = TempDirGuard::create("au-m4-tamper-polish").expect("tempdir");
+    let fixtures = load_g4_fixtures();
+    let gen_m0 = sha256(b"wrela.gen.m0.tamper");
+    let cas_guard = tmp.path().join("unused_cas");
+
+    let cfg = FleetCoordinatorConfig {
+        coordinator_id: "tamper-coord".into(),
+        max_active_leases: 8,
+        default_lease_ttl_secs: 30,
+        initial_global_allowance: FleetGlobalAllowance::new(1_000, 200).unwrap(),
+        anti_dos: AntiDosConfig::default(),
+        quarantine: QuarantineConfig::default(),
+    };
+    let store_dir = tmp.path().join("coord_store");
+    let q_dir = tmp.path().join("coord_q");
+    let mut coord =
+        PrivateFleetCoordinator::open(cfg.clone(), &store_dir, &q_dir, &cas_guard).unwrap();
+    let cred = coord
+        .register_worker("owner-a", "worker-1", "tamper-worker-secret-01")
+        .unwrap();
+    let scope = scope_from_snap(&fixtures.min_snap, gen_m0, 200);
+
+    // Issue lease 1 and settle cleanly (charging 40 compute, 10 verif).
+    let l1 = coord
+        .issue_lease_at(
+            LeaseIssueRequest {
+                owner_id: "owner-a".into(),
+                worker_id: "worker-1".into(),
+                credential_digest: cred.credential_digest,
+                scope: scope.clone(),
+                range_width: 500,
+                explicit_range: None,
+                retry_of_lease_id: None,
+                seed: 1,
+                quota_reservation: CreditReservation {
+                    compute_units: 100,
+                    verification_credits: 25,
+                    max_wall_ms: 500,
+                    max_memory_kib: 8_192,
+                    max_output_bytes: 1_048_576,
+                    max_retries: 1,
+                },
+                requested_ttl_secs: Some(30),
+            },
+            TEST_BASE_UNIX,
+        )
+        .unwrap();
+
+    // Polish check: submit_result_at enforces lease CreditReservation::{max_wall_ms, max_memory_kib, max_output_bytes}!
+    let mut over_mem_env = build_envelope_for_fixture(
+        &fixtures.min_snap,
+        &fixtures.min_cand,
+        &fixtures.min_proof,
+        fixtures.min_cost,
+        Some("worker-1"),
+        Some("over-mem"),
+    );
+    over_mem_env.complexity.estimated_memory_kib = 16_384; // > lease max_memory_kib (8192)
+    let mem_err = coord
+        .submit_result_at(
+            FleetProposalSubmission {
+                lease_id: l1.lease_id.clone(),
+                fencing_epoch: l1.fencing_epoch,
+                owner_id: "owner-a".into(),
+                worker_id: "worker-1".into(),
+                credential_digest: cred.credential_digest,
+                actual_compute_units: 40,
+                actual_verification_credits: 10,
+                envelope: Some(over_mem_env),
+            },
+            4096,
+            TEST_BASE_UNIX + 1,
+        )
+        .expect_err("must enforce lease quota_reservation.max_memory_kib");
+    assert_eq!(
+        mem_err.boundary(),
+        FleetRejectionBoundary::PreWorkComplexityLimit
+    );
+
+    // Settle l1 cleanly (empty result).
+    coord
+        .submit_result_at(
+            FleetProposalSubmission {
+                lease_id: l1.lease_id.clone(),
+                fencing_epoch: l1.fencing_epoch,
+                owner_id: "owner-a".into(),
+                worker_id: "worker-1".into(),
+                credential_digest: cred.credential_digest,
+                actual_compute_units: 40,
+                actual_verification_credits: 10,
+                envelope: None,
+            },
+            512,
+            TEST_BASE_UNIX + 2,
+        )
+        .unwrap();
+
+    // Issue two active leases l2 [500, 1000) and l3 [1000, 1500).
+    let l2 = coord
+        .issue_lease_at(
+            LeaseIssueRequest {
+                owner_id: "owner-a".into(),
+                worker_id: "worker-1".into(),
+                credential_digest: cred.credential_digest,
+                scope: scope.clone(),
+                range_width: 500,
+                explicit_range: None,
+                retry_of_lease_id: None,
+                seed: 2,
+                quota_reservation: std_reservation(100, 25, 1),
+                requested_ttl_secs: Some(30),
+            },
+            TEST_BASE_UNIX + 3,
+        )
+        .unwrap();
+    let l3 = coord
+        .issue_lease_at(
+            LeaseIssueRequest {
+                owner_id: "owner-a".into(),
+                worker_id: "worker-1".into(),
+                credential_digest: cred.credential_digest,
+                scope: scope.clone(),
+                range_width: 500,
+                explicit_range: None,
+                retry_of_lease_id: None,
+                seed: 3,
+                quota_reservation: std_reservation(100, 25, 1),
+                requested_ttl_secs: Some(30),
+            },
+            TEST_BASE_UNIX + 3,
+        )
+        .unwrap();
+    drop(coord);
+
+    let state_file = store_dir.join("fleet_coordinator_state.json");
+    let baseline_raw = fs::read_to_string(&state_file).unwrap();
+
+    // 1. Tamper charged_compute_units rollback (40 -> 0) -> StorageIntegrity!
+    let t_charged = baseline_raw.replace(
+        "\"charged_compute_units\": 40",
+        "\"charged_compute_units\": 0",
+    );
+    assert_ne!(t_charged, baseline_raw);
+    fs::write(&state_file, &t_charged).unwrap();
+    assert_eq!(
+        PrivateFleetCoordinator::open(cfg.clone(), &store_dir, &q_dir, &cas_guard)
+            .err()
+            .expect("charged_compute_units rollback must fail closed")
+            .boundary(),
+        FleetRejectionBoundary::StorageIntegrity
+    );
+
+    // 2. Tamper next_fencing_epoch regression (4 -> 3 == max lease epoch) -> StorageIntegrity!
+    let t_epoch_reg =
+        baseline_raw.replace("\"next_fencing_epoch\": 4", "\"next_fencing_epoch\": 3");
+    assert_ne!(t_epoch_reg, baseline_raw);
+    fs::write(&state_file, &t_epoch_reg).unwrap();
+    assert_eq!(
+        PrivateFleetCoordinator::open(cfg.clone(), &store_dir, &q_dir, &cas_guard)
+            .err()
+            .expect("next_fencing_epoch regression must fail closed")
+            .boundary(),
+        FleetRejectionBoundary::StorageIntegrity
+    );
+
+    // 3. Tamper next_fencing_epoch to u64::MAX -> fail closed on recovery instead of saturating!
+    let t_epoch_max = baseline_raw.replace(
+        "\"next_fencing_epoch\": 4",
+        &format!("\"next_fencing_epoch\": {}", u64::MAX),
+    );
+    assert_ne!(t_epoch_max, baseline_raw);
+    fs::write(&state_file, &t_epoch_max).unwrap();
+    assert_eq!(
+        PrivateFleetCoordinator::open(cfg.clone(), &store_dir, &q_dir, &cas_guard)
+            .err()
+            .expect("u64::MAX next_fencing_epoch exhaustion must fail closed")
+            .boundary(),
+        FleetRejectionBoundary::StorageIntegrity
+    );
+
+    // 4. Tamper persisted active leases to overlap on the same RangePartitionKey -> StorageIntegrity!
+    let mut overlap_l3 = l3.clone();
+    overlap_l3.range_start = l2.range_start; // [500, 1500) overlaps l2 [500, 1000)!
+    overlap_l3.content_digest = overlap_l3.compute_content_digest();
+    let mut parsed_state = parse_json(&baseline_raw).unwrap();
+    if let JsonValue::Object(ref mut root_entries) = parsed_state {
+        for (k, v) in root_entries.iter_mut() {
+            if k == "leases"
+                && let JsonValue::Object(ref mut lease_entries) = *v
+            {
+                for (lk, lv) in lease_entries.iter_mut() {
+                    if lk == &l3.lease_id
+                        && let JsonValue::Object(ref mut rec_entries) = *lv
+                    {
+                        for (rk, rv) in rec_entries.iter_mut() {
+                            if rk == "lease" {
+                                *rv = overlap_l3.to_json();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fs::write(&state_file, parsed_state.to_pretty_string()).unwrap();
+    assert_eq!(
+        PrivateFleetCoordinator::open(cfg.clone(), &store_dir, &q_dir, &cas_guard)
+            .err()
+            .expect("overlapping persisted active leases must fail closed")
+            .boundary(),
+        FleetRejectionBoundary::StorageIntegrity
+    );
+
+    // Restore clean state and verify polish items on ProfilePrivacyGuard & WorkerLocalSpend!
+    fs::write(&state_file, &baseline_raw).unwrap();
+    let clean_coord = PrivateFleetCoordinator::open(cfg, &store_dir, &q_dir, &cas_guard).unwrap();
+
+    // 5. Polish: ProfilePrivacyGuard catches canary containing quotes/newlines in JSON leaf!
+    let quoted_canary = "SECRET_\"QUOTED\"_\nCANARY_42";
+    let guard = ProfilePrivacyGuard {
+        policy: ProfileExportPolicy::ForbidAllProductionProfiles,
+        forbidden_secret_canaries: vec![quoted_canary.to_string()],
+    };
+    let mut env_escaped = build_envelope_for_fixture(
+        &fixtures.min_snap,
+        &fixtures.min_cand,
+        &fixtures.min_proof,
+        fixtures.min_cost,
+        None,
+        None,
+    );
+    env_escaped.ast_preview = Some(JsonValue::object(vec![(
+        "note",
+        JsonValue::from(format!("wrapped {quoted_canary} tail")),
+    )]));
+    let cd = env_escaped.as_bundle().validate().unwrap();
+    let disc = wrela_policy::fleet::FleetDiscoveryRecord {
+        entry: wrela_policy::fleet::FleetDedupEntry {
+            content_digest: cd,
+            first_lease_id: "l-test".into(),
+            first_worker_id: "w-test".into(),
+            first_owner_id: "o-test".into(),
+            recorded_at_unix: TEST_BASE_UNIX,
+            duplicate_count: 0,
+            scope: scope.clone(),
+            pure_proposal: env_escaped.proposal.strip_non_authoritative_metadata(),
+            quarantined_path: "/q/test.json".into(),
+        },
+        envelope: env_escaped,
+    };
+    assert_eq!(
+        guard.check_discovery(&disc).unwrap_err().boundary(),
+        FleetRejectionBoundary::ProfilePrivacyViolation
+    );
+
+    // 6. Polish: IsolatedWorkerNode enforces lease.quota_reservation.compute_units & max_local_proposals!
+    let server = FleetTcpServer::start(
+        clean_coord,
+        "127.0.0.1:0".parse().unwrap(),
+        TEST_BASE_UNIX + 5,
+        None,
+    )
+    .unwrap();
+    let mut worker = IsolatedWorkerNode::open(
+        WorkerNodeConfig {
+            owner_id: "owner-a".into(),
+            worker_id: "worker-1".into(),
+            credential_digest: cred.credential_digest,
+            coordinator_addr: server.local_addr(),
+            local_spend: WorkerLocalSpendConfig {
+                max_local_compute_units: 500,
+                max_local_proposals: 1,
+                max_local_wall_ms: 500,
+            },
+        },
+        tmp.path().join("w_polish_store"),
+        &cas_guard,
+    )
+    .unwrap();
+    let small_lease = worker
+        .acquire_lease(&LeaseIssueRequest {
+            owner_id: "owner-a".into(),
+            worker_id: "worker-1".into(),
+            credential_digest: cred.credential_digest,
+            scope,
+            range_width: 200,
+            explicit_range: None,
+            retry_of_lease_id: None,
+            seed: 99,
+            quota_reservation: CreditReservation {
+                compute_units: 30,
+                verification_credits: 15,
+                max_wall_ms: 200,
+                max_memory_kib: 65_536,
+                max_output_bytes: 1_048_576,
+                max_retries: 1,
+            },
+            requested_ttl_secs: Some(60),
+        })
+        .unwrap();
+    // Exceeding lease.quota_reservation.compute_units (30) while well under max_local_compute_units (500)!
+    let lease_cap_err = worker
+        .execute_bounded_local_step(35, 50, TEST_BASE_UNIX + 6)
+        .expect_err("must enforce per-lease compute_units reservation locally");
+    assert_eq!(
+        lease_cap_err.boundary(),
+        FleetRejectionBoundary::LocalSpendLimitExceeded
+    );
+    // Submitting 1st proposal succeeds, then acquiring another lease is blocked by max_local_proposals (1)!
+    let env_ok = build_envelope_for_fixture(
+        &fixtures.min_snap,
+        &fixtures.min_cand,
+        &fixtures.min_proof,
+        fixtures.min_cost,
+        Some("worker-1"),
+        Some("polish-1"),
+    );
+    let _ = worker
+        .submit_lease_result(&small_lease, 25, 10, Some(env_ok))
+        .unwrap();
+    let max_prop_err = worker
+        .acquire_lease(&LeaseIssueRequest {
+            owner_id: "owner-a".into(),
+            worker_id: "worker-1".into(),
+            credential_digest: cred.credential_digest,
+            scope: scope_from_snap(&fixtures.min_snap, gen_m0, 200),
+            range_width: 200,
+            explicit_range: None,
+            retry_of_lease_id: None,
+            seed: 100,
+            quota_reservation: std_reservation(30, 15, 1),
+            requested_ttl_secs: Some(60),
+        })
+        .expect_err("must halt when max_local_proposals ceiling reached");
+    assert_eq!(
+        max_prop_err.boundary(),
+        FleetRejectionBoundary::LocalSpendLimitExceeded
+    );
+
+    // 7. Polish: IndependentInstallation rejects mismatched deploy_id/plan_kind and tampered
+    //    InstallRecord.target_digest != pinned_receipt_id!
+    let (mut inst_tight, tight_cas) = init_independent_installation(
+        tmp.path(),
+        "inst-tight",
+        "owner-a",
+        "tight-host-secret-01",
+        &fixtures,
+        BTreeSet::from([fixtures.min_snap.behavior_id]),
+        BTreeSet::from([gen_m0]),
+        100,
+        vec![],
+    );
+    let tight_gw = LocalCasAdmissionGateway::new(tight_cas.clone(), fixtures.core_kernel_id);
+    let mut bad_deploy_scope = scope_from_snap(&fixtures.min_snap, gen_m0, 200);
+    bad_deploy_scope.deploy_id = None; // mismatches prop.deploy_id = Some(...)!
+    let clean_env2 = build_envelope_for_fixture(
+        &fixtures.min_snap,
+        &fixtures.min_cand,
+        &fixtures.min_proof,
+        fixtures.min_cost,
+        None,
+        None,
+    );
+    let cd2 = clean_env2.as_bundle().validate().unwrap();
+    let bad_deploy_disc = wrela_policy::fleet::FleetDiscoveryRecord {
+        entry: wrela_policy::fleet::FleetDedupEntry {
+            content_digest: cd2,
+            first_lease_id: "l-tight".into(),
+            first_worker_id: "w-tight".into(),
+            first_owner_id: "o-tight".into(),
+            recorded_at_unix: TEST_BASE_UNIX,
+            duplicate_count: 0,
+            scope: bad_deploy_scope,
+            pure_proposal: clean_env2.proposal.strip_non_authoritative_metadata(),
+            quarantined_path: "/q/tight.json".into(),
+        },
+        envelope: clean_env2,
+    };
+    assert_eq!(
+        inst_tight
+            .verify_and_admit_discovery(&bad_deploy_disc, &tight_gw)
+            .unwrap_err()
+            .boundary(),
+        FleetRejectionBoundary::LocalScopeMismatch
+    );
+    // Construct an InstallationActivePin whose InstallRecord points to a different target_digest!
+    let bad_target_head = write_cas_head(
+        &tight_cas,
+        &inst_tight.active_pin().head_slot,
+        sha256(b"wrong-target-receipt-digest"),
+        None,
+        fixtures.core_kernel_id,
+    );
+    let mut bad_pin = inst_tight.active_pin().clone();
+    bad_pin.expected_install_record_digest = bad_target_head;
+    assert_eq!(
+        IndependentInstallation::open(inst_tight.policy().clone(), tight_cas, bad_pin)
+            .err()
+            .expect("InstallRecord target_digest != pinned_receipt_id must fail closed")
+            .boundary(),
+        FleetRejectionBoundary::LocalReceiptVerification
+    );
+
+    server.shutdown();
 }

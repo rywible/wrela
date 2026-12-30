@@ -441,6 +441,37 @@
         "fencing_epoch": 1,
         "content_digest": "ae32cf54aa3494ec496febcacfc77e1de8dd406ef801f9db8746c401226a951d"
       }
+    },
+    {
+      "id": "neg_lease_excessive_range_span",
+      "expected_first_rejection_boundary": "lease_format",
+      "expected_error_substring": "exceeds maximum 1000000",
+      "lease": {
+        "schema_kind": "wrela.fleet.search_range_lease",
+        "schema_version": 1,
+        "lease_id": "fleet-coord-lease-000001",
+        "owner_id": "inst-alpha",
+        "worker_id": "worker-1",
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "generation_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_name": "rv64im",
+        "range_start": 0,
+        "range_end": 1000001,
+        "seed": 1001,
+        "scope_digest": "6fcae35c6064915c472417c165a8677d70b9076939827ad6962fe1ac6080b8db",
+        "quota_reservation": {
+          "compute_units": 100,
+          "verification_credits": 25,
+          "max_wall_ms": 30000,
+          "max_memory_kib": 262144,
+          "max_output_bytes": 1048576,
+          "max_retries": 2
+        },
+        "issued_at_unix": 1700000000,
+        "expires_at_unix": 1700000060,
+        "fencing_epoch": 1,
+        "content_digest": "ae32cf54aa3494ec496febcacfc77e1de8dd406ef801f9db8746c401226a951d"
+      }
     }
   ],
   "negative_scope_vectors": [

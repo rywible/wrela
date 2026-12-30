@@ -20,7 +20,8 @@ use std::fs;
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use wrela_admit::cas::{
     CasStore, ChecksummedHead, HeadSlot, InstallRecord, atomic_write,
@@ -28,12 +29,13 @@ use wrela_admit::cas::{
 };
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::CoreKernelId;
-use wrela_admit::sha256::{BehaviorId, Digest};
+use wrela_admit::sha256::{BehaviorId, Digest, Hasher, sha256};
 
 use crate::fleet::anti_dos::PreWorkProposalEnvelope;
 use crate::fleet::coordinator::{
     FLEET_WIRE_MAGIC, FleetDedupEntry, FleetProposalSubmission, FleetResultVerdict,
-    FleetStatusSnapshot, LeaseIssueRequest, ReconcileSummary, read_wfl1_response, write_wfl1_frame,
+    FleetStatusSnapshot, LeaseIssueRequest, ReconcileSummary, compute_wfl1_request_mac,
+    now_unix_secs, read_wfl1_response, write_wfl1_frame,
 };
 use crate::fleet::lease::{LeaseScope, ProfileExportMode, SearchRangeLease};
 use crate::fleet::{FleetError, FleetRejectionBoundary, validate_fleet_id};
@@ -46,6 +48,26 @@ pub const WORKER_STORE_SCHEMA_KIND: &str = "wrela.fleet.worker_local_store";
 pub const WORKER_STORE_SCHEMA_VERSION: u64 = 1;
 pub const LOOPBACK_TIMING_SCOPE_LABEL: &str = "loopback_local_only_not_wan_performance";
 pub const MAX_CLIENT_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+
+static NEXT_WFL1_NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn generate_wfl1_nonce(owner_id: &str, worker_id: &str, op: &str) -> String {
+    let seq = NEXT_WFL1_NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0u128, |d| d.as_nanos());
+    let mut h = Hasher::new();
+    h.update_domain("wrela.fleet.wfl1.nonce.v1");
+    h.update(&pid.to_be_bytes());
+    h.update(&seq.to_be_bytes());
+    h.update(&nanos.to_be_bytes());
+    h.update_len_prefixed(owner_id.as_bytes());
+    h.update_len_prefixed(worker_id.as_bytes());
+    h.update_len_prefixed(op.as_bytes());
+    let hex = h.finalize().to_hex();
+    format!("n{seq}-{}", &hex[..32])
+}
 
 // ---------------------------------------------------------------------------
 // Isolated Worker Local Spend & Crash-Safe Job Store
@@ -92,6 +114,8 @@ pub struct WorkerLocalSpendState {
     pub spent_compute_units: u64,
     pub emitted_proposals: u64,
     pub spent_wall_ms: u64,
+    pub active_lease_spent_compute_units: u64,
+    pub active_lease_spent_wall_ms: u64,
     pub leases_acquired: u64,
     pub leases_submitted: u64,
     pub halted_due_to_local_limit: u64,
@@ -108,6 +132,8 @@ impl WorkerLocalSpendState {
             spent_compute_units: 0,
             emitted_proposals: 0,
             spent_wall_ms: 0,
+            active_lease_spent_compute_units: 0,
+            active_lease_spent_wall_ms: 0,
             leases_acquired: 0,
             leases_submitted: 0,
             halted_due_to_local_limit: 0,
@@ -132,6 +158,14 @@ impl WorkerLocalSpendState {
             ),
             ("emitted_proposals", JsonValue::Uint(self.emitted_proposals)),
             ("spent_wall_ms", JsonValue::Uint(self.spent_wall_ms)),
+            (
+                "active_lease_spent_compute_units",
+                JsonValue::Uint(self.active_lease_spent_compute_units),
+            ),
+            (
+                "active_lease_spent_wall_ms",
+                JsonValue::Uint(self.active_lease_spent_wall_ms),
+            ),
             ("leases_acquired", JsonValue::Uint(self.leases_acquired)),
             ("leases_submitted", JsonValue::Uint(self.leases_submitted)),
             (
@@ -176,6 +210,18 @@ impl WorkerLocalSpendState {
             None | Some(JsonValue::Null) => None,
             Some(v) => Some(SearchRangeLease::from_json(v)?),
         };
+        let active_lease_spent_compute_units = match val.get("active_lease_spent_compute_units") {
+            None | Some(JsonValue::Null) => 0,
+            Some(v) => v.as_u64().ok_or_else(|| {
+                FleetError::CorruptState("active_lease_spent_compute_units must be u64".into())
+            })?,
+        };
+        let active_lease_spent_wall_ms = match val.get("active_lease_spent_wall_ms") {
+            None | Some(JsonValue::Null) => 0,
+            Some(v) => v.as_u64().ok_or_else(|| {
+                FleetError::CorruptState("active_lease_spent_wall_ms must be u64".into())
+            })?,
+        };
         Ok(Self {
             worker_id: val
                 .req_str("worker_id")
@@ -194,6 +240,8 @@ impl WorkerLocalSpendState {
             spent_wall_ms: val
                 .req_u64("spent_wall_ms")
                 .map_err(FleetError::CorruptState)?,
+            active_lease_spent_compute_units,
+            active_lease_spent_wall_ms,
             leases_acquired: val
                 .req_u64("leases_acquired")
                 .map_err(FleetError::CorruptState)?,
@@ -371,37 +419,126 @@ impl WorkerTcpClient {
         Ok(stream)
     }
 
-    fn header_bytes_with_cred(&self, op: &str, cred: Digest) -> Vec<u8> {
+    fn header_bytes_with_hmac(
+        &self,
+        op: &str,
+        auth_key: Digest,
+        nonce: &str,
+        timestamp_unix: u64,
+        body_sha256: Digest,
+    ) -> Vec<u8> {
+        let auth_mac = compute_wfl1_request_mac(
+            auth_key,
+            op,
+            &self.owner_id,
+            &self.worker_id,
+            nonce,
+            timestamp_unix,
+            body_sha256,
+        );
         JsonValue::object(vec![
             ("op", JsonValue::from(op)),
             ("owner_id", JsonValue::from(self.owner_id.as_str())),
             ("worker_id", JsonValue::from(self.worker_id.as_str())),
-            ("credential_digest", JsonValue::Str(cred.to_hex())),
+            ("nonce", JsonValue::from(nonce)),
+            ("timestamp_unix", JsonValue::Uint(timestamp_unix)),
+            ("body_sha256", JsonValue::Str(body_sha256.to_hex())),
+            ("auth_mac", JsonValue::Str(auth_mac.to_hex())),
         ])
         .to_canonical_string()
         .into_bytes()
+    }
+
+    /// Builds a complete HMAC-authenticated `WFL1` frame with explicit nonce and timestamp
+    /// (never transmits raw `credential_digest` on the wire).
+    pub fn build_signed_wfl1_frame_at(
+        &self,
+        op: &str,
+        body_bytes: &[u8],
+        nonce: &str,
+        timestamp_unix: u64,
+    ) -> Result<Vec<u8>, FleetError> {
+        self.build_signed_wfl1_frame_with_key(
+            op,
+            body_bytes,
+            self.credential_digest,
+            nonce,
+            timestamp_unix,
+        )
+    }
+
+    fn build_signed_wfl1_frame_with_key(
+        &self,
+        op: &str,
+        body_bytes: &[u8],
+        auth_key: Digest,
+        nonce: &str,
+        timestamp_unix: u64,
+    ) -> Result<Vec<u8>, FleetError> {
+        let body_sha = sha256(body_bytes);
+        let header = self.header_bytes_with_hmac(op, auth_key, nonce, timestamp_unix, body_sha);
+        let hlen = u32::try_from(header.len())
+            .map_err(|_| FleetError::TransportFraming("header exceeds u32".into()))?;
+        let blen = u32::try_from(body_bytes.len())
+            .map_err(|_| FleetError::TransportFraming("body exceeds u32".into()))?;
+        let mut frame = Vec::with_capacity(12 + header.len() + body_bytes.len());
+        frame.extend_from_slice(&FLEET_WIRE_MAGIC);
+        frame.extend_from_slice(&hlen.to_be_bytes());
+        frame.extend_from_slice(&blen.to_be_bytes());
+        frame.extend_from_slice(&header);
+        frame.extend_from_slice(body_bytes);
+        Ok(frame)
+    }
+
+    /// Builds a complete fresh HMAC-authenticated `WFL1` wire frame (useful for live wire
+    /// capture and replay-protection verification).
+    pub fn build_signed_wfl1_frame(
+        &self,
+        op: &str,
+        body_bytes: &[u8],
+    ) -> Result<Vec<u8>, FleetError> {
+        let nonce = generate_wfl1_nonce(&self.owner_id, &self.worker_id, op);
+        let ts = now_unix_secs();
+        self.build_signed_wfl1_frame_at(op, body_bytes, &nonce, ts)
+    }
+
+    /// Sends pre-built or captured raw `WFL1` wire bytes over loopback TCP and parses the
+    /// framed coordinator response.
+    pub fn send_raw_wire_bytes(&self, raw_frame: &[u8]) -> Result<JsonValue, FleetError> {
+        let mut stream = self.connect()?;
+        stream
+            .write_all(raw_frame)
+            .map_err(|e| FleetError::TransportFraming(e.to_string()))?;
+        stream
+            .flush()
+            .map_err(|e| FleetError::TransportFraming(e.to_string()))?;
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        read_wfl1_response(&mut stream, MAX_CLIENT_RESPONSE_BYTES, self.io_timeout)
     }
 
     fn send_rpc_with_cred(
         &self,
         op: &str,
         body_bytes: &[u8],
-        cred: Digest,
+        auth_key: Digest,
     ) -> Result<JsonValue, FleetError> {
         let mut stream = self.connect()?;
-        let header = self.header_bytes_with_cred(op, cred);
+        let nonce = generate_wfl1_nonce(&self.owner_id, &self.worker_id, op);
+        let ts = now_unix_secs();
+        let body_sha = sha256(body_bytes);
+        let header = self.header_bytes_with_hmac(op, auth_key, &nonce, ts, body_sha);
         write_wfl1_frame(&mut stream, &header, body_bytes)?;
         let _ = stream.shutdown(std::net::Shutdown::Write);
-        read_wfl1_response(&mut stream, MAX_CLIENT_RESPONSE_BYTES)
+        read_wfl1_response(&mut stream, MAX_CLIENT_RESPONSE_BYTES, self.io_timeout)
     }
 
-    /// Sends raw wire bytes under this worker's authenticated header (used for both normal
-    /// RPCs and adversarial framing/complexity tests).
+    /// Sends raw wire bytes under this worker's HMAC-authenticated header (used for both
+    /// normal RPCs and adversarial framing/complexity tests).
     pub fn send_raw_framed(&self, op: &str, body_bytes: &[u8]) -> Result<JsonValue, FleetError> {
         self.send_rpc_with_cred(op, body_bytes, self.credential_digest)
     }
 
-    /// Sends ONLY the 12-byte `WFL1` prefix + small authenticated header declaring an
+    /// Sends ONLY the 12-byte `WFL1` prefix + small HMAC-authenticated header declaring an
     /// oversized `body_len` without streaming gigabytes of junk, proving the coordinator
     /// rejects BEFORE allocating `body_len` bytes!
     pub fn send_oversized_length_attack(
@@ -410,7 +547,10 @@ impl WorkerTcpClient {
         declared_body_len: u32,
     ) -> Result<JsonValue, FleetError> {
         let mut stream = self.connect()?;
-        let header = self.header_bytes_with_cred(op, self.credential_digest);
+        let nonce = generate_wfl1_nonce(&self.owner_id, &self.worker_id, op);
+        let ts = now_unix_secs();
+        let header =
+            self.header_bytes_with_hmac(op, self.credential_digest, &nonce, ts, sha256(b""));
         let hlen = u32::try_from(header.len())
             .map_err(|_| FleetError::TransportFraming("header exceeds u32".into()))?;
         let mut prefix = [0u8; 12];
@@ -427,7 +567,7 @@ impl WorkerTcpClient {
             .flush()
             .map_err(|e| FleetError::TransportFraming(e.to_string()))?;
         let _ = stream.shutdown(std::net::Shutdown::Write);
-        read_wfl1_response(&mut stream, MAX_CLIENT_RESPONSE_BYTES)
+        read_wfl1_response(&mut stream, MAX_CLIENT_RESPONSE_BYTES, self.io_timeout)
     }
 
     pub fn request_lease(&self, req: &LeaseIssueRequest) -> Result<SearchRangeLease, FleetError> {
@@ -711,7 +851,7 @@ impl IsolatedWorkerNode {
     }
 
     /// Requests a disjoint expiring lease over loopback TCP and persists it in this worker's
-    /// independent job store. Refuses if local spend ceiling is already exhausted!
+    /// independent job store. Refuses if any local spend ceiling is already exhausted!
     pub fn acquire_lease(
         &mut self,
         req: &LeaseIssueRequest,
@@ -724,6 +864,26 @@ impl IsolatedWorkerNode {
                 worker_id: self.config.worker_id.clone(),
                 spent_units: self.state.spent_compute_units,
                 limit_units: self.config.local_spend.max_local_compute_units,
+            });
+        }
+        if self.state.emitted_proposals >= self.config.local_spend.max_local_proposals {
+            self.state.halted_due_to_local_limit =
+                self.state.halted_due_to_local_limit.saturating_add(1);
+            self.store.save(&self.state)?;
+            return Err(FleetError::LocalSpendLimitExceeded {
+                worker_id: self.config.worker_id.clone(),
+                spent_units: self.state.emitted_proposals,
+                limit_units: self.config.local_spend.max_local_proposals,
+            });
+        }
+        if self.state.spent_wall_ms >= self.config.local_spend.max_local_wall_ms {
+            self.state.halted_due_to_local_limit =
+                self.state.halted_due_to_local_limit.saturating_add(1);
+            self.store.save(&self.state)?;
+            return Err(FleetError::LocalSpendLimitExceeded {
+                worker_id: self.config.worker_id.clone(),
+                spent_units: self.state.spent_wall_ms,
+                limit_units: self.config.local_spend.max_local_wall_ms,
             });
         }
         let lease = self.client.request_lease(req)?;
@@ -743,15 +903,18 @@ impl IsolatedWorkerNode {
         }
         self.state.last_fencing_epoch_seen = lease.fencing_epoch;
         self.state.leases_acquired = self.state.leases_acquired.saturating_add(1);
+        self.state.active_lease_spent_compute_units = 0;
+        self.state.active_lease_spent_wall_ms = 0;
         self.state.active_lease = Some(lease.clone());
         self.store.save(&self.state)?;
         Ok(lease)
     }
 
     /// Executes one bounded unit of local search work against the active lease, strictly
-    /// enforcing BOTH local lease expiry (`now_unix >= lease.expires_at_unix`) AND local
-    /// spend limits (`spent + step_units <= max_local_compute_units`, `<= lease.quota_reservation.compute_units`)
-    /// even when disconnected from a killed coordinator!
+    /// enforcing BOTH local lease expiry (`now_unix >= lease.expires_at_unix`) AND local +
+    /// per-lease spend limits (`spent + step_units <= max_local_compute_units`,
+    /// `<= lease.quota_reservation.compute_units`, `spent_wall_ms <= max_local_wall_ms`,
+    /// and `<= lease.quota_reservation.max_wall_ms`) even when disconnected from a killed coordinator!
     pub fn execute_bounded_local_step(
         &mut self,
         step_compute_units: u64,
@@ -771,6 +934,8 @@ impl IsolatedWorkerNode {
             self.state.halted_due_to_lease_expiry =
                 self.state.halted_due_to_lease_expiry.saturating_add(1);
             self.state.active_lease = None;
+            self.state.active_lease_spent_compute_units = 0;
+            self.state.active_lease_spent_wall_ms = 0;
             self.store.save(&self.state)?;
             return Err(FleetError::LeaseExpired {
                 lease_id: lease.lease_id,
@@ -786,6 +951,8 @@ impl IsolatedWorkerNode {
             self.state.halted_due_to_local_limit =
                 self.state.halted_due_to_local_limit.saturating_add(1);
             self.state.active_lease = None;
+            self.state.active_lease_spent_compute_units = 0;
+            self.state.active_lease_spent_wall_ms = 0;
             self.store.save(&self.state)?;
             return Err(FleetError::LocalSpendLimitExceeded {
                 worker_id: self.config.worker_id.clone(),
@@ -793,11 +960,30 @@ impl IsolatedWorkerNode {
                 limit_units: self.config.local_spend.max_local_compute_units,
             });
         }
+        let next_lease_compute = self
+            .state
+            .active_lease_spent_compute_units
+            .saturating_add(step_compute_units);
+        if next_lease_compute > lease.quota_reservation.compute_units {
+            self.state.halted_due_to_local_limit =
+                self.state.halted_due_to_local_limit.saturating_add(1);
+            self.state.active_lease = None;
+            self.state.active_lease_spent_compute_units = 0;
+            self.state.active_lease_spent_wall_ms = 0;
+            self.store.save(&self.state)?;
+            return Err(FleetError::LocalSpendLimitExceeded {
+                worker_id: self.config.worker_id.clone(),
+                spent_units: next_lease_compute,
+                limit_units: lease.quota_reservation.compute_units,
+            });
+        }
         let next_wall = self.state.spent_wall_ms.saturating_add(step_wall_ms);
         if next_wall > self.config.local_spend.max_local_wall_ms {
             self.state.halted_due_to_local_limit =
                 self.state.halted_due_to_local_limit.saturating_add(1);
             self.state.active_lease = None;
+            self.state.active_lease_spent_compute_units = 0;
+            self.state.active_lease_spent_wall_ms = 0;
             self.store.save(&self.state)?;
             return Err(FleetError::LocalSpendLimitExceeded {
                 worker_id: self.config.worker_id.clone(),
@@ -805,14 +991,33 @@ impl IsolatedWorkerNode {
                 limit_units: self.config.local_spend.max_local_wall_ms,
             });
         }
+        let next_lease_wall = self
+            .state
+            .active_lease_spent_wall_ms
+            .saturating_add(step_wall_ms);
+        if next_lease_wall > lease.quota_reservation.max_wall_ms {
+            self.state.halted_due_to_local_limit =
+                self.state.halted_due_to_local_limit.saturating_add(1);
+            self.state.active_lease = None;
+            self.state.active_lease_spent_compute_units = 0;
+            self.state.active_lease_spent_wall_ms = 0;
+            self.store.save(&self.state)?;
+            return Err(FleetError::LocalSpendLimitExceeded {
+                worker_id: self.config.worker_id.clone(),
+                spent_units: next_lease_wall,
+                limit_units: lease.quota_reservation.max_wall_ms,
+            });
+        }
         self.state.spent_compute_units = next_compute;
         self.state.spent_wall_ms = next_wall;
+        self.state.active_lease_spent_compute_units = next_lease_compute;
+        self.state.active_lease_spent_wall_ms = next_lease_wall;
         self.store.save(&self.state)?;
         Ok(())
     }
 
     /// Submits a proposal (or empty search completion) for the currently held lease over
-    /// real loopback TCP.
+    /// real loopback TCP, enforcing local proposal/spend caps and per-lease resource bounds.
     pub fn submit_lease_result(
         &mut self,
         lease: &SearchRangeLease,
@@ -820,6 +1025,54 @@ impl IsolatedWorkerNode {
         actual_verification_credits: u64,
         envelope: Option<PreWorkProposalEnvelope>,
     ) -> Result<FleetResultVerdict, FleetError> {
+        if actual_compute_units > lease.quota_reservation.compute_units {
+            self.state.halted_due_to_local_limit =
+                self.state.halted_due_to_local_limit.saturating_add(1);
+            self.store.save(&self.state)?;
+            return Err(FleetError::LocalSpendLimitExceeded {
+                worker_id: self.config.worker_id.clone(),
+                spent_units: actual_compute_units,
+                limit_units: lease.quota_reservation.compute_units,
+            });
+        }
+        if let Some(ref env) = envelope {
+            let next_proposals = self.state.emitted_proposals.saturating_add(1);
+            if next_proposals > self.config.local_spend.max_local_proposals {
+                self.state.halted_due_to_local_limit =
+                    self.state.halted_due_to_local_limit.saturating_add(1);
+                self.state.active_lease = None;
+                self.state.active_lease_spent_compute_units = 0;
+                self.state.active_lease_spent_wall_ms = 0;
+                self.store.save(&self.state)?;
+                return Err(FleetError::LocalSpendLimitExceeded {
+                    worker_id: self.config.worker_id.clone(),
+                    spent_units: next_proposals,
+                    limit_units: self.config.local_spend.max_local_proposals,
+                });
+            }
+            let out_bytes = env.actual_decoded_bytes().max(env.complexity.decoded_bytes);
+            if out_bytes > lease.quota_reservation.max_output_bytes {
+                return Err(FleetError::PreWorkPayloadLimit {
+                    limit_name: "lease_max_output_bytes".into(),
+                    observed: out_bytes,
+                    limit: lease.quota_reservation.max_output_bytes,
+                });
+            }
+            if env.complexity.estimated_wall_ms > lease.quota_reservation.max_wall_ms {
+                return Err(FleetError::PreWorkComplexityLimit {
+                    limit_name: "lease_max_wall_ms".into(),
+                    observed: env.complexity.estimated_wall_ms,
+                    limit: lease.quota_reservation.max_wall_ms,
+                });
+            }
+            if env.complexity.estimated_memory_kib > lease.quota_reservation.max_memory_kib {
+                return Err(FleetError::PreWorkComplexityLimit {
+                    limit_name: "lease_max_memory_kib".into(),
+                    observed: env.complexity.estimated_memory_kib,
+                    limit: lease.quota_reservation.max_memory_kib,
+                });
+            }
+        }
         let sub = FleetProposalSubmission {
             lease_id: lease.lease_id.clone(),
             fencing_epoch: lease.fencing_epoch,
@@ -847,6 +1100,8 @@ impl IsolatedWorkerNode {
             .is_some_and(|l| l.lease_id == lease.lease_id)
         {
             self.state.active_lease = None;
+            self.state.active_lease_spent_compute_units = 0;
+            self.state.active_lease_spent_wall_ms = 0;
         }
         self.store.save(&self.state)?;
         Ok(verdict)
@@ -915,7 +1170,17 @@ impl ProfilePrivacyGuard {
                 "fleet discovery must strip worker attribution/transcript metadata before cross-installation transport".into(),
             ));
         }
-        let json_str = discovery.envelope.to_json()?.to_canonical_string();
+        let env_json = discovery.envelope.to_json()?;
+        let entry_json = discovery.entry.to_json()?;
+        if json_contains_any_canary(&env_json, &self.forbidden_secret_canaries)
+            || json_contains_any_canary(&entry_json, &self.forbidden_secret_canaries)
+        {
+            return Err(FleetError::ProfilePrivacyViolation(
+                "detected forbidden production secret/profile canary inside fleet discovery JSON leaf"
+                    .into(),
+            ));
+        }
+        let json_str = env_json.to_canonical_string();
         for canary in &self.forbidden_secret_canaries {
             if !canary.is_empty()
                 && (json_str.contains(canary.as_str())
@@ -938,6 +1203,45 @@ impl ProfilePrivacyGuard {
         }
         Ok(())
     }
+}
+
+/// Stack-safe iterative scan over all unescaped JSON string leaves and object keys so
+/// JSON escape sequences (`\"`, `\\`, `\n`, `\uXXXX`) cannot hide forbidden secret canaries.
+fn json_contains_any_canary(val: &JsonValue, canaries: &[String]) -> bool {
+    if canaries.iter().all(String::is_empty) {
+        return false;
+    }
+    let mut stack = vec![val];
+    while let Some(cur) = stack.pop() {
+        match cur {
+            JsonValue::Str(s) => {
+                if canaries
+                    .iter()
+                    .any(|c| !c.is_empty() && s.contains(c.as_str()))
+                {
+                    return true;
+                }
+            }
+            JsonValue::Array(items) => {
+                for item in items {
+                    stack.push(item);
+                }
+            }
+            JsonValue::Object(entries) => {
+                for (k, v) in entries {
+                    if canaries
+                        .iter()
+                        .any(|c| !c.is_empty() && k.contains(c.as_str()))
+                    {
+                        return true;
+                    }
+                    stack.push(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Independently administered installation policy.
@@ -1109,6 +1413,12 @@ impl IndependentInstallation {
                 install_rec.core_kernel_id, self.policy.expected_core_kernel_id
             )));
         }
+        if install_rec.target_digest != self.active_pin.pinned_receipt_id {
+            return Err(FleetError::LocalReceiptVerification(format!(
+                "pinned InstallRecord target_digest {} != pinned_receipt_id {}",
+                install_rec.target_digest, self.active_pin.pinned_receipt_id
+            )));
+        }
         let admitted = AdmittedCandidateRef::from_verified_cas_receipt(
             &self.cas,
             self.active_pin.pinned_receipt_id,
@@ -1183,12 +1493,18 @@ impl IndependentInstallation {
             )));
         }
 
-        // Cross-check proposal against scope.
+        // Cross-check proposal against scope (including memory_mode, plan_kind, deploy_id, kernel).
         let prop = &discovery.envelope.proposal;
         if prop.behavior_id != scope.behavior_id
             || prop.spec_digest != scope.spec_digest
             || prop.target_name != scope.target_name
             || prop.target_id != scope.target_id
+            || prop.memory_mode != scope.memory_mode
+            || prop.plan_kind != scope.plan_kind
+            || prop.deploy_id != scope.deploy_id
+            || prop
+                .core_kernel_id
+                .is_some_and(|kid| kid != scope.core_kernel_id)
         {
             return Err(FleetError::LocalScopeMismatch(
                 "discovery proposal does not match declared LeaseScope".into(),
@@ -1266,9 +1582,14 @@ impl IndependentInstallation {
         }
         if verified_live.artifact_sha256() != prop.candidate_artifact_sha256
             || verified_live.behavior_id() != prop.behavior_id
+            || verified_live.target_id() != prop.target_id
+            || verified_live.memory_mode() != prop.memory_mode
+            || verified_live.plan_kind() != prop.plan_kind
+            || verified_live.deploy_id() != prop.deploy_id
         {
             return Err(FleetError::LocalReceiptVerification(
-                "local receipt artifact/behavior does not match proposal".into(),
+                "local receipt artifact/behavior/target/mode/plan/deploy does not match proposal"
+                    .into(),
             ));
         }
 

@@ -937,7 +937,7 @@ impl RangePartitioner {
     }
 
     /// Allocates the next strictly disjoint half-open range `[start, end)` of width `width`,
-    /// advancing the partition cursor only after verifying zero overlap with active leases.
+    /// cleanly advancing past any active overlapping intervals before updating the cursor.
     pub fn allocate_next_disjoint(
         &mut self,
         key: &RangePartitionKey,
@@ -949,7 +949,26 @@ impl RangePartitioner {
                 "requested range width {width} outside valid range 1..={MAX_LEASE_RANGE_SPAN}"
             )));
         }
-        let start = self.cursor_for(key);
+        let mut active_intervals: Vec<(u64, u64)> = active_leases
+            .values()
+            .filter(|rec| rec.lifecycle.is_active() && rec.lease.partition_key() == *key)
+            .map(|rec| (rec.lease.range_start, rec.lease.range_end))
+            .collect();
+        active_intervals.sort_unstable();
+
+        let mut start = self.cursor_for(key);
+        for (iv_start, iv_end) in active_intervals {
+            let end = start.checked_add(width).ok_or_else(|| {
+                FleetError::LeaseFormat("search range cursor overflowed u64".into())
+            })?;
+            if iv_end <= start {
+                continue;
+            }
+            if iv_start >= end {
+                break;
+            }
+            start = iv_end;
+        }
         let end = start
             .checked_add(width)
             .ok_or_else(|| FleetError::LeaseFormat("search range cursor overflowed u64".into()))?;
@@ -959,7 +978,8 @@ impl RangePartitioner {
     }
 
     /// Verifies an explicit range `[start, end)` is strictly disjoint from all currently
-    /// active leases for `key` (and advances the high-water cursor if `end > cursor`).
+    /// active leases for `key`. Only advances the sequential cursor when `start == cur` so
+    /// arbitrary high explicit ranges (e.g. `u64::MAX`) can never poison auto-partitioning.
     pub fn reserve_explicit_disjoint(
         &mut self,
         key: &RangePartitionKey,
@@ -974,7 +994,7 @@ impl RangePartitioner {
         }
         Self::verify_disjoint_from_active(key, start, end, active_leases)?;
         let cur = self.cursor_for(key);
-        if end > cur {
+        if start == cur {
             self.next_cursor_by_key.insert(key.clone(), end);
         }
         Ok(())

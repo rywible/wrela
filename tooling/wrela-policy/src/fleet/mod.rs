@@ -18,19 +18,22 @@ pub mod worker_client;
 
 pub use anti_dos::{
     ANTI_DOS_POLICY_DOMAIN, AntiDosConfig, AntiDosGate, AntiDosMetricsSnapshot,
-    MAX_QUARANTINE_FILES_DEFAULT, OwnerQuotaSnapshot, PreWorkProposalEnvelope,
-    ProposalComplexityMetrics, QUARANTINE_MANIFEST_TYPE, QuarantineConfig, QuarantineReceipt,
-    QuarantineStore, QuotaChargeRecord, WorkerQuotaSnapshot, inspect_json_complexity,
-    precheck_raw_json_bounds,
+    MAX_QUARANTINE_FILES_DEFAULT, MAX_RAW_JSON_ELEMENTS, OwnerQuotaSnapshot,
+    PreWorkProposalEnvelope, ProposalComplexityMetrics, QUARANTINE_MANIFEST_TYPE, QuarantineConfig,
+    QuarantineReceipt, QuarantineStore, QuotaChargeRecord, WorkerQuotaSnapshot,
+    inspect_json_complexity, precheck_raw_json_bounds, precheck_raw_json_bounds_with_elements,
 };
 pub use coordinator::{
     COORDINATOR_STATE_SCHEMA_KIND as FLEET_COORDINATOR_STATE_SCHEMA_KIND,
-    COORDINATOR_STATE_SCHEMA_VERSION as FLEET_COORDINATOR_STATE_SCHEMA_VERSION, FLEET_WIRE_MAGIC,
+    COORDINATOR_STATE_SCHEMA_VERSION as FLEET_COORDINATOR_STATE_SCHEMA_VERSION,
+    DEFAULT_BODY_READ_DEADLINE_MS, DEFAULT_PRE_AUTH_DEADLINE_MS, FLEET_WIRE_MAGIC,
     FleetCoordinatorConfig, FleetCoordinatorMetrics, FleetCoordinatorStore, FleetDedupEntry,
     FleetGlobalAllowance, FleetProposalSubmission, FleetResultVerdict, FleetRpcErrorResponse,
     FleetStatusSnapshot, FleetTcpServer, FleetTcpServerHandle, LeaseIssueRequest,
+    MAX_PER_WORKER_TCP_CONNECTIONS, MAX_UNAUTHENTICATED_TCP_CONNECTIONS,
     PersistedFleetCoordinatorState, PrivateFleetCoordinator, ReconcileSummary,
-    RegisteredWorkerCredential, derive_worker_credential_digest,
+    RegisteredWorkerCredential, WFL1_AUTH_MAC_DOMAIN, WFL1_MAX_CLOCK_SKEW_SECS,
+    compute_wfl1_request_mac, derive_worker_credential_digest,
 };
 pub use lease::{
     CreditReservation, LeaseLifecycle, LeaseRecord, LeaseScope, MAX_LEASE_RANGE_SPAN,

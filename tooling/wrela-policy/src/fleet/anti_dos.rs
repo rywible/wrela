@@ -37,6 +37,7 @@ pub const QUARANTINE_SCHEMA_VERSION: u64 = 1;
 pub const MAX_QUARANTINE_FILES_DEFAULT: usize = 2048;
 pub const MAX_CHARGE_LOG_ENTRIES: usize = 1024;
 pub const MAX_AST_INSPECT_NODES: u64 = 100_000;
+pub const MAX_RAW_JSON_ELEMENTS: u64 = 4_096;
 
 /// Strict pre-work anti-DoS bounds enforced BEFORE any expensive parsing, expansion,
 /// elaboration, or verification work.
@@ -45,6 +46,10 @@ pub struct AntiDosConfig {
     pub rate_window_secs: u64,
     pub owner_max_requests_per_window: u64,
     pub worker_max_requests_per_window: u64,
+    pub max_active_leases_per_owner: usize,
+    pub max_active_leases_per_worker: usize,
+    pub max_reserved_compute_units_per_owner: u64,
+    pub max_reserved_compute_units_per_worker: u64,
     pub max_wire_frame_bytes: u64,
     pub max_decoded_payload_bytes: u64,
     pub max_expanded_payload_bytes: u64,
@@ -72,6 +77,10 @@ impl Default for AntiDosConfig {
             rate_window_secs: 60,
             owner_max_requests_per_window: 64,
             worker_max_requests_per_window: 32,
+            max_active_leases_per_owner: 8,
+            max_active_leases_per_worker: 4,
+            max_reserved_compute_units_per_owner: 1_000,
+            max_reserved_compute_units_per_worker: 500,
             max_wire_frame_bytes: 2 * 1024 * 1024,
             max_decoded_payload_bytes: 1024 * 1024,
             max_expanded_payload_bytes: 4 * 1024 * 1024,
@@ -100,6 +109,10 @@ impl AntiDosConfig {
         if self.rate_window_secs == 0
             || self.owner_max_requests_per_window == 0
             || self.worker_max_requests_per_window == 0
+            || self.max_active_leases_per_owner == 0
+            || self.max_active_leases_per_worker == 0
+            || self.max_reserved_compute_units_per_owner == 0
+            || self.max_reserved_compute_units_per_worker == 0
             || self.max_wire_frame_bytes == 0
             || self.max_decoded_payload_bytes == 0
             || self.max_expanded_payload_bytes == 0
@@ -121,6 +134,17 @@ impl AntiDosConfig {
         {
             return Err(FleetError::LeaseFormat(
                 "all AntiDosConfig numeric limits (except max_retries_per_proposal) must be >= 1"
+                    .into(),
+            ));
+        }
+        if self.max_active_leases_per_owner < self.max_active_leases_per_worker {
+            return Err(FleetError::LeaseFormat(
+                "max_active_leases_per_owner must be >= max_active_leases_per_worker".into(),
+            ));
+        }
+        if self.max_reserved_compute_units_per_owner < self.max_reserved_compute_units_per_worker {
+            return Err(FleetError::LeaseFormat(
+                "max_reserved_compute_units_per_owner must be >= max_reserved_compute_units_per_worker"
                     .into(),
             ));
         }
@@ -171,6 +195,22 @@ impl AntiDosConfig {
             (
                 "worker_max_requests_per_window",
                 JsonValue::Uint(self.worker_max_requests_per_window),
+            ),
+            (
+                "max_active_leases_per_owner",
+                JsonValue::from(self.max_active_leases_per_owner),
+            ),
+            (
+                "max_active_leases_per_worker",
+                JsonValue::from(self.max_active_leases_per_worker),
+            ),
+            (
+                "max_reserved_compute_units_per_owner",
+                JsonValue::Uint(self.max_reserved_compute_units_per_owner),
+            ),
+            (
+                "max_reserved_compute_units_per_worker",
+                JsonValue::Uint(self.max_reserved_compute_units_per_worker),
             ),
             (
                 "max_wire_frame_bytes",
@@ -252,6 +292,26 @@ impl AntiDosConfig {
                 .map_err(FleetError::CorruptState)?,
             worker_max_requests_per_window: val
                 .req_u64("worker_max_requests_per_window")
+                .map_err(FleetError::CorruptState)?,
+            max_active_leases_per_owner: usize::try_from(
+                val.req_u64("max_active_leases_per_owner")
+                    .map_err(FleetError::CorruptState)?,
+            )
+            .map_err(|_| {
+                FleetError::CorruptState("max_active_leases_per_owner exceeds usize".into())
+            })?,
+            max_active_leases_per_worker: usize::try_from(
+                val.req_u64("max_active_leases_per_worker")
+                    .map_err(FleetError::CorruptState)?,
+            )
+            .map_err(|_| {
+                FleetError::CorruptState("max_active_leases_per_worker exceeds usize".into())
+            })?,
+            max_reserved_compute_units_per_owner: val
+                .req_u64("max_reserved_compute_units_per_owner")
+                .map_err(FleetError::CorruptState)?,
+            max_reserved_compute_units_per_worker: val
+                .req_u64("max_reserved_compute_units_per_worker")
                 .map_err(FleetError::CorruptState)?,
             max_wire_frame_bytes: val
                 .req_u64("max_wire_frame_bytes")
@@ -512,12 +572,23 @@ impl PreWorkProposalEnvelope {
     }
 }
 
-/// Zero-allocation, stack-free pre-parse check on raw JSON wire bytes enforcing byte cap
-/// and maximum nesting depth BEFORE calling `parse_json`.
+/// Zero-allocation, stack-free pre-parse check on raw JSON wire bytes enforcing byte cap,
+/// maximum nesting depth, and bounded flat comma/element count BEFORE calling `parse_json`.
 pub fn precheck_raw_json_bounds(
     raw: &[u8],
     max_bytes: u64,
     max_depth: u32,
+) -> Result<(), FleetError> {
+    precheck_raw_json_bounds_with_elements(raw, max_bytes, max_depth, MAX_RAW_JSON_ELEMENTS)
+}
+
+/// Zero-allocation, stack-free pre-parse check on raw JSON wire bytes enforcing byte cap,
+/// maximum nesting depth, and explicit flat comma/element cap BEFORE calling `parse_json`.
+pub fn precheck_raw_json_bounds_with_elements(
+    raw: &[u8],
+    max_bytes: u64,
+    max_depth: u32,
+    max_elements: u64,
 ) -> Result<(), FleetError> {
     if (raw.len() as u64) > max_bytes {
         return Err(FleetError::PreWorkPayloadLimit {
@@ -527,6 +598,7 @@ pub fn precheck_raw_json_bounds(
         });
     }
     let mut depth: u32 = 0;
+    let mut element_count: u64 = 0;
     let mut in_string = false;
     let mut escaped = false;
     for &b in raw {
@@ -549,6 +621,24 @@ pub fn precheck_raw_json_bounds(
                         limit_name: "raw_json_nesting_depth".into(),
                         observed: u64::from(depth),
                         limit: u64::from(max_depth),
+                    });
+                }
+                element_count = element_count.saturating_add(1);
+                if element_count > max_elements {
+                    return Err(FleetError::PreWorkComplexityLimit {
+                        limit_name: "raw_json_element_count".into(),
+                        observed: element_count,
+                        limit: max_elements,
+                    });
+                }
+            }
+            b',' => {
+                element_count = element_count.saturating_add(1);
+                if element_count > max_elements {
+                    return Err(FleetError::PreWorkComplexityLimit {
+                        limit_name: "raw_json_element_count".into(),
+                        observed: element_count,
+                        limit: max_elements,
                     });
                 }
             }
@@ -1109,6 +1199,35 @@ impl AntiDosGate {
         )
     }
 
+    pub fn owner_available_credits(&self, owner_id: &str) -> u64 {
+        self.owners
+            .get(owner_id)
+            .map_or(self.config.per_owner_credit_quota, |o| {
+                o.available_credits(self.config.per_owner_credit_quota)
+            })
+    }
+
+    pub fn worker_available_credits(&self, worker_id: &str) -> u64 {
+        self.workers
+            .get(worker_id)
+            .map_or(self.config.per_worker_credit_quota, |w| {
+                w.available_credits(self.config.per_worker_credit_quota)
+            })
+    }
+
+    /// Counts a valid non-proposal RPC (`request_lease`, `poll_discoveries`, empty submit,
+    /// etc.) against the caller's per-window rate limit WITHOUT incrementing `accepted_attempts`.
+    pub fn record_rate_counted_request(&mut self, owner_id: &str, worker_id: &str, now_unix: u64) {
+        let window_secs = self.config.rate_window_secs;
+        let owner = self.owners.entry(owner_id.to_string()).or_default();
+        owner.reset_window_if_elapsed(now_unix, window_secs);
+        owner.window_requests = owner.window_requests.saturating_add(1);
+
+        let worker = self.workers.entry(worker_id.to_string()).or_default();
+        worker.reset_window_if_elapsed(now_unix, window_secs);
+        worker.window_requests = worker.window_requests.saturating_add(1);
+    }
+
     pub fn charge_log(&self) -> &[QuotaChargeRecord] {
         &self.charge_log
     }
@@ -1410,6 +1529,28 @@ impl AntiDosGate {
             return Err(err);
         }
 
+        self.reserve_and_quarantine_validated(
+            owner_id,
+            worker_id,
+            content_digest,
+            envelope,
+            now_unix,
+            quarantine,
+        )
+    }
+
+    /// Executes Stages 5-7 (outstanding bytes caps, verification credit pre-reservation,
+    /// and out-of-CAS quarantine staging) for an envelope that has ALREADY passed wire size,
+    /// rate-limit, complexity, bundle integrity, lease-scope, and dedup checks.
+    pub fn reserve_and_quarantine_validated(
+        &mut self,
+        owner_id: &str,
+        worker_id: &str,
+        content_digest: ProposalContentDigest,
+        envelope: &PreWorkProposalEnvelope,
+        now_unix: u64,
+        quarantine: &QuarantineStore,
+    ) -> Result<QuarantineReceipt, FleetError> {
         // Stage 5: per-worker, per-owner, and global outstanding bytes caps.
         let payload_bytes = envelope
             .actual_decoded_bytes()
@@ -1472,12 +1613,7 @@ impl AntiDosGate {
 
         // Stage 6: reserve verification credit BEFORE quarantine/enqueue!
         let needed_credits = self.config.verification_credit_cost(&envelope.complexity);
-        let owner_avail = self
-            .owners
-            .get(owner_id)
-            .map_or(self.config.per_owner_credit_quota, |o| {
-                o.available_credits(self.config.per_owner_credit_quota)
-            });
+        let owner_avail = self.owner_available_credits(owner_id);
         if owner_avail < needed_credits {
             let err = FleetError::CreditAllowanceExhausted {
                 subject: format!("owner:{owner_id}"),
@@ -1495,12 +1631,7 @@ impl AntiDosGate {
             );
             return Err(err);
         }
-        let worker_avail = self
-            .workers
-            .get(worker_id)
-            .map_or(self.config.per_worker_credit_quota, |w| {
-                w.available_credits(self.config.per_worker_credit_quota)
-            });
+        let worker_avail = self.worker_available_credits(worker_id);
         if worker_avail < needed_credits {
             let err = FleetError::CreditAllowanceExhausted {
                 subject: format!("worker:{worker_id}"),
@@ -1542,13 +1673,16 @@ impl AntiDosGate {
             quarantine.stage_envelope(content_digest, envelope)?;
 
         // Commit reservations & request counts atomically after quarantine succeeds.
+        let window_secs = self.config.rate_window_secs;
         let owner = self.owners.entry(owner_id.to_string()).or_default();
+        owner.reset_window_if_elapsed(now_unix, window_secs);
         owner.window_requests = owner.window_requests.saturating_add(1);
         owner.outstanding_bytes = owner.outstanding_bytes.saturating_add(payload_bytes);
         owner.credits_reserved = owner.credits_reserved.saturating_add(needed_credits);
         owner.accepted_attempts = owner.accepted_attempts.saturating_add(1);
 
         let worker = self.workers.entry(worker_id.to_string()).or_default();
+        worker.reset_window_if_elapsed(now_unix, window_secs);
         worker.window_requests = worker.window_requests.saturating_add(1);
         worker.outstanding_bytes = worker.outstanding_bytes.saturating_add(payload_bytes);
         worker.credits_reserved = worker.credits_reserved.saturating_add(needed_credits);
