@@ -1,0 +1,539 @@
+{
+  "schema_version": "wrela.au.fleet_lease_vectors.v1",
+  "package_id": "AU-M4",
+  "lease_schema_kind": "wrela.fleet.search_range_lease",
+  "lease_schema_version": 1,
+  "lease_digest_domain": "wrela.fleet.search_range_lease.v1",
+  "scope_digest_domain": "wrela.fleet.lease_scope.v1",
+  "network_timing_policy": "loopback_local_only_not_wan_performance",
+  "positive_vectors": [
+    {
+      "id": "vec_lease_rv64_min_u64_worker1_slice0",
+      "description": "Disjoint search range [0, 1000) for G4 min_u64 on rv64im assigned to worker-1 with fencing_epoch=1 and no_profile_export.",
+      "expected_scope_digest": "6fcae35c6064915c472417c165a8677d70b9076939827ad6962fe1ac6080b8db",
+      "expected_content_digest": "ae32cf54aa3494ec496febcacfc77e1de8dd406ef801f9db8746c401226a951d",
+      "scope": {
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "deploy_id": "5fde39ac7576bf3ba4bbf59616a2ff68e05a75d2c28fb9a404ffecfcd4949551",
+        "spec_digest": "60db535f1c5a743fcc66be98754d18257674f77c7a0412ae4cc9ad6866aeeaf4",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "generation_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_name": "rv64im",
+        "target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+        "memory_mode": "private",
+        "plan_kind": "serial",
+        "profile_export_mode": "no_profile_export",
+        "approved_profile_digest": null,
+        "max_budget_units": 500
+      },
+      "lease": {
+        "schema_kind": "wrela.fleet.search_range_lease",
+        "schema_version": 1,
+        "lease_id": "fleet-coord-lease-000001",
+        "owner_id": "inst-alpha",
+        "worker_id": "worker-1",
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "generation_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_name": "rv64im",
+        "range_start": 0,
+        "range_end": 1000,
+        "seed": 1001,
+        "scope_digest": "6fcae35c6064915c472417c165a8677d70b9076939827ad6962fe1ac6080b8db",
+        "quota_reservation": {
+          "compute_units": 100,
+          "verification_credits": 25,
+          "max_wall_ms": 30000,
+          "max_memory_kib": 262144,
+          "max_output_bytes": 1048576,
+          "max_retries": 2
+        },
+        "issued_at_unix": 1700000000,
+        "expires_at_unix": 1700000060,
+        "fencing_epoch": 1,
+        "content_digest": "ae32cf54aa3494ec496febcacfc77e1de8dd406ef801f9db8746c401226a951d"
+      }
+    },
+    {
+      "id": "vec_lease_rv64_min_u64_worker2_slice1",
+      "description": "Adjacent strictly disjoint search range [1000, 2000) for G4 min_u64 on rv64im assigned to worker-2 with fencing_epoch=2.",
+      "expected_scope_digest": "6fcae35c6064915c472417c165a8677d70b9076939827ad6962fe1ac6080b8db",
+      "expected_content_digest": "1f8117423c8b383ac064e800c96f10e8b270d8da2b8a3c4d752611a3739e3946",
+      "scope": {
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "deploy_id": "5fde39ac7576bf3ba4bbf59616a2ff68e05a75d2c28fb9a404ffecfcd4949551",
+        "spec_digest": "60db535f1c5a743fcc66be98754d18257674f77c7a0412ae4cc9ad6866aeeaf4",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "generation_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_name": "rv64im",
+        "target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+        "memory_mode": "private",
+        "plan_kind": "serial",
+        "profile_export_mode": "no_profile_export",
+        "approved_profile_digest": null,
+        "max_budget_units": 500
+      },
+      "lease": {
+        "schema_kind": "wrela.fleet.search_range_lease",
+        "schema_version": 1,
+        "lease_id": "fleet-coord-lease-000002",
+        "owner_id": "inst-alpha",
+        "worker_id": "worker-2",
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "generation_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_name": "rv64im",
+        "range_start": 1000,
+        "range_end": 2000,
+        "seed": 1002,
+        "scope_digest": "6fcae35c6064915c472417c165a8677d70b9076939827ad6962fe1ac6080b8db",
+        "quota_reservation": {
+          "compute_units": 100,
+          "verification_credits": 25,
+          "max_wall_ms": 30000,
+          "max_memory_kib": 262144,
+          "max_output_bytes": 1048576,
+          "max_retries": 2
+        },
+        "issued_at_unix": 1700000000,
+        "expires_at_unix": 1700000060,
+        "fencing_epoch": 2,
+        "content_digest": "1f8117423c8b383ac064e800c96f10e8b270d8da2b8a3c4d752611a3739e3946"
+      }
+    },
+    {
+      "id": "vec_lease_rv64_seats_bitset_worker3_slice0",
+      "description": "Disjoint search range [0, 500) for G4 seats_bitset on rv64im assigned to worker-3 with fencing_epoch=3.",
+      "expected_scope_digest": "459fbc3b95ebc68faca6d7c21eaee9592467497dd7a638dd82fe2acd1653e7d9",
+      "expected_content_digest": "00ac2772ce3f08d66cf622a896cea4aeddd4dadb105a905bc7d9318090cadc57",
+      "scope": {
+        "behavior_id": "cd40097a2c7c90cb39940def93e0a2936b4bf1eb3fa35e15945b57265ceb3979",
+        "deploy_id": "03c137f7be8b159bc05e15bdfb180655f9abecaecd3bcdce8e34dc99627d2c9f",
+        "spec_digest": "8bf45db05325fc76b574265a889e8bd6546f5f5cd67099079a9c1bcf7dc46ec7",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "generation_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_name": "rv64im",
+        "target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+        "memory_mode": "private",
+        "plan_kind": "serial",
+        "profile_export_mode": "no_profile_export",
+        "approved_profile_digest": null,
+        "max_budget_units": 600
+      },
+      "lease": {
+        "schema_kind": "wrela.fleet.search_range_lease",
+        "schema_version": 1,
+        "lease_id": "fleet-coord-lease-000003",
+        "owner_id": "inst-alpha",
+        "worker_id": "worker-3",
+        "behavior_id": "cd40097a2c7c90cb39940def93e0a2936b4bf1eb3fa35e15945b57265ceb3979",
+        "generation_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_name": "rv64im",
+        "range_start": 0,
+        "range_end": 500,
+        "seed": 2001,
+        "scope_digest": "459fbc3b95ebc68faca6d7c21eaee9592467497dd7a638dd82fe2acd1653e7d9",
+        "quota_reservation": {
+          "compute_units": 100,
+          "verification_credits": 25,
+          "max_wall_ms": 30000,
+          "max_memory_kib": 262144,
+          "max_output_bytes": 1048576,
+          "max_retries": 2
+        },
+        "issued_at_unix": 1700000000,
+        "expires_at_unix": 1700000090,
+        "fencing_epoch": 3,
+        "content_digest": "00ac2772ce3f08d66cf622a896cea4aeddd4dadb105a905bc7d9318090cadc57"
+      }
+    },
+    {
+      "id": "vec_lease_wasm_add_u64_worker1_slice0",
+      "description": "Disjoint search range [0, 256) for G4 smoke_add_u64 on wasm_int with approved public aggregate digest reference only.",
+      "expected_scope_digest": "3929503ab10f95b2679f2e945e05bc355455e3407aeff2a56e5ff72fc5a26b4c",
+      "expected_content_digest": "6986fb39531e520d4becc791ac099f4a8c055cd270a2eaea9f98994f7c4b469c",
+      "scope": {
+        "behavior_id": "0e60593575629b9332c97ef29154957c3f9064505ebc05348020244a68201df0",
+        "deploy_id": "dc720e5c98bdc8d9ea45fc3e613b1d6044f7a55a532f7e4f4551cb596b8b4a15",
+        "spec_digest": "71029d824f132d9cf7eea411222217e92eef8336fbb57ba53bf2a0a29b25d695",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "generation_id": "2222222222222222222222222222222222222222222222222222222222222222",
+        "target_name": "wasm_int",
+        "target_id": "69d2e4cc367fae599e996d5de9670f8df90a4bc9e3f13b6088ced2451d716e57",
+        "memory_mode": "private",
+        "plan_kind": "serial",
+        "profile_export_mode": "approved_public_aggregate_digest_only",
+        "approved_profile_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+        "max_budget_units": 400
+      },
+      "lease": {
+        "schema_kind": "wrela.fleet.search_range_lease",
+        "schema_version": 1,
+        "lease_id": "fleet-coord-lease-000004",
+        "owner_id": "inst-beta",
+        "worker_id": "worker-1",
+        "behavior_id": "0e60593575629b9332c97ef29154957c3f9064505ebc05348020244a68201df0",
+        "generation_id": "2222222222222222222222222222222222222222222222222222222222222222",
+        "target_name": "wasm_int",
+        "range_start": 0,
+        "range_end": 256,
+        "seed": 3001,
+        "scope_digest": "3929503ab10f95b2679f2e945e05bc355455e3407aeff2a56e5ff72fc5a26b4c",
+        "quota_reservation": {
+          "compute_units": 100,
+          "verification_credits": 25,
+          "max_wall_ms": 30000,
+          "max_memory_kib": 262144,
+          "max_output_bytes": 1048576,
+          "max_retries": 2
+        },
+        "issued_at_unix": 1700000000,
+        "expires_at_unix": 1700000045,
+        "fencing_epoch": 4,
+        "content_digest": "6986fb39531e520d4becc791ac099f4a8c055cd270a2eaea9f98994f7c4b469c"
+      }
+    }
+  ],
+  "negative_lease_vectors": [
+    {
+      "id": "neg_lease_wrong_schema_version",
+      "expected_first_rejection_boundary": "lease_format",
+      "expected_error_substring": "unsupported search range lease schema_version",
+      "lease": {
+        "schema_kind": "wrela.fleet.search_range_lease",
+        "schema_version": 2,
+        "lease_id": "fleet-coord-lease-000001",
+        "owner_id": "inst-alpha",
+        "worker_id": "worker-1",
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "generation_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_name": "rv64im",
+        "range_start": 0,
+        "range_end": 1000,
+        "seed": 1001,
+        "scope_digest": "6fcae35c6064915c472417c165a8677d70b9076939827ad6962fe1ac6080b8db",
+        "quota_reservation": {
+          "compute_units": 100,
+          "verification_credits": 25,
+          "max_wall_ms": 30000,
+          "max_memory_kib": 262144,
+          "max_output_bytes": 1048576,
+          "max_retries": 2
+        },
+        "issued_at_unix": 1700000000,
+        "expires_at_unix": 1700000060,
+        "fencing_epoch": 1,
+        "content_digest": "ae32cf54aa3494ec496febcacfc77e1de8dd406ef801f9db8746c401226a951d"
+      }
+    },
+    {
+      "id": "neg_lease_forbidden_authority_field_activate_on_return",
+      "expected_first_rejection_boundary": "coordinator_authority_violation",
+      "expected_error_substring": "activate_on_return",
+      "lease": {
+        "schema_kind": "wrela.fleet.search_range_lease",
+        "schema_version": 1,
+        "lease_id": "fleet-coord-lease-000001",
+        "owner_id": "inst-alpha",
+        "worker_id": "worker-1",
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "generation_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_name": "rv64im",
+        "range_start": 0,
+        "range_end": 1000,
+        "seed": 1001,
+        "scope_digest": "6fcae35c6064915c472417c165a8677d70b9076939827ad6962fe1ac6080b8db",
+        "quota_reservation": {
+          "compute_units": 100,
+          "verification_credits": 25,
+          "max_wall_ms": 30000,
+          "max_memory_kib": 262144,
+          "max_output_bytes": 1048576,
+          "max_retries": 2
+        },
+        "issued_at_unix": 1700000000,
+        "expires_at_unix": 1700000060,
+        "fencing_epoch": 1,
+        "content_digest": "ae32cf54aa3494ec496febcacfc77e1de8dd406ef801f9db8746c401226a951d",
+        "activate_on_return": true
+      }
+    },
+    {
+      "id": "neg_lease_empty_or_inverted_range",
+      "expected_first_rejection_boundary": "lease_format",
+      "expected_error_substring": "range_start must be strictly less than range_end",
+      "lease": {
+        "schema_kind": "wrela.fleet.search_range_lease",
+        "schema_version": 1,
+        "lease_id": "fleet-coord-lease-000001",
+        "owner_id": "inst-alpha",
+        "worker_id": "worker-1",
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "generation_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_name": "rv64im",
+        "range_start": 1000,
+        "range_end": 1000,
+        "seed": 1001,
+        "scope_digest": "6fcae35c6064915c472417c165a8677d70b9076939827ad6962fe1ac6080b8db",
+        "quota_reservation": {
+          "compute_units": 100,
+          "verification_credits": 25,
+          "max_wall_ms": 30000,
+          "max_memory_kib": 262144,
+          "max_output_bytes": 1048576,
+          "max_retries": 2
+        },
+        "issued_at_unix": 1700000000,
+        "expires_at_unix": 1700000060,
+        "fencing_epoch": 1,
+        "content_digest": "ae32cf54aa3494ec496febcacfc77e1de8dd406ef801f9db8746c401226a951d"
+      }
+    },
+    {
+      "id": "neg_lease_zero_fencing_epoch",
+      "expected_first_rejection_boundary": "lease_format",
+      "expected_error_substring": "fencing_epoch must be >= 1",
+      "lease": {
+        "schema_kind": "wrela.fleet.search_range_lease",
+        "schema_version": 1,
+        "lease_id": "fleet-coord-lease-000001",
+        "owner_id": "inst-alpha",
+        "worker_id": "worker-1",
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "generation_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_name": "rv64im",
+        "range_start": 0,
+        "range_end": 1000,
+        "seed": 1001,
+        "scope_digest": "6fcae35c6064915c472417c165a8677d70b9076939827ad6962fe1ac6080b8db",
+        "quota_reservation": {
+          "compute_units": 100,
+          "verification_credits": 25,
+          "max_wall_ms": 30000,
+          "max_memory_kib": 262144,
+          "max_output_bytes": 1048576,
+          "max_retries": 2
+        },
+        "issued_at_unix": 1700000000,
+        "expires_at_unix": 1700000060,
+        "fencing_epoch": 0,
+        "content_digest": "ae32cf54aa3494ec496febcacfc77e1de8dd406ef801f9db8746c401226a951d"
+      }
+    },
+    {
+      "id": "neg_lease_tampered_content_digest",
+      "expected_first_rejection_boundary": "lease_format",
+      "expected_error_substring": "lease content_digest mismatch",
+      "lease": {
+        "schema_kind": "wrela.fleet.search_range_lease",
+        "schema_version": 1,
+        "lease_id": "fleet-coord-lease-000001",
+        "owner_id": "inst-alpha",
+        "worker_id": "worker-1",
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "generation_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_name": "rv64im",
+        "range_start": 0,
+        "range_end": 1000,
+        "seed": 1001,
+        "scope_digest": "6fcae35c6064915c472417c165a8677d70b9076939827ad6962fe1ac6080b8db",
+        "quota_reservation": {
+          "compute_units": 100,
+          "verification_credits": 25,
+          "max_wall_ms": 30000,
+          "max_memory_kib": 262144,
+          "max_output_bytes": 1048576,
+          "max_retries": 2
+        },
+        "issued_at_unix": 1700000000,
+        "expires_at_unix": 1700000060,
+        "fencing_epoch": 1,
+        "content_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+    },
+    {
+      "id": "neg_lease_inverted_expiry_window",
+      "expected_first_rejection_boundary": "lease_format",
+      "expected_error_substring": "expires_at_unix",
+      "lease": {
+        "schema_kind": "wrela.fleet.search_range_lease",
+        "schema_version": 1,
+        "lease_id": "fleet-coord-lease-000001",
+        "owner_id": "inst-alpha",
+        "worker_id": "worker-1",
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "generation_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_name": "rv64im",
+        "range_start": 0,
+        "range_end": 1000,
+        "seed": 1001,
+        "scope_digest": "6fcae35c6064915c472417c165a8677d70b9076939827ad6962fe1ac6080b8db",
+        "quota_reservation": {
+          "compute_units": 100,
+          "verification_credits": 25,
+          "max_wall_ms": 30000,
+          "max_memory_kib": 262144,
+          "max_output_bytes": 1048576,
+          "max_retries": 2
+        },
+        "issued_at_unix": 1700000060,
+        "expires_at_unix": 1700000060,
+        "fencing_epoch": 1,
+        "content_digest": "ae32cf54aa3494ec496febcacfc77e1de8dd406ef801f9db8746c401226a951d"
+      }
+    },
+    {
+      "id": "neg_lease_zero_quota_reservation",
+      "expected_first_rejection_boundary": "lease_format",
+      "expected_error_substring": "quota_reservation",
+      "lease": {
+        "schema_kind": "wrela.fleet.search_range_lease",
+        "schema_version": 1,
+        "lease_id": "fleet-coord-lease-000001",
+        "owner_id": "inst-alpha",
+        "worker_id": "worker-1",
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "generation_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_name": "rv64im",
+        "range_start": 0,
+        "range_end": 1000,
+        "seed": 1001,
+        "scope_digest": "6fcae35c6064915c472417c165a8677d70b9076939827ad6962fe1ac6080b8db",
+        "quota_reservation": {
+          "compute_units": 0,
+          "verification_credits": 25,
+          "max_wall_ms": 30000,
+          "max_memory_kib": 262144,
+          "max_output_bytes": 1048576,
+          "max_retries": 2
+        },
+        "issued_at_unix": 1700000000,
+        "expires_at_unix": 1700000060,
+        "fencing_epoch": 1,
+        "content_digest": "ae32cf54aa3494ec496febcacfc77e1de8dd406ef801f9db8746c401226a951d"
+      }
+    },
+    {
+      "id": "neg_lease_forbidden_adapter_target",
+      "expected_first_rejection_boundary": "lease_format",
+      "expected_error_substring": "wasm_frame_adapter",
+      "lease": {
+        "schema_kind": "wrela.fleet.search_range_lease",
+        "schema_version": 1,
+        "lease_id": "fleet-coord-lease-000001",
+        "owner_id": "inst-alpha",
+        "worker_id": "worker-1",
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "generation_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_name": "wasm_frame_adapter",
+        "range_start": 0,
+        "range_end": 1000,
+        "seed": 1001,
+        "scope_digest": "6fcae35c6064915c472417c165a8677d70b9076939827ad6962fe1ac6080b8db",
+        "quota_reservation": {
+          "compute_units": 100,
+          "verification_credits": 25,
+          "max_wall_ms": 30000,
+          "max_memory_kib": 262144,
+          "max_output_bytes": 1048576,
+          "max_retries": 2
+        },
+        "issued_at_unix": 1700000000,
+        "expires_at_unix": 1700000060,
+        "fencing_epoch": 1,
+        "content_digest": "ae32cf54aa3494ec496febcacfc77e1de8dd406ef801f9db8746c401226a951d"
+      }
+    }
+  ],
+  "negative_scope_vectors": [
+    {
+      "id": "neg_scope_unapproved_raw_production_profile_mode",
+      "expected_first_rejection_boundary": "profile_privacy_violation",
+      "expected_error_substring": "disallowed fleet profile export mode",
+      "scope": {
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "deploy_id": "5fde39ac7576bf3ba4bbf59616a2ff68e05a75d2c28fb9a404ffecfcd4949551",
+        "spec_digest": "60db535f1c5a743fcc66be98754d18257674f77c7a0412ae4cc9ad6866aeeaf4",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "generation_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_name": "rv64im",
+        "target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+        "memory_mode": "private",
+        "plan_kind": "serial",
+        "profile_export_mode": "raw_production_replay",
+        "approved_profile_digest": null,
+        "max_budget_units": 500
+      }
+    },
+    {
+      "id": "neg_scope_smuggled_raw_profile_field",
+      "expected_first_rejection_boundary": "profile_privacy_violation",
+      "expected_error_substring": "raw_production_profile",
+      "scope": {
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "deploy_id": "5fde39ac7576bf3ba4bbf59616a2ff68e05a75d2c28fb9a404ffecfcd4949551",
+        "spec_digest": "60db535f1c5a743fcc66be98754d18257674f77c7a0412ae4cc9ad6866aeeaf4",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "generation_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_name": "rv64im",
+        "target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+        "memory_mode": "private",
+        "plan_kind": "serial",
+        "profile_export_mode": "no_profile_export",
+        "approved_profile_digest": null,
+        "max_budget_units": 500,
+        "raw_production_profile": {
+          "buyer_secret": "leak"
+        }
+      }
+    }
+  ],
+  "negative_anti_dos_vectors": [
+    {
+      "id": "neg_antidos_expansion_bomb",
+      "expected_first_rejection_boundary": "pre_work_payload_limit",
+      "expected_error_substring": "expanded_payload_bytes",
+      "complexity": {
+        "decoded_bytes": 1024,
+        "expanded_bytes": 100000000,
+        "ast_depth": 4,
+        "ast_fanout": 4,
+        "elaboration_steps": 500,
+        "estimated_cpu_ms": 50,
+        "estimated_memory_kib": 4096,
+        "estimated_wall_ms": 100,
+        "retry_attempt": 0
+      }
+    },
+    {
+      "id": "neg_antidos_excessive_ast_depth",
+      "expected_first_rejection_boundary": "pre_work_complexity_limit",
+      "expected_error_substring": "ast_depth",
+      "complexity": {
+        "decoded_bytes": 1024,
+        "expanded_bytes": 2048,
+        "ast_depth": 512,
+        "ast_fanout": 4,
+        "elaboration_steps": 500,
+        "estimated_cpu_ms": 50,
+        "estimated_memory_kib": 4096,
+        "estimated_wall_ms": 100,
+        "retry_attempt": 0
+      }
+    },
+    {
+      "id": "neg_antidos_excessive_elaboration_steps",
+      "expected_first_rejection_boundary": "pre_work_complexity_limit",
+      "expected_error_substring": "elaboration_steps",
+      "complexity": {
+        "decoded_bytes": 1024,
+        "expanded_bytes": 2048,
+        "ast_depth": 8,
+        "ast_fanout": 8,
+        "elaboration_steps": 99999999,
+        "estimated_cpu_ms": 50,
+        "estimated_memory_kib": 4096,
+        "estimated_wall_ms": 100,
+        "retry_attempt": 0
+      }
+    }
+  ]
+}

@@ -7,6 +7,7 @@
 pub mod bridge;
 pub mod cas_admin;
 pub mod challenge;
+pub mod fleet;
 pub mod intent;
 pub mod lineage;
 pub mod policy;
