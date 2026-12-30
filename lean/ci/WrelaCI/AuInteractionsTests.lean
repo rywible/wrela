@@ -168,6 +168,60 @@ theorem ci_partial_supersedable_frame_rejected :
     d.committed = false ∧ d.postState = 10 ∧ d.emittedEffects = [] := by
   decide
 
+theorem ci_cex1_optional_partial_frame_dropped :
+    let optSupLaw : ObservableProfileLaw :=
+      { canonicalLaw .supersedable with status := .optional }
+    let cexOptionalPartialFrame : EffectIntent :=
+      { effectId := 5002, portId := 5, law := optSupLaw,
+        payloadBytes := 256, initialized := false, capabilityGranted := true,
+        epoch := 1, seq := 1, deadlineTick := none, secretPresent := false }
+    let d := evalMixedTransition (S := Nat) (O := Nat) (E := Nat)
+      10 0 sampleObs 20 (.ok 1) [cexOptionalPartialFrame] true
+    lawConsistent optSupLaw = true ∧
+    validOptionalEffect true cexOptionalPartialFrame = false ∧
+    d.committed = true ∧ d.emittedEffects = [] ∧ d.droppedOptionalCount = 1 := by
+  decide
+
+theorem ci_cex2_mislabeled_durable_atomically_rejected :
+    let cexMislabeledDurable : EffectIntent :=
+      { bookingReceiptIntent with law := { canonicalLaw .durable with status := .optional } }
+    let d := evalMixedTransition (S := Nat) (O := Nat) (E := Nat)
+      10 3 sampleObs 20 (.ok 1) [cexMislabeledDurable] true
+    let durC := durableProfileContract (AppS := Nat) (O := Nat) (E := Nat)
+      (fun s => s = 10) (fun s => s ≤ 100)
+    let st0 : DurableProfileState Nat :=
+      { appState := 10, durableSeq := 3, ackedSeqs := [], outbox := [], volatile := 0 }
+    let inp : DurableStepInput Nat Nat Nat :=
+      { obs := sampleObs, nextAppState := 20, businessOutcome := .ok 1,
+        proposedEffects := [cexMislabeledDurable] }
+    d.committed = false ∧ d.postState = 10 ∧ d.commitSeq = 3 ∧
+    d.outcome = .reject .invalidRequiredEffect ∧ d.emittedEffects = [] ∧
+    ¬ durC.accept st0 inp := by
+  refine ⟨by decide, by decide, by decide, by decide, by decide, ?_⟩
+  intro h
+  have h2 := h.2
+  revert h2
+  decide
+
+theorem ci_cex3_port_slot_compatible_enforces_pressure_ambiguity_and_queue_depth :
+    let dur := canonicalLaw .durable
+    let sup := canonicalLaw .supersedable
+    let blockingDur : ObservableProfileLaw := { dur with blocksPrimaryOnPressure := true }
+    let ambigSup : ObservableProfileLaw := { sup with preservesDuplicateAmbiguity := true }
+    let shallowDur : ObservableProfileLaw :=
+      { dur with payload := { dur.payload with boundedQueueDepth := 1 } }
+    let deeperDur : ObservableProfileLaw :=
+      { dur with payload := { dur.payload with boundedQueueDepth := 512 } }
+    lawConsistent blockingDur = true ∧
+    lawConsistent ambigSup = true ∧
+    lawConsistent shallowDur = true ∧
+    lawConsistent deeperDur = true ∧
+    portSlotCompatible dur blockingDur = false ∧
+    portSlotCompatible sup ambigSup = false ∧
+    portSlotCompatible dur shallowDur = false ∧
+    portSlotCompatible dur deeperDur = false := by
+  decide
+
 /-! ============================================================================
     4. Axiom Audit (`#print axioms` MUST be strictly subset of standard 3!)
     ============================================================================ -/
@@ -192,7 +246,12 @@ theorem ci_partial_supersedable_frame_rejected :
 #print axioms WrelaTargets.Domains.Interactions.neg_optional_sample_cannot_abort_committed_transition
 #print axioms WrelaTargets.Domains.Interactions.neg_capability_free_adapter_write_rejected
 #print axioms WrelaTargets.Domains.Interactions.neg_secret_widening_and_stale_expiring_rejected
+#print axioms WrelaTargets.Domains.Interactions.neg_optional_partial_supersedable_frame_dropped
+#print axioms WrelaTargets.Domains.Interactions.neg_mislabeled_durable_and_expiring_atomically_rejected
 #print axioms WrelaCI.AuInteractionsTests.durable_profile_projects_to_g4_crashRecoveryRefines
 #print axioms WrelaCI.AuInteractionsTests.durable_profile_contract_wellFormed_concrete
+#print axioms WrelaCI.AuInteractionsTests.ci_cex1_optional_partial_frame_dropped
+#print axioms WrelaCI.AuInteractionsTests.ci_cex2_mislabeled_durable_atomically_rejected
+#print axioms WrelaCI.AuInteractionsTests.ci_cex3_port_slot_compatible_enforces_pressure_ambiguity_and_queue_depth
 
 end WrelaCI.AuInteractionsTests

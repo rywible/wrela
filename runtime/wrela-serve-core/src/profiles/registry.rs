@@ -117,11 +117,8 @@ impl ObservableProfileLaw {
                 l.loss = Ls::BoundedDropWithAccounting;
             }
             Pk::Expiring => {
-                (l.deadline, l.loss) = (
-                    Dl::EpochValidityWindow(true, 16),
-                    Ls::ExpireWithSafeResponse,
-                );
-                l.recovery = Rec::RejectStaleOrCompensate;
+                l.deadline = Dl::EpochValidityWindow(true, 16);
+                (l.recovery, l.loss) = (Rec::RejectStaleOrCompensate, Ls::ExpireWithSafeResponse);
             }
         }
         l
@@ -129,11 +126,7 @@ impl ObservableProfileLaw {
     pub fn validate(&self) -> Result<(), ProfileLawError> {
         let (k, b) = (self.profile_kind, Self::canonical(self.profile_kind));
         let win = matches!(self.deadline, Dl::EpochValidityWindow(..));
-        let dl_ok = if k == Pk::Expiring {
-            win
-        } else {
-            self.deadline == b.deadline
-        };
+        let dl_ok = (k == Pk::Expiring && win) || self.deadline == b.deadline;
         let init_ok = !matches!(k, Pk::Supersedable | Pk::Expiring) || self.fixed_initialized;
         if !self.requires_capability {
             Err(ErrKind::CapabilityRequired)
@@ -200,11 +193,13 @@ impl ObservableProfileLaw {
         e: &ProposedEffect,
     ) -> Result<(), String> {
         self.validate().map_err(|x| format!("{x:?}"))?;
+        let mut max_b = self.max_payload_bytes;
         if let Some(ref exp) = e.expected_law {
             Self::check_slot_compatible(exp, self).map_err(|x| format!("{x:?}"))?;
+            max_b = max_b.min(exp.max_payload_bytes);
         }
         c.check_effect_port(&e.port_name, &e.record)?;
-        if e.payload_bytes > self.max_payload_bytes {
+        if e.payload_bytes > max_b {
             Err("payload exceeds bound".into())
         } else if self.fixed_initialized && !e.initialized {
             Err("uninitialized partial payload".into())
@@ -311,7 +306,9 @@ pub fn validate_mixed_transition(
             return rej(format!("unregistered port '{}'", e.port_name));
         };
         let drop = |r| DroppedOptionalEffect(e.effect_id, e.port_name.clone(), r);
-        let req_slot = e.expected_law.is_some_and(|l| l.status == St::Required);
+        let req_slot = e.expected_law.is_some_and(|l| {
+            l.status == St::Required || matches!(l.profile_kind, Pk::Durable | Pk::Expiring)
+        });
         let st = if req_slot { St::Required } else { d.law.status };
         let chk = d.law.chk(&req.obs, caps, e);
         match (st, req.optional_sink_ready, chk) {
@@ -321,9 +318,12 @@ pub fn validate_mixed_transition(
             (_, _, Ok(())) => emitted_effects.push(e.clone()),
         }
     }
+    let Some(commit_seq) = req.prev_seq.checked_add(1) else {
+        return rej("commit sequence overflow".into());
+    };
     MixedDecisionOutcome::Committed {
         post_state: req.candidate_post_state.clone(),
-        commit_seq: req.prev_seq.saturating_add(1),
+        commit_seq,
         emitted_effects,
         dropped_optional,
         phases: &[Observe, Transition, Commit, Interact],

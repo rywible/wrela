@@ -312,7 +312,7 @@ def PortDescriptor.withDeployment (p : PortDescriptor) (d : DeploymentBinding) :
     legally satisfies a contract slot expecting `contractReq`.
     Forbids substituting a lossy/optional profile for a required durable receipt,
     relaxing capability checks, widening secret visibility, or mismatching
-    ordering/ack/deadline/recovery laws. -/
+    ordering/ack/deadline/recovery/pressure/ambiguity/queue-depth laws. -/
 def portSlotCompatible (contractReq candidate : ObservableProfileLaw) : Bool :=
   lawConsistent contractReq &&
   lawConsistent candidate &&
@@ -328,6 +328,9 @@ def portSlotCompatible (contractReq candidate : ObservableProfileLaw) : Bool :=
   (contractReq.visibility == candidate.visibility) &&
   (contractReq.payload.fixedInitialized == candidate.payload.fixedInitialized) &&
   decide (contractReq.payload.maxBytes ≤ candidate.payload.maxBytes) &&
+  (contractReq.payload.boundedQueueDepth == candidate.payload.boundedQueueDepth) &&
+  (contractReq.blocksPrimaryOnPressure == candidate.blocksPrimaryOnPressure) &&
+  (contractReq.preservesDuplicateAmbiguity == candidate.preservesDuplicateAmbiguity) &&
   candidate.requiresCapability
 
 /-- Every canonical profile in the closed 4-profile registry is consistent. -/
@@ -478,19 +481,25 @@ def validRequiredEffect (obs : Observation) (e : EffectIntent) : Bool :=
   | .expiring => expiringWithinWindow obs e
   | _         => true
 
-/-- Emission eligibility predicate for an optional (`bestEffort`) effect after
-    commit. Failure here NEVER aborts the transition; it causes an accounted drop. -/
+/-- Emission eligibility predicate for an optional (`bestEffort` or optional
+    `supersedable`) effect after commit. Failure here NEVER aborts the transition;
+    it causes an accounted drop. Enforces `fixedInitialized` so an uninitialized
+    partial `supersedable` frame is NEVER emitted even when `status = .optional`. -/
 def validOptionalEffect (optionalSinkReady : Bool) (e : EffectIntent) : Bool :=
   optionalSinkReady &&
   lawConsistent e.law &&
   (e.law.status == .optional) &&
   e.capabilityGranted &&
   decide (e.payloadBytes ≤ e.law.payload.maxBytes) &&
+  (!e.law.payload.fixedInitialized || e.initialized) &&
   visibilityAllowed e
 
-/-- Predicate identifying required vs. optional effects in a mixed decision. -/
+/-- Predicate identifying required vs. optional effects in a mixed decision.
+    Any `durable` or `expiring` effect is unconditionally routed as required even
+    if its `status` field was tampered to `.optional`, so it fails `lawConsistent`
+    in `validRequiredEffect` and triggers atomic rejection rather than silent drop. -/
 def isRequiredEffect (e : EffectIntent) : Bool :=
-  e.law.status == .required
+  e.law.status == .required || e.law.profileKind == .durable || e.law.profileKind == .expiring
 
 /-- Pre-commit failure reasons for atomic rejection. -/
 inductive PreCommitReject (E : Type) where
@@ -1181,6 +1190,56 @@ theorem neg_secret_widening_and_stale_expiring_rejected :
     dStale.postState = 10 ∧
     dStale.emittedEffects = [] ∧
     evaluatePostCommitExpiry sampleObs staleExpiring none = .expiredRejectedStale 3001 := by
+  decide
+
+/-- Negative Theorem 6 (`cex1`): an uninitialized partial `supersedable` frame
+    with `status := .optional` (whose law itself is `lawConsistent`) is NEVER
+    emitted by `validOptionalEffect`; it is accounted as dropped with
+    `emittedEffects = []`. -/
+theorem neg_optional_partial_supersedable_frame_dropped :
+    let optSupLaw : ObservableProfileLaw :=
+      { canonicalLaw .supersedable with status := .optional }
+    let cexOptionalPartialFrame : EffectIntent :=
+      { effectId := 5002, portId := 5, law := optSupLaw,
+        payloadBytes := 256, initialized := false, capabilityGranted := true,
+        epoch := 1, seq := 1, deadlineTick := none, secretPresent := false }
+    let d := evalMixedTransition (S := Nat) (O := Nat) (E := Nat)
+      10 0 sampleObs 20 (.ok 1) [cexOptionalPartialFrame] true
+    lawConsistent optSupLaw = true ∧
+    validOptionalEffect true cexOptionalPartialFrame = false ∧
+    d.committed = true ∧
+    d.emittedEffects = [] ∧
+    d.droppedOptionalCount = 1 := by
+  decide
+
+/-- Negative Theorem 7 (`cex2`): tampering a `durable` or `expiring` effect's
+    `status` to `.optional` NEVER causes silent omission; `isRequiredEffect`
+    routes it into `validRequiredEffect`, triggering atomic rejection with
+    preserved pre-state and `emittedEffects = []`. -/
+theorem neg_mislabeled_durable_and_expiring_atomically_rejected :
+    let cexMislabeledDurable : EffectIntent :=
+      { bookingReceiptIntent with law := { canonicalLaw .durable with status := .optional } }
+    let cexMislabeledExpiring : EffectIntent :=
+      { effectId := 3002, portId := 3,
+        law := { canonicalLaw .expiring with status := .optional },
+        payloadBytes := 64, initialized := true, capabilityGranted := true,
+        epoch := 1, seq := 1, deadlineTick := some 100, secretPresent := false }
+    let dDur := evalMixedTransition (S := Nat) (O := Nat) (E := Nat)
+      10 5 sampleObs 20 (.ok 1) [cexMislabeledDurable] true
+    let dExp := evalMixedTransition (S := Nat) (O := Nat) (E := Nat)
+      10 5 sampleObs 20 (.ok 1) [cexMislabeledExpiring] true
+    isRequiredEffect cexMislabeledDurable = true ∧
+    dDur.committed = false ∧
+    dDur.postState = 10 ∧
+    dDur.commitSeq = 5 ∧
+    dDur.outcome = .reject .invalidRequiredEffect ∧
+    dDur.emittedEffects = [] ∧
+    isRequiredEffect cexMislabeledExpiring = true ∧
+    dExp.committed = false ∧
+    dExp.postState = 10 ∧
+    dExp.commitSeq = 5 ∧
+    dExp.outcome = .reject .invalidRequiredEffect ∧
+    dExp.emittedEffects = [] := by
   decide
 
 end WrelaTargets.Domains.Interactions

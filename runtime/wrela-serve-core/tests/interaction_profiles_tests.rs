@@ -872,3 +872,246 @@ fn i1_vectors_json_roundtrip_digests_and_mixed_decisions_match_live_validator() 
     let negs = doc.req_array("negative_rejection_vectors").unwrap();
     assert_eq!(negs.len(), 9);
 }
+
+#[test]
+fn commit_seq_overflow_narrower_expected_payload_and_cex_parity_fail_closed() {
+    let mut reg = standard_registry();
+    // Register an optional supersedable port (`status = Optional`, `fixed_initialized = true`)
+    // to exercise cex1 parity in Tier 1 Rust as well.
+    let opt_sup_law = ObservableProfileLaw {
+        status: ObligationStatus::Optional,
+        ..ObservableProfileLaw::canonical(ProfileKind::Supersedable)
+    };
+    assert_eq!(opt_sup_law.validate(), Ok(()));
+    reg.register(PortDescriptor {
+        port_name: "optional_frame".into(),
+        law: opt_sup_law,
+        deployment: mk_deploy("optional_frame", "127.0.0.1:9105", 4, 50),
+    })
+    .unwrap();
+
+    let caps = default_caps(&[
+        "booking_receipt",
+        "public_sample",
+        "optional_frame",
+        "leased_cmd",
+    ]);
+    let obs = BoundaryObs {
+        owner_epoch: 1,
+        clock_epoch: 1,
+        clock_tick: 100,
+        authority_valid: true,
+    };
+
+    // 1. `prev_seq == u64::MAX` MUST fail closed with `AtomicRejected` (no silent saturation!).
+    let receipt = mk_effect(1001, "booking_receipt", 128, true, None, false, None);
+    let out_overflow = validate_mixed_transition(
+        &reg,
+        &caps,
+        &MixedTransitionRequest {
+            pre_state: vec![10, 20],
+            prev_seq: u64::MAX,
+            obs,
+            business_accepted: true,
+            candidate_post_state: vec![30, 40],
+            proposed_effects: vec![receipt.clone()],
+            optional_sink_ready: true,
+        },
+    );
+    match out_overflow {
+        MixedDecisionOutcome::AtomicRejected {
+            preserved_state,
+            commit_seq,
+            reason,
+            phases,
+        } => {
+            assert_eq!(preserved_state, vec![10, 20]);
+            assert_eq!(commit_seq, u64::MAX);
+            assert!(reason.contains("overflow"), "got {reason}");
+            assert_eq!(phases, &[BoundaryPhase::Observe, BoundaryPhase::Transition]);
+        }
+        other => panic!("u64::MAX prev_seq MUST atomically reject, got {other:?}"),
+    }
+
+    // 2. Narrower `expected_law.max_payload_bytes` than registered port max (4096):
+    //    payload == 256 commits; payload == 512 (> 256, <= 4096) atomically rejects!
+    let narrow_dur = ObservableProfileLaw {
+        max_payload_bytes: 256,
+        ..ObservableProfileLaw::canonical(ProfileKind::Durable)
+    };
+    let ok_narrow = mk_effect(
+        1010,
+        "booking_receipt",
+        256,
+        true,
+        None,
+        false,
+        Some(narrow_dur),
+    );
+    let over_narrow = mk_effect(
+        1011,
+        "booking_receipt",
+        512,
+        true,
+        None,
+        false,
+        Some(narrow_dur),
+    );
+    assert!(matches!(
+        validate_mixed_transition(
+            &reg,
+            &caps,
+            &MixedTransitionRequest {
+                pre_state: vec![1],
+                prev_seq: 0,
+                obs,
+                business_accepted: true,
+                candidate_post_state: vec![2],
+                proposed_effects: vec![ok_narrow],
+                optional_sink_ready: true,
+            }
+        ),
+        MixedDecisionOutcome::Committed { .. }
+    ));
+    match validate_mixed_transition(
+        &reg,
+        &caps,
+        &MixedTransitionRequest {
+            pre_state: vec![1],
+            prev_seq: 9,
+            obs,
+            business_accepted: true,
+            candidate_post_state: vec![2],
+            proposed_effects: vec![over_narrow],
+            optional_sink_ready: true,
+        },
+    ) {
+        MixedDecisionOutcome::AtomicRejected {
+            preserved_state,
+            commit_seq,
+            reason,
+            phases,
+        } => {
+            assert_eq!(preserved_state, vec![1]);
+            assert_eq!(commit_seq, 9);
+            assert!(reason.contains("payload exceeds bound"), "got {reason}");
+            assert_eq!(phases, &[BoundaryPhase::Observe, BoundaryPhase::Transition]);
+        }
+        other => {
+            panic!("payload exceeding narrower expected_law MUST atomically reject, got {other:?}")
+        }
+    }
+
+    // Narrower `expected_law` on an optional port drops the oversized optional effect with accounting.
+    let narrow_opt = ObservableProfileLaw {
+        max_payload_bytes: 64,
+        ..ObservableProfileLaw::canonical(ProfileKind::BestEffort)
+    };
+    let over_narrow_opt = mk_effect(
+        2011,
+        "public_sample",
+        128,
+        true,
+        None,
+        false,
+        Some(narrow_opt),
+    );
+    match validate_mixed_transition(
+        &reg,
+        &caps,
+        &MixedTransitionRequest {
+            pre_state: vec![1],
+            prev_seq: 0,
+            obs,
+            business_accepted: true,
+            candidate_post_state: vec![2],
+            proposed_effects: vec![receipt, over_narrow_opt],
+            optional_sink_ready: true,
+        },
+    ) {
+        MixedDecisionOutcome::Committed {
+            emitted_effects,
+            dropped_optional,
+            ..
+        } => {
+            assert_eq!(emitted_effects.len(), 1);
+            assert_eq!(emitted_effects[0].effect_id, 1001);
+            assert_eq!(dropped_optional.len(), 1);
+            assert_eq!(dropped_optional[0].0, 2011);
+            assert!(dropped_optional[0].2.contains("payload exceeds bound"));
+        }
+        other => panic!("oversized narrow optional should drop without aborting, got {other:?}"),
+    }
+
+    // 3. cex1 parity: uninitialized partial frame on optional `supersedable` port is NEVER emitted.
+    let opt_partial = mk_effect(5002, "optional_frame", 256, false, None, false, None);
+    match validate_mixed_transition(
+        &reg,
+        &caps,
+        &MixedTransitionRequest {
+            pre_state: vec![10],
+            prev_seq: 0,
+            obs,
+            business_accepted: true,
+            candidate_post_state: vec![20],
+            proposed_effects: vec![opt_partial],
+            optional_sink_ready: true,
+        },
+    ) {
+        MixedDecisionOutcome::Committed {
+            emitted_effects,
+            dropped_optional,
+            ..
+        } => {
+            assert!(emitted_effects.is_empty());
+            assert_eq!(dropped_optional.len(), 1);
+            assert!(
+                dropped_optional[0]
+                    .2
+                    .contains("uninitialized partial payload")
+            );
+        }
+        other => panic!("optional partial frame should drop with accounting, got {other:?}"),
+    }
+
+    // 4. cex2 parity: tampered `expected_law` with `profile_kind = Durable` and `status = Optional`
+    //    targeting an optional port STILL triggers `AtomicRejected` (never silently dropped!).
+    let mislabeled_dur = ObservableProfileLaw {
+        status: ObligationStatus::Optional,
+        ..ObservableProfileLaw::canonical(ProfileKind::Durable)
+    };
+    let tampered = mk_effect(
+        6001,
+        "public_sample",
+        64,
+        true,
+        None,
+        false,
+        Some(mislabeled_dur),
+    );
+    match validate_mixed_transition(
+        &reg,
+        &caps,
+        &MixedTransitionRequest {
+            pre_state: vec![77],
+            prev_seq: 4,
+            obs,
+            business_accepted: true,
+            candidate_post_state: vec![88],
+            proposed_effects: vec![tampered],
+            optional_sink_ready: true,
+        },
+    ) {
+        MixedDecisionOutcome::AtomicRejected {
+            preserved_state,
+            commit_seq,
+            phases,
+            ..
+        } => {
+            assert_eq!(preserved_state, vec![77]);
+            assert_eq!(commit_seq, 4);
+            assert_eq!(phases, &[BoundaryPhase::Observe, BoundaryPhase::Transition]);
+        }
+        other => panic!("mislabeled durable expected_law MUST atomically reject, got {other:?}"),
+    }
+}
