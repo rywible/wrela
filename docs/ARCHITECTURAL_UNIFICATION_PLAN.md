@@ -544,15 +544,15 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-00. **Owners:** evidence record types, canonical codecs and independent vectors.
 
-- [ ] Implement one clean, domain-separated canonical encoding for contract, realization, claim, evidence, root, and activation references (no legacy G4 dual-version shims). Separate proof identity cleanly from the structural execution plan without weakening any soundness binding. Define maximum record size, node count, fanout, depth and decoded bytes. Enforce canonical ordering, lengths and edge kinds.
-- [ ] **Live:** round-trip the serial, private-parallel and shared-region fixtures. Verify identical realization IDs under changed proof authors and different IDs under changed bytes, entry, region contract or worker limits. Reject duplicate fields, unknown versions, malformed lengths and noncanonical references. Measure size per node.
+- [x] Implement one clean, domain-separated canonical encoding for contract, realization, claim, evidence, root, and activation references (no legacy G4 dual-version shims). Separate proof identity cleanly from the structural execution plan without weakening any soundness binding. Define maximum record size, node count, fanout, depth and decoded bytes. Enforce canonical ordering, lengths and edge kinds.
+- [x] **Live:** round-trip the serial, private-parallel and shared-region fixtures. Verify identical realization IDs under changed proof authors and different IDs under changed bytes, entry, region contract or worker limits. Reject duplicate fields, unknown versions, malformed lengths and noncanonical references. Measure size per node.
 
 ### AU-E2 · Validate dependency closure and invalidate by evidence
 
 **Depends on:** AU-E1. **Owners:** bounded read-only graph traversal, closure validation and cache integrity tests.
 
-- [ ] Resolve exact subjects and required slots, topologically validate evidence, enforce trust identities and authenticated compiled dependencies, pin the snapshot, and expose verified read-only results. Build the reverse index in Tier 2A only. Drop or corrupt the index and show identical admission decisions via forward verification, including all required slots and indirect dependencies.
-- [ ] **Live:** test diamond sharing, cycles, missing premises, stale tool receipts, a wrong claim with matching type, trusted dependencies reached through `prooflib`, and the first record beyond each limit. Modify a scoped model and demonstrate dependent versus disjoint results. Count visits, decoded bytes and peak memory.
+- [x] Resolve exact subjects and required slots, topologically validate evidence, enforce trust identities and authenticated compiled dependencies, pin the snapshot, and expose verified read-only results. Build the reverse index in Tier 2A only. Drop or corrupt the index and show identical admission decisions via forward verification, including all required slots and indirect dependencies.
+- [x] **Live:** test diamond sharing, cycles, missing premises, stale tool receipts, a wrong claim with matching type, trusted dependencies reached through `prooflib`, and the first record beyond each limit. Modify a scoped model and demonstrate dependent versus disjoint results. Count visits, decoded bytes and peak memory.
 
 ### AU-E3 · Decompose the admission proof without decomposing authority
 
