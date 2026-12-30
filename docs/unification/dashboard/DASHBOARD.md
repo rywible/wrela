@@ -18,8 +18,8 @@
 | **Comparator** | `wrela-admit-6kernel-comparator` (`6/6`, sandboxed=`True`) | `wrela-admit-6kernel-comparator` (`6/6`, sandboxed=`True`) |
 | **`core_kernel_id`** | `106e6b765a0feb0e...` | `106e6b765a0feb0e...` |
 | **`runtime_id`** | `841d6e101b14c07e...` | `841d6e101b14c07e...` |
-| **Snapshot Content SHA-256** | `0ed36191d510b671...` | `8061f06d4a472320...` |
-| **Independent Reconciliation** | `PASS` (101 fields, 0 diffs) | `PASS` (94 fields, 0 diffs) |
+| **Snapshot Content SHA-256** | `da875c4f86c272e3...` | `8061f06d4a472320...` |
+| **Independent Reconciliation** | `PASS` (337 fields, 0 diffs) | `PASS` (253 fields, 0 diffs) |
 
 ## 2. All 10 Mandatory Measures (Tracked Separately — Zero Composite Score)
 
@@ -28,7 +28,7 @@
 | 1 | `synthesis_productivity` | **`unavailable`** (blocks_f5=`false`; awaits `AU-S1, AU-S2, AU-S3, AU-P1`) | **`unavailable`** (blocks_f5=`false`; awaits `AU-S1, AU-S2, AU-S3, AU-P1`) |
 | 2 | `cost_per_new_behavior` | **64.4945s** (`0.03583` vCPU-hr) / behavior (n=`6` distinct BehaviorIds, multi-target dedup=`1`, admitted-not-exec=`0`, campaign wall=`386.967s`) | **58.430667s** (`0.032461` vCPU-hr) / behavior (n=`3` distinct BehaviorIds, multi-target dedup=`1`, admitted-not-exec=`1`, campaign wall=`175.292s`) |
 | 3 | `time_to_first_admission` | median=**22.73s** (reached=`True`, completion=`7/7` = `1.0`, timeouts=`0`) | median=**17.021s** (reached=`True`, completion=`5/5` = `1.0`, timeouts=`0`) |
-| 4 | `marginal_verification_cost` | marginal check median=**22.73s** (n=`7`), storage median=`not_recorded_in_au00`; cold setup=`159.977s` (7 items) | marginal check median=**17.019s** (n=`5`), storage median=`11090820.0 B`; cold setup=`87.617s` (3 items) |
+| 4 | `marginal_verification_cost` | marginal check median=**22.73s** (n=`7`), storage median=`not_recorded`; cold setup=`159.977s` (7 items) | marginal check median=**17.019s** (n=`5`), storage median=`11090820.0 B`; cold setup=`87.617s` (3 items) |
 | 5 | `cross_contract_proof_reuse` | **`unavailable`** (blocks_f5=`false`; awaits `AU-E1, AU-E2, AU-O3, AU-P2`) | **`unavailable`** (blocks_f5=`false`; awaits `AU-E1, AU-E2, AU-O3, AU-P2`) |
 | 6 | `novel_abstractions_reused` | **`unavailable`** (blocks_f5=`false`; awaits `AU-O3, AU-P2, AU-L4`) | **`unavailable`** (blocks_f5=`false`; awaits `AU-O3, AU-P2, AU-L4`) |
 | 7 | `mining_return` | **`unavailable`** (blocks_f5=`false`; awaits `AU-M1, AU-M6, AU-P6, AU-Y2`) | **`unavailable`** (blocks_f5=`false`; awaits `AU-M1, AU-M6, AU-P6, AU-Y2`) |
@@ -47,9 +47,9 @@
 
 ### 4.1 Full-Panel Comparison (Demonstrating `CHANGED_DENOMINATOR` Guard)
 
-- **Hardware comparable:** `True` (both `m7i.8xlarge`, `x86_64`, `vcpu_hours`)
+- **Hardware comparable:** `True` (both `m7i.8xlarge`, 32 vCPU, 123.8 GiB, `x86_64`, `vcpu_hours`, comparator=`6/6` sandboxed=`True`)
 - **Denominator comparable:** `False` — `panel_g4_au00_calibration_v1` (7 pos / 10 total) vs `panel_f0_fresh_calibration_v1` (5 pos / 6 total)
-- **Series splice allowed:** `False` (panel-level rate deltas explicitly blocked with `CHANGED_DENOMINATOR`!)
+- **Series splice allowed:** `False` (splicing blocked with `CHANGED_DENOMINATOR`!)
 - **Detected Guard (`CHANGED_DENOMINATOR`):** Panel/denominator changed between 'snapshot_gen0_g4' (panel=panel_g4_au00_calibration_v1, pos=7) and 'snapshot_gen0_f0' (panel=panel_f0_fresh_calibration_v1, pos=5); panel-level rate splicing blocked.
 
 ### 4.2 Matched-Denominator Shared Anchor Comparison (`panel_shared_anchor_v1`: 3 tasks / 2 BehaviorIds)
@@ -74,12 +74,12 @@
 
 | Check / Detector | Mechanism | Enforcement |
 |---|---|---|
-| **Immutable Raw Fragments** | Canonical SHA-256 `payload_sha256` + upstream `source_provenance` SHA-256 + forbidden summary key scan | Fail-closed (`FRAGMENT_DIGEST_MISMATCH`, `EDITABLE_SUMMARY_FORBIDDEN`) |
-| **Independent Recomputation** | Separate pure-Python verifier sharing zero aggregation helpers (`--reconcile`) | Exact reconciliation (`0` discrepancies on both snapshots) |
-| **(1) Duplicated Solve** | Rejects duplicate `(behavior_id, target)`, prior-solved claimed as new, and multi-target double-count claims | Fail-closed (`DUPLICATED_SOLVE`) |
-| **(2) Omitted Timeout** | Exact panel manifest task-ID bijection + nonzero timeout cost + right-censored survival median (`median_reached=false` when <50%) | Fail-closed (`OMITTED_TIMEOUT`) |
+| **Immutable Raw Fragments** | Canonical SHA-256 `payload_sha256` + upstream `source_provenance` SHA-256 + forbidden summary key scan + fail-closed panel registration | Fail-closed (`FRAGMENT_DIGEST_MISMATCH`, `EDITABLE_SUMMARY_FORBIDDEN`, `UNKNOWN_PANEL_MANIFEST`, `PANEL_MANIFEST_MISMATCH`) |
+| **Independent Recomputation** | Separate pure-Python verifier sharing zero aggregation helpers (`--reconcile`), covering top-level totals plus `m2`/`m3`/`m4` sub-breakdowns | Exact reconciliation (`0` discrepancies on both snapshots) |
+| **(1) Duplicated Solve** | Rejects duplicate `task_id` and `(behavior_id, target)` both within AND across fragments, prior-solved claimed as new, and multi-target double-count claims | Fail-closed (`DUPLICATED_SOLVE`) |
+| **(2) Omitted Timeout** | Exact panel manifest task-ID + `task_role`/`target`/`behavior_id` bijection + `positive_task_count` parity + nonzero timeout cost + right-censored survival median (`median_reached=false` when <50%) | Fail-closed (`OMITTED_TIMEOUT`) |
 | **(3) Changed Denominator** | Compares pinned `panel_id`, `panel_sha256`, `positive_task_count` before rate deltas | Blocks rate splicing (`CHANGED_DENOMINATOR`) |
-| **(4) Incomparable Hardware** | Compares `instance_type`, `cpu_model`, `vcpus`, `arch`, `compute_unit`, `gpu_unit`; forbids CPU/GPU conversion | Blocks series splicing (`INCOMPARABLE_HARDWARE`) |
+| **(4) Incomparable Hardware** | Compares `instance_type`, `cpu_model`, `vcpus`, `ram_gib`, `arch`, `compute_unit`, `gpu_unit`, and `comparator.{quorum, sandboxed}`; forbids CPU/GPU conversion | Blocks series splicing (`INCOMPARABLE_HARDWARE`) |
 | **(5) Regression Alongside Gain** | Per-measure signed directions (`gains` & `regressions` listed side-by-side, `mixed_outcome=true`, zero composite score, `offset_by_perf_wins=false`) | Enforced (`REGRESSION_ALONGSIDE_GAIN`) |
 
 ### 5.1 Deterministic Non-Collapsing Mixed-Outcome Demonstration (`--self-test` Fixture)

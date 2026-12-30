@@ -353,7 +353,7 @@
         "task_id": "g4_cal_rle_impossible_refute",
         "name": "rle_impossible_1024_512",
         "behavior_id": "8b43c614ee8a910ea6936d93379ef059ea108a0bc70917189bddba0122c5d66b",
-        "deploy_id": null,
+        "deploy_id": "45714ea079eae6107ae2b7b87a73491111b96ff6626a2df134edf05fc05e01cc",
         "target": "rv64im",
         "family": "rle_refutation",
         "difficulty": "L0_impossible",
@@ -419,5 +419,5 @@
       }
     ]
   },
-  "payload_sha256": "3050f7e3526515ee171d7620c234c8fa80c101774a31c46658628b1cc08e463c"
+  "payload_sha256": "012f550b4679d904216b6636f714447e44e678bdad9c53c9a5c222814a5e5769"
 }

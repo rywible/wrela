@@ -418,9 +418,16 @@ def validate_raw_fragment(
                 {"fragment_id": fid, "observed_count": len(tasks), "expected_count": declared_total},
             )
 
-        # Panel manifest completeness check (exact task ID bijection -> catches dropped timeout rows)
+        # Panel manifest completeness check (fail-closed on unregistered panel_id + exact per-task bijection)
         panel_id = task_manifest_pin.get("panel_id")
-        if panel_manifests is not None and panel_id in panel_manifests:
+        manifest_pos_expected: Optional[int] = None
+        if panel_manifests is not None:
+            if not panel_id or panel_id not in panel_manifests:
+                raise DashboardIntegrityError(
+                    "UNKNOWN_PANEL_MANIFEST",
+                    f"Fragment '{fid}' references unregistered panel_id={panel_id!r}; fail-closed against unknown panel manifests.",
+                    {"fragment_id": fid, "panel_id": panel_id, "registered_panels": sorted(panel_manifests.keys())},
+                )
             pm = panel_manifests[panel_id]
             validate_panel_manifest(pm)
             if task_manifest_pin.get("panel_sha256") != pm["panel_sha256"]:
@@ -434,7 +441,8 @@ def validate_raw_fragment(
                         "manifest_sha": pm["panel_sha256"],
                     },
                 )
-            manifest_ids = {t["task_id"] for t in pm["tasks"]}
+            manifest_by_id = {t["task_id"]: t for t in pm["tasks"]}
+            manifest_ids = set(manifest_by_id.keys())
             observed_ids = {t.get("task_id") for t in tasks}
             missing = sorted(manifest_ids - observed_ids)
             extra = sorted(tid for tid in (observed_ids - manifest_ids) if tid is not None)
@@ -456,7 +464,107 @@ def validate_raw_fragment(
                     f"Fragment '{fid}' contains undeclared task(s) not in panel '{panel_id}': {extra}",
                     {"fragment_id": fid, "panel_id": panel_id, "extra_task_ids": extra},
                 )
+
+            # Exact per-task bijection against pinned panel manifest: task_role, target, behavior_id (and deploy_id when present)
+            for row in tasks:
+                tid = row.get("task_id")
+                if not tid:
+                    raise DashboardIntegrityError("MISSING_TASK_ID", f"Fragment '{fid}' contains task without task_id")
+                mt = manifest_by_id[tid]
+                obs_role = row.get("task_role", "positive")
+                exp_role = mt["task_role"]
+                if obs_role != exp_role:
+                    raise DashboardIntegrityError(
+                        "OMITTED_TIMEOUT",
+                        f"Task '{tid}' in fragment '{fid}' reclassified task_role from pinned manifest '{exp_role}' to '{obs_role}' (denominator manipulation / omitted timeout).",
+                        {
+                            "fragment_id": fid,
+                            "panel_id": panel_id,
+                            "task_id": tid,
+                            "expected_task_role": exp_role,
+                            "observed_task_role": obs_role,
+                        },
+                    )
+                if row.get("target") != mt["target"]:
+                    raise DashboardIntegrityError(
+                        "PANEL_MANIFEST_MISMATCH",
+                        f"Task '{tid}' in fragment '{fid}' target drift vs panel '{panel_id}': expected={mt['target']!r}, observed={row.get('target')!r}",
+                        {
+                            "fragment_id": fid,
+                            "panel_id": panel_id,
+                            "task_id": tid,
+                            "field": "target",
+                            "expected": mt["target"],
+                            "observed": row.get("target"),
+                        },
+                    )
+                if row.get("behavior_id") != mt["behavior_id"]:
+                    raise DashboardIntegrityError(
+                        "PANEL_MANIFEST_MISMATCH",
+                        f"Task '{tid}' in fragment '{fid}' behavior_id drift vs panel '{panel_id}': expected={mt['behavior_id']!r}, observed={row.get('behavior_id')!r}",
+                        {
+                            "fragment_id": fid,
+                            "panel_id": panel_id,
+                            "task_id": tid,
+                            "field": "behavior_id",
+                            "expected": mt["behavior_id"],
+                            "observed": row.get("behavior_id"),
+                        },
+                    )
+                if "deploy_id" in row and "deploy_id" in mt and row.get("deploy_id") != mt["deploy_id"]:
+                    raise DashboardIntegrityError(
+                        "PANEL_MANIFEST_MISMATCH",
+                        f"Task '{tid}' in fragment '{fid}' deploy_id drift vs panel '{panel_id}': expected={mt['deploy_id']!r}, observed={row.get('deploy_id')!r}",
+                        {
+                            "fragment_id": fid,
+                            "panel_id": panel_id,
+                            "task_id": tid,
+                            "field": "deploy_id",
+                            "expected": mt["deploy_id"],
+                            "observed": row.get("deploy_id"),
+                        },
+                    )
+
+            manifest_total = len(pm["tasks"])
+            manifest_pos_expected = sum(1 for t in pm["tasks"] if t["task_role"] == "positive")
+            manifest_neg = manifest_total - manifest_pos_expected
+            pin_total = task_manifest_pin.get("task_count")
+            pin_pos = task_manifest_pin.get("positive_task_count")
+            pin_neg = task_manifest_pin.get("negative_task_count")
+            if pin_total != manifest_total or pin_pos != manifest_pos_expected or (pin_neg is not None and pin_neg != manifest_neg):
+                err_code = (
+                    "OMITTED_TIMEOUT"
+                    if (pin_pos is not None and int(pin_pos) < manifest_pos_expected)
+                    or (pin_total is not None and int(pin_total) < manifest_total)
+                    else "PANEL_MANIFEST_MISMATCH"
+                )
+                raise DashboardIntegrityError(
+                    err_code,
+                    f"Fragment '{fid}' pinned task_manifest counts mismatch panel '{panel_id}': "
+                    f"manifest=(total={manifest_total}, pos={manifest_pos_expected}, neg={manifest_neg}), "
+                    f"pin=(total={pin_total}, pos={pin_pos}, neg={pin_neg}).",
+                    {
+                        "fragment_id": fid,
+                        "panel_id": panel_id,
+                        "manifest_total": manifest_total,
+                        "manifest_positive_task_count": manifest_pos_expected,
+                        "manifest_negative_task_count": manifest_neg,
+                        "pin_total": pin_total,
+                        "pin_positive_task_count": pin_pos,
+                        "pin_negative_task_count": pin_neg,
+                    },
+                )
             audit_summary["checks_passed"].append("panel_manifest_bijection")
+        else:
+            declared_pos = task_manifest_pin.get("positive_task_count")
+            if declared_pos is not None:
+                obs_pos_unreg = sum(1 for r in tasks if r.get("task_role", "positive") == "positive")
+                if obs_pos_unreg < int(declared_pos):
+                    raise DashboardIntegrityError(
+                        "OMITTED_TIMEOUT",
+                        f"Fragment '{fid}' has only {obs_pos_unreg} positive task records vs pinned positive_task_count={declared_pos} (possible task_role reclassification).",
+                        {"fragment_id": fid, "observed_positive": obs_pos_unreg, "expected_positive": int(declared_pos)},
+                    )
 
         # Per-task anomaly guards: duplicated solve, omitted timeout masking, unit mixing
         seen_task_ids: Set[str] = set()
@@ -537,6 +645,16 @@ def validate_raw_fragment(
                     )
                 if row.get("executed_verified") is True and bid not in prior_solved:
                     distinct_new_admitted_exec.add(bid)
+
+        # Belt-and-suspenders check: observed positive count matches pinned manifest positive_task_count
+        if manifest_pos_expected is not None:
+            obs_pos_count = sum(1 for r in tasks if r.get("task_role", "positive") == "positive")
+            if obs_pos_count != manifest_pos_expected:
+                raise DashboardIntegrityError(
+                    "OMITTED_TIMEOUT",
+                    f"Fragment '{fid}' observed positive task count ({obs_pos_count}) disagrees with pinned manifest positive_task_count ({manifest_pos_expected}).",
+                    {"fragment_id": fid, "observed_positive": obs_pos_count, "expected_positive": manifest_pos_expected},
+                )
 
         # If a producer attached a claimed distinct new behavior count, catch multi-target double counting!
         if "claimed_distinct_new_behaviors" in payload:
@@ -1454,6 +1572,53 @@ def compute_snapshot_from_fragments(
         primary_env_pin = copy.deepcopy(fragments_with_paths[0][0]["environment_pin"])
 
     task_frags = by_kind.get("task_observations", [])
+
+    # Cross-fragment DUPLICATED_SOLVE guard: enforce unique task_id AND admitted (behavior_id, target)
+    # across ALL task_observations fragments included in this snapshot.
+    cross_seen_task_ids: Dict[str, str] = {}
+    cross_seen_admitted_bt: Dict[Tuple[str, str], Tuple[str, str]] = {}
+    for tf in task_frags:
+        tf_id = str(tf["fragment_id"])
+        for row in tf["payload"].get("tasks", []):
+            tid = row.get("task_id")
+            if tid in cross_seen_task_ids:
+                raise DashboardIntegrityError(
+                    "DUPLICATED_SOLVE",
+                    f"Cross-fragment duplicate task_id '{tid}' in snapshot '{snapshot_id}' across fragments '{cross_seen_task_ids[tid]}' and '{tf_id}'.",
+                    {
+                        "snapshot_id": snapshot_id,
+                        "task_id": tid,
+                        "fragment_ids": [cross_seen_task_ids[tid], tf_id],
+                    },
+                )
+            if tid is not None:
+                cross_seen_task_ids[str(tid)] = tf_id
+
+            role = row.get("task_role", "positive")
+            outcome = row.get("outcome")
+            if role == "positive" and outcome == "admitted":
+                bid = row.get("behavior_id")
+                target = str(row.get("target", ""))
+                if bid:
+                    bt_key = (str(bid), target)
+                    if bt_key in cross_seen_admitted_bt:
+                        prev_fid, prev_tid = cross_seen_admitted_bt[bt_key]
+                        raise DashboardIntegrityError(
+                            "DUPLICATED_SOLVE",
+                            f"Cross-fragment duplicated solve for behavior_id={str(bid)[:16]}... on target={target} "
+                            f"in snapshot '{snapshot_id}': ({prev_fid}:{prev_tid}) and ({tf_id}:{tid}).",
+                            {
+                                "snapshot_id": snapshot_id,
+                                "behavior_id": str(bid),
+                                "target": target,
+                                "occurrences": [
+                                    {"fragment_id": prev_fid, "task_id": prev_tid},
+                                    {"fragment_id": tf_id, "task_id": str(tid)},
+                                ],
+                            },
+                        )
+                    cross_seen_admitted_bt[bt_key] = (tf_id, str(tid))
+
     measures: Dict[str, Any] = {
         "synthesis_productivity": _compute_synthesis_productivity(task_frags),
         "cost_per_new_behavior": _compute_cost_per_new_behavior(task_frags),
@@ -1682,6 +1847,10 @@ def independent_recompute_and_reconcile(
         wall_sum = 0.0
         usd_sum = 0.0
         unit_sums: Dict[str, float] = {}
+        m2_fam_wall: Dict[str, float] = {}
+        m2_fam_bids: Dict[str, Set[str]] = {}
+        m2_diff_wall: Dict[str, float] = {}
+        m2_diff_bids: Dict[str, Set[str]] = {}
         for f in t_frags:
             pr = set(f["payload"].get("prior_solved_behavior_ids", []))
             du = f["environment_pin"]["resource_units"].get("compute_unit", "vcpu_hours")
@@ -1691,14 +1860,22 @@ def independent_recompute_and_reconcile(
                 cu = cs.get("compute_unit", du)
                 unit_sums[cu] = unit_sums.get(cu, 0.0) + float(cs.get("allocated_compute_hours", 0.0))
             for t in f["payload"].get("tasks", []):
-                wall_sum += float(t.get("wall_seconds", 0.0))
+                tw = float(t.get("wall_seconds", 0.0))
+                wall_sum += tw
                 usd_sum += float(t.get("external_spend_usd", 0.0))
                 cu = t.get("compute_unit", du)
                 unit_sums[cu] = unit_sums.get(cu, 0.0) + float(t.get("allocated_compute_hours", 0.0))
-                if t.get("task_role", "positive") == "positive" and t.get("outcome") == "admitted" and t.get("executed_verified") is True:
-                    adm_exec_cnt += 1
-                    if t["behavior_id"] not in pr:
-                        bids_new.add(t["behavior_id"])
+                if t.get("task_role", "positive") == "positive":
+                    fam = str(t.get("family", "unknown"))
+                    diff_k = str(t.get("difficulty", "unknown"))
+                    m2_fam_wall[fam] = m2_fam_wall.get(fam, 0.0) + tw
+                    m2_diff_wall[diff_k] = m2_diff_wall.get(diff_k, 0.0) + tw
+                    if t.get("outcome") == "admitted" and t.get("executed_verified") is True:
+                        adm_exec_cnt += 1
+                        if t["behavior_id"] not in pr:
+                            bids_new.add(t["behavior_id"])
+                            m2_fam_bids.setdefault(fam, set()).add(t["behavior_id"])
+                            m2_diff_bids.setdefault(diff_k, set()).add(t["behavior_id"])
         n_b = len(bids_new)
         fields_checked += _indep_compare_leaf("m2.distinct_new_behaviors", n_b, m2["distinct_new_behaviors_admitted_and_executed"], diffs)
         fields_checked += _indep_compare_leaf("m2.distinct_behavior_ids", sorted(bids_new), m2["distinct_behavior_ids"], diffs)
@@ -1713,6 +1890,24 @@ def independent_recompute_and_reconcile(
             m2["compute_per_new_behavior_by_unit"],
             diffs,
         )
+        exp_m2_by_family = {
+            fam: {
+                "distinct_new_behaviors": len(m2_fam_bids.get(fam, set())),
+                "task_wall_seconds": round(w, 6),
+                "wall_seconds_per_new_behavior": round(w / len(m2_fam_bids[fam]), 6) if m2_fam_bids.get(fam) else None,
+            }
+            for fam, w in sorted(m2_fam_wall.items())
+        }
+        exp_m2_by_difficulty = {
+            dk: {
+                "distinct_new_behaviors": len(m2_diff_bids.get(dk, set())),
+                "task_wall_seconds": round(w, 6),
+                "wall_seconds_per_new_behavior": round(w / len(m2_diff_bids[dk]), 6) if m2_diff_bids.get(dk) else None,
+            }
+            for dk, w in sorted(m2_diff_wall.items())
+        }
+        fields_checked += _indep_compare_leaf("m2.by_family", exp_m2_by_family, m2.get("by_family"), diffs)
+        fields_checked += _indep_compare_leaf("m2.by_difficulty", exp_m2_by_difficulty, m2.get("by_difficulty"), diffs)
 
     # --- Measure 3: time_to_first_admission ---
     m3 = snap_m["time_to_first_admission"]
@@ -1720,18 +1915,57 @@ def independent_recompute_and_reconcile(
     if not pos_tasks:
         fields_checked += _indep_compare_leaf("measures.time_to_first_admission.status", "unavailable", m3.get("status"), diffs)
     else:
-        adm_t = [float(t.get("time_to_first_admission_seconds", t.get("wall_seconds", 0.0))) for t in pos_tasks if t.get("outcome") == "admitted"]
-        to_t = sum(1 for t in pos_tasks if t.get("outcome") == "timeout")
-        fl_t = sum(1 for t in pos_tasks if t.get("outcome") not in ("admitted", "timeout"))
-        med_ok, med_val = _indep_surv_med(adm_t, len(pos_tasks))
-        ov = m3["overall"]
-        fields_checked += _indep_compare_leaf("m3.total_positive", len(pos_tasks), ov["total_positive_tasks"], diffs)
-        fields_checked += _indep_compare_leaf("m3.completed", len(adm_t), ov["completed_count"], diffs)
-        fields_checked += _indep_compare_leaf("m3.timeouts", to_t, ov["censored_timeout_count"], diffs)
-        fields_checked += _indep_compare_leaf("m3.failed", fl_t, ov["failed_count"], diffs)
-        fields_checked += _indep_compare_leaf("m3.completion_fraction", round(len(adm_t) / len(pos_tasks), 6), ov["completion_fraction"], diffs)
-        fields_checked += _indep_compare_leaf("m3.median_reached", med_ok, ov["median_reached"], diffs)
-        fields_checked += _indep_compare_leaf("m3.median_seconds", med_val, ov["median_seconds"], diffs)
+        def _indep_check_ttfa_group(prefix: str, rows: List[Dict[str, Any]], actual_grp: Any) -> int:
+            if not isinstance(actual_grp, dict):
+                diffs.append(f"{prefix}: expected dict, got {type(actual_grp).__name__}")
+                return 1
+            c_cnt = 0
+            adm_times_g = [float(t.get("time_to_first_admission_seconds", t.get("wall_seconds", 0.0))) for t in rows if t.get("outcome") == "admitted"]
+            to_g = sum(1 for t in rows if t.get("outcome") == "timeout")
+            fl_g = sum(1 for t in rows if t.get("outcome") not in ("admitted", "timeout"))
+            med_ok_g, med_val_g = _indep_surv_med(adm_times_g, len(rows))
+            c_cnt += _indep_compare_leaf(f"{prefix}.total_positive_tasks", len(rows), actual_grp.get("total_positive_tasks"), diffs)
+            c_cnt += _indep_compare_leaf(f"{prefix}.completed_count", len(adm_times_g), actual_grp.get("completed_count"), diffs)
+            c_cnt += _indep_compare_leaf(f"{prefix}.censored_timeout_count", to_g, actual_grp.get("censored_timeout_count"), diffs)
+            c_cnt += _indep_compare_leaf(f"{prefix}.failed_count", fl_g, actual_grp.get("failed_count"), diffs)
+            c_cnt += _indep_compare_leaf(f"{prefix}.completion_fraction", round(len(adm_times_g) / len(rows), 6) if rows else 0.0, actual_grp.get("completion_fraction"), diffs)
+            c_cnt += _indep_compare_leaf(f"{prefix}.median_reached", med_ok_g, actual_grp.get("median_reached"), diffs)
+            c_cnt += _indep_compare_leaf(f"{prefix}.median_seconds", med_val_g, actual_grp.get("median_seconds"), diffs)
+            if not adm_times_g:
+                c_cnt += _indep_compare_leaf(f"{prefix}.admitted_only_summary", None, actual_grp.get("admitted_only_summary"), diffs)
+            else:
+                aos = actual_grp.get("admitted_only_summary")
+                if not isinstance(aos, dict):
+                    diffs.append(f"{prefix}.admitted_only_summary: expected dict, got {type(aos).__name__}")
+                    c_cnt += 1
+                else:
+                    c_cnt += _indep_compare_leaf(f"{prefix}.admitted_only_summary.n", len(adm_times_g), aos.get("n"), diffs)
+                    c_cnt += _indep_compare_leaf(f"{prefix}.admitted_only_summary.median", _indep_med(adm_times_g), aos.get("median"), diffs)
+                    c_cnt += _indep_compare_leaf(f"{prefix}.admitted_only_summary.mean", round(sum(adm_times_g) / len(adm_times_g), 6), aos.get("mean"), diffs)
+                    c_cnt += _indep_compare_leaf(f"{prefix}.admitted_only_summary.min", round(min(adm_times_g), 6), aos.get("min"), diffs)
+                    c_cnt += _indep_compare_leaf(f"{prefix}.admitted_only_summary.max", round(max(adm_times_g), 6), aos.get("max"), diffs)
+            return c_cnt
+
+        fields_checked += _indep_check_ttfa_group("m3.overall", pos_tasks, m3.get("overall"))
+
+        m3_by_target: Dict[str, List[Dict[str, Any]]] = {}
+        m3_by_family: Dict[str, List[Dict[str, Any]]] = {}
+        m3_by_difficulty: Dict[str, List[Dict[str, Any]]] = {}
+        for t in pos_tasks:
+            m3_by_target.setdefault(str(t.get("target", "unknown")), []).append(t)
+            m3_by_family.setdefault(str(t.get("family", "unknown")), []).append(t)
+            m3_by_difficulty.setdefault(str(t.get("difficulty", "unknown")), []).append(t)
+
+        for dim_name, exp_map in (("by_target", m3_by_target), ("by_family", m3_by_family), ("by_difficulty", m3_by_difficulty)):
+            act_map = m3.get(dim_name)
+            if not isinstance(act_map, dict):
+                diffs.append(f"m3.{dim_name}: expected dict, got {type(act_map).__name__}")
+                fields_checked += 1
+                continue
+            fields_checked += _indep_compare_leaf(f"m3.{dim_name}.keys", sorted(exp_map.keys()), sorted(act_map.keys()), diffs)
+            for k in sorted(exp_map.keys()):
+                if k in act_map:
+                    fields_checked += _indep_check_ttfa_group(f"m3.{dim_name}[{k}]", exp_map[k], act_map[k])
 
     # --- Measure 4: marginal_verification_cost ---
     m4 = snap_m["marginal_verification_cost"]
@@ -1926,13 +2160,19 @@ def _hardware_fingerprint(snap: Dict[str, Any]) -> Tuple[Any, ...]:
     ep = snap["environment_pin"]
     hc = ep["host_class"]
     ru = ep["resource_units"]
+    comp = ep.get("comparator") or {}
+    ram = hc.get("ram_gib")
+    ram_norm = round(float(ram), 1) if isinstance(ram, (int, float)) and not isinstance(ram, bool) else ram
     return (
         hc.get("instance_type"),
         hc.get("cpu_model"),
         hc.get("vcpus"),
+        ram_norm,
         hc.get("arch"),
         ru.get("compute_unit"),
         ru.get("gpu_unit"),
+        comp.get("quorum"),
+        comp.get("sandboxed"),
     )
 
 
@@ -1991,7 +2231,7 @@ def compare_snapshots(
     """
     anomalies: List[Dict[str, Any]] = []
 
-    # 1. Hardware & resource unit comparability guard
+    # 1. Hardware, resource unit, and comparator comparability guard
     hw_base = _hardware_fingerprint(baseline)
     hw_cand = _hardware_fingerprint(candidate)
     hardware_comparable = hw_base == hw_cand
@@ -2001,13 +2241,15 @@ def compare_snapshots(
                 "code": "INCOMPARABLE_HARDWARE",
                 "severity": "block_series_splice",
                 "message": (
-                    f"Refusing to splice series across incompatible host/resource classes: "
+                    f"Refusing to splice series across incompatible host/resource/comparator classes: "
                     f"baseline={hw_base} vs candidate={hw_cand}"
                 ),
                 "baseline_host": baseline["environment_pin"]["host_class"],
                 "candidate_host": candidate["environment_pin"]["host_class"],
                 "baseline_units": baseline["environment_pin"]["resource_units"],
                 "candidate_units": candidate["environment_pin"]["resource_units"],
+                "baseline_comparator": baseline["environment_pin"].get("comparator"),
+                "candidate_comparator": candidate["environment_pin"].get("comparator"),
             }
         )
 
@@ -3045,7 +3287,7 @@ def seed_g4_from_au00(repo_root: Path) -> Dict[str, Any]:
                 "task_id": "g4_cal_rle_impossible_refute",
                 "name": "rle_impossible_1024_512",
                 "behavior_id": cas_fix["records"]["refutation_rle_impossible_1024_512"]["behavior_id"],
-                "deploy_id": None,
+                "deploy_id": corpus_by_name["rle_impossible_1024_512"]["deploy_id"],
                 "target": "rv64im",
                 "family": "rle_refutation",
                 "difficulty": "L0_impossible",
@@ -3771,18 +4013,24 @@ def render_dashboard_markdown(
     lines.append("")
 
     # Section 1: Generation Snapshots & Pinned Environments
+    g4_gen_id = snap_g4["generation_id"]
+    f0_gen_id = snap_f0["generation_id"]
+    g4_snap_file = f"{snap_g4['snapshot_id']}.json"
+    f0_snap_file = f"{snap_f0['snapshot_id']}.json"
     lines.append("## 1. Published Generation Snapshots & Pinned Environments")
     lines.append("")
-    lines.append("| Field | `gen0_g4_seed` ([`snapshot_gen0_g4.json`](snapshot_gen0_g4.json)) | `gen0_f0_calibrated` ([`snapshot_gen0_f0.json`](snapshot_gen0_f0.json)) |")
+    lines.append(f"| Field | `{g4_gen_id}` ([`{g4_snap_file}`]({g4_snap_file})) | `{f0_gen_id}` ([`{f0_snap_file}`]({f0_snap_file})) |")
     lines.append("|---|---|---|")
     ep_g4 = snap_g4["environment_pin"]
     ep_f0 = snap_f0["environment_pin"]
+    tm_g4 = ep_g4.get("task_manifest") or {}
+    tm_f0 = ep_f0.get("task_manifest") or {}
     lines.append(f"| **Snapshot ID** | `{snap_g4['snapshot_id']}` | `{snap_f0['snapshot_id']}` |")
     lines.append(f"| **Parent Snapshot** | `{snap_g4['parent_snapshot_id']}` | `{snap_f0['parent_snapshot_id']}` |")
     lines.append(f"| **Revision SHA** | `{snap_g4['revision_sha'][:12]}` | `{snap_f0['revision_sha'][:12]}` |")
     lines.append(f"| **Evaluation Epoch** | `{ep_g4['evaluation_epoch']}` | `{ep_f0['evaluation_epoch']}` |")
     lines.append(f"| **Producer** | `{ep_g4['producer_id']}` (`{ep_g4['producer_version']}`) | `{ep_f0['producer_id']}` (`{ep_f0['producer_version']}`) |")
-    lines.append(f"| **Panel Manifest** | `{ep_g4['task_manifest']['panel_id']}` (`{ep_g4['task_manifest']['positive_task_count']}` pos / `{ep_g4['task_manifest']['task_count']}` total) | `{ep_f0['task_manifest']['panel_id']}` (`{ep_f0['task_manifest']['positive_task_count']}` pos / `{ep_f0['task_manifest']['task_count']}` total) |")
+    lines.append(f"| **Panel Manifest** | `{tm_g4.get('panel_id')}` (`{tm_g4.get('positive_task_count')}` pos / `{tm_g4.get('task_count')}` total) | `{tm_f0.get('panel_id')}` (`{tm_f0.get('positive_task_count')}` pos / `{tm_f0.get('task_count')}` total) |")
     lines.append(f"| **Host Class** | `{ep_g4['host_class']['instance_type']}` ({ep_g4['host_class']['vcpus']} vCPU, {ep_g4['host_class']['ram_gib']} GiB, `{ep_g4['host_class']['arch']}`) | `{ep_f0['host_class']['instance_type']}` ({ep_f0['host_class']['vcpus']} vCPU, {ep_f0['host_class']['ram_gib']} GiB, `{ep_f0['host_class']['arch']}`) |")
     lines.append(f"| **Resource Units** | `{ep_g4['resource_units']['compute_unit']}`, `{ep_g4['resource_units']['time_unit']}` (no CPU/GPU conversion) | `{ep_f0['resource_units']['compute_unit']}`, `{ep_f0['resource_units']['time_unit']}` (no CPU/GPU conversion) |")
     lines.append(f"| **Cache State** | `{ep_g4['cache_state']}` | `{ep_f0['cache_state']}` |")
@@ -3803,9 +4051,13 @@ def render_dashboard_markdown(
             pkgs = ", ".join(m.get("required_upstream_packages", []))
             return f"**`unavailable`** (blocks_f5=`false`; awaits `{pkgs}`)"
         if m_name == "cost_per_new_behavior":
-            vcpu_pb = m["compute_per_new_behavior_by_unit"].get("vcpu_hours")
+            comp_map = m.get("compute_per_new_behavior_by_unit") or {}
+            if list(comp_map.keys()) == ["vcpu_hours"]:
+                comp_str = f"`{comp_map['vcpu_hours']}` vCPU-hr"
+            else:
+                comp_str = ", ".join(f"`{v}` {u}" for u, v in sorted(comp_map.items())) or "`None`"
             return (
-                f"**{m['wall_seconds_per_new_behavior']}s** (`{vcpu_pb}` vCPU-hr) / behavior "
+                f"**{m['wall_seconds_per_new_behavior']}s** ({comp_str}) / behavior "
                 f"(n=`{m['distinct_new_behaviors_admitted_and_executed']}` distinct BehaviorIds, "
                 f"multi-target dedup=`{m['multi_target_dedup_count']}`, "
                 f"admitted-not-exec=`{m['admitted_not_executed_count']}`, "
@@ -3823,7 +4075,7 @@ def render_dashboard_markdown(
             cs = m["cold_setup"]
             mg = m["marginal_per_instance"]["overall"]
             chk_med = mg["checking_wall_seconds"]["median"]
-            sto_str = f"{mg['storage_bytes']['median']} B" if mg["storage_bytes"] else "not_recorded_in_au00"
+            sto_str = f"{mg['storage_bytes']['median']} B" if mg["storage_bytes"] else "not_recorded"
             return (
                 f"marginal check median=**{chk_med}s** (n=`{mg['sample_size']}`), "
                 f"storage median=`{sto_str}`; cold setup=`{cs['total_wall_seconds']}s` ({cs['item_count']} items)"
@@ -3832,22 +4084,35 @@ def render_dashboard_markdown(
             t0a = m["tiers"]["tier_0a"]["counts"]
             t0b = m["tiers"]["tier_0b"]["counts"]
             t1 = m["tiers"]["tier_1"]["counts"]
+            t0a_d = m["tiers"]["tier_0a"].get("deltas_vs_g4", {})
+            t0b_d = m["tiers"]["tier_0b"].get("deltas_vs_g4", {})
+            t1_d = m["tiers"]["tier_1"].get("deltas_vs_g4", {})
+            all_delta_vals = [int(v) for d in (t0a_d, t0b_d, t1_d) for v in d.values()]
+            if all(v == 0 for v in all_delta_vals):
+                deltas_str = "0"
+            else:
+                delta_parts: List[str] = []
+                for tier_lbl, dmap in (("0A", t0a_d), ("0B", t0b_d), ("1", t1_d)):
+                    nz = [f"{k}={int(v):+d}" for k, v in sorted(dmap.items()) if int(v) != 0]
+                    if nz:
+                        delta_parts.append(f"{tier_lbl}({', '.join(nz)})")
+                deltas_str = "; ".join(delta_parts)
             return (
                 f"0A=`{t0a['rust_non_test_loc']}` LOC / `{t0a['lean_non_theorem_defs']}` defs, "
                 f"0B=`{t0b['lean_non_theorem_defs']}` defs, "
                 f"1=`{t1['rust_non_test_loc']}` LOC / `{t1['recovery_edges']}` rec-edges; "
-                f"deltas=`0`, overruns=**`{m['overrun_count']}`**, within_budget=`{m['within_budget']}`"
+                f"deltas=`{deltas_str}`, overruns=**`{m['overrun_count']}`**, within_budget=`{m['within_budget']}`"
             )
         return f"`{m.get('status')}`"
 
-    lines.append("| # | Measure | `gen0_g4_seed` | `gen0_f0_calibrated` |")
+    lines.append(f"| # | Measure | `{g4_gen_id}` | `{f0_gen_id}` |")
     lines.append("|---:|---|---|---|")
     for idx, m_name in enumerate(MANDATORY_MEASURES, 1):
         lines.append(f"| {idx} | `{m_name}` | {_fmt_measure_cell(m_name, snap_g4)} | {_fmt_measure_cell(m_name, snap_f0)} |")
     lines.append("")
 
-    # Section 3: Per-Target Breakdowns for Live F0 Historical Producer Probe
-    lines.append("## 3. Live Historical Producer Probe Breakdown (`gen0_f0_calibrated` on `panel_f0_fresh_calibration_v1`)")
+    # Section 3: Per-Target Breakdowns for Live Historical Producer Probe
+    lines.append(f"## 3. Live Historical Producer Probe Breakdown (`{f0_gen_id}` on `{tm_f0.get('panel_id')}`)")
     lines.append("")
     f0_ttfa = snap_f0["measures"]["time_to_first_admission"]["by_target"]
     f0_mvc = snap_f0["measures"]["marginal_verification_cost"]["marginal_per_instance"]["by_target"]
@@ -3864,23 +4129,56 @@ def render_dashboard_markdown(
     lines.append("")
 
     # Section 4: Longitudinal Comparison (Full Panel Denominator Guard + Matched Anchor Comparison)
-    lines.append("## 4. Longitudinal Comparison (`gen0_g4_seed` vs `gen0_f0_calibrated`)")
+    lines.append(f"## 4. Longitudinal Comparison (`{g4_gen_id}` vs `{f0_gen_id}`)")
     lines.append("")
-    lines.append("### 4.1 Full-Panel Comparison (Demonstrating `CHANGED_DENOMINATOR` Guard)")
+    anom_codes = [an["code"] for an in full_cmp["anomalies"]]
+    guard_title = (
+        f" (Demonstrating `{'`, `'.join(anom_codes)}` Guard{'s' if len(anom_codes) != 1 else ''})"
+        if anom_codes
+        else ""
+    )
+    lines.append(f"### 4.1 Full-Panel Comparison{guard_title}")
     lines.append("")
-    lines.append(f"- **Hardware comparable:** `{full_cmp['hardware_comparable']}` (both `m7i.8xlarge`, `x86_64`, `vcpu_hours`)")
-    lines.append(f"- **Denominator comparable:** `{full_cmp['denominator_comparable']}` — `panel_g4_au00_calibration_v1` (7 pos / 10 total) vs `panel_f0_fresh_calibration_v1` (5 pos / 6 total)")
-    lines.append(f"- **Series splice allowed:** `{full_cmp['series_splice_allowed']}` (panel-level rate deltas explicitly blocked with `CHANGED_DENOMINATOR`!)")
+    hc_g4, ru_g4, cmp_g4 = ep_g4["host_class"], ep_g4["resource_units"], ep_g4["comparator"]
+    hc_f0, ru_f0, cmp_f0 = ep_f0["host_class"], ep_f0["resource_units"], ep_f0["comparator"]
+    if full_cmp["hardware_comparable"]:
+        hw_summary = (
+            f"both `{hc_g4['instance_type']}`, {hc_g4['vcpus']} vCPU, {hc_g4['ram_gib']} GiB, "
+            f"`{hc_g4['arch']}`, `{ru_g4['compute_unit']}`, comparator=`{cmp_g4['quorum']}` sandboxed=`{cmp_g4['sandboxed']}`"
+        )
+    else:
+        hw_summary = (
+            f"`{hc_g4['instance_type']}` ({hc_g4['vcpus']} vCPU, {hc_g4['ram_gib']} GiB, `{hc_g4['arch']}`, "
+            f"`{ru_g4['compute_unit']}`, `{cmp_g4['quorum']}`, sandboxed=`{cmp_g4['sandboxed']}`) vs "
+            f"`{hc_f0['instance_type']}` ({hc_f0['vcpus']} vCPU, {hc_f0['ram_gib']} GiB, `{hc_f0['arch']}`, "
+            f"`{ru_f0['compute_unit']}`, `{cmp_f0['quorum']}`, sandboxed=`{cmp_f0['sandboxed']}`)"
+        )
+    lines.append(f"- **Hardware comparable:** `{full_cmp['hardware_comparable']}` ({hw_summary})")
+    lines.append(
+        f"- **Denominator comparable:** `{full_cmp['denominator_comparable']}` — "
+        f"`{tm_g4.get('panel_id')}` ({tm_g4.get('positive_task_count')} pos / {tm_g4.get('task_count')} total) vs "
+        f"`{tm_f0.get('panel_id')}` ({tm_f0.get('positive_task_count')} pos / {tm_f0.get('task_count')} total)"
+    )
+    splice_note = (
+        f" (splicing blocked with `{'`, `'.join(anom_codes)}`!)"
+        if not full_cmp["series_splice_allowed"] and anom_codes
+        else ""
+    )
+    lines.append(f"- **Series splice allowed:** `{full_cmp['series_splice_allowed']}`{splice_note}")
     for an in full_cmp["anomalies"]:
         lines.append(f"- **Detected Guard (`{an['code']}`):** {an['message']}")
     lines.append("")
 
-    lines.append("### 4.2 Matched-Denominator Shared Anchor Comparison (`panel_shared_anchor_v1`: 3 tasks / 2 BehaviorIds)")
+    anchor_sl = snap_f0.get("shared_anchor_slice") or snap_g4.get("shared_anchor_slice") or {}
+    anchor_pid = anchor_sl.get("panel_id", "none")
+    anchor_tc = anchor_sl.get("task_count", 0)
+    anchor_bc = anchor_sl.get("distinct_behaviors_count", 0)
+    lines.append(f"### 4.2 Matched-Denominator Shared Anchor Comparison (`{anchor_pid}`: {anchor_tc} tasks / {anchor_bc} BehaviorIds)")
     lines.append("")
     lines.append(f"- **Hardware comparable:** `{anchor_cmp['hardware_comparable']}` | **Denominator comparable:** `{anchor_cmp['denominator_comparable']}` | **Series splice allowed:** `{anchor_cmp['series_splice_allowed']}`")
     lines.append(f"- **Composite score forbidden:** `{anchor_cmp['composite_score_forbidden']}` | **Mixed outcome (gain alongside regression):** `{anchor_cmp['mixed_outcome']}` | **Regression offset by gain:** `{anchor_cmp['regression_offset_by_gain']}`")
     lines.append("")
-    lines.append("| Measure | Direction | `gen0_g4_seed` | `gen0_f0_calibrated` | Delta | Rel % | Unit |")
+    lines.append(f"| Measure | Direction | `{g4_gen_id}` | `{f0_gen_id}` | Delta | Rel % | Unit |")
     lines.append("|---|---|---:|---:|---:|---:|---|")
     for m_name in MANDATORY_MEASURES:
         pm = anchor_cmp["per_measure"][m_name]
@@ -3897,12 +4195,12 @@ def render_dashboard_markdown(
     lines.append("")
     lines.append("| Check / Detector | Mechanism | Enforcement |")
     lines.append("|---|---|---|")
-    lines.append("| **Immutable Raw Fragments** | Canonical SHA-256 `payload_sha256` + upstream `source_provenance` SHA-256 + forbidden summary key scan | Fail-closed (`FRAGMENT_DIGEST_MISMATCH`, `EDITABLE_SUMMARY_FORBIDDEN`) |")
-    lines.append("| **Independent Recomputation** | Separate pure-Python verifier sharing zero aggregation helpers (`--reconcile`) | Exact reconciliation (`0` discrepancies on both snapshots) |")
-    lines.append("| **(1) Duplicated Solve** | Rejects duplicate `(behavior_id, target)`, prior-solved claimed as new, and multi-target double-count claims | Fail-closed (`DUPLICATED_SOLVE`) |")
-    lines.append("| **(2) Omitted Timeout** | Exact panel manifest task-ID bijection + nonzero timeout cost + right-censored survival median (`median_reached=false` when <50%) | Fail-closed (`OMITTED_TIMEOUT`) |")
+    lines.append("| **Immutable Raw Fragments** | Canonical SHA-256 `payload_sha256` + upstream `source_provenance` SHA-256 + forbidden summary key scan + fail-closed panel registration | Fail-closed (`FRAGMENT_DIGEST_MISMATCH`, `EDITABLE_SUMMARY_FORBIDDEN`, `UNKNOWN_PANEL_MANIFEST`, `PANEL_MANIFEST_MISMATCH`) |")
+    lines.append("| **Independent Recomputation** | Separate pure-Python verifier sharing zero aggregation helpers (`--reconcile`), covering top-level totals plus `m2`/`m3`/`m4` sub-breakdowns | Exact reconciliation (`0` discrepancies on both snapshots) |")
+    lines.append("| **(1) Duplicated Solve** | Rejects duplicate `task_id` and `(behavior_id, target)` both within AND across fragments, prior-solved claimed as new, and multi-target double-count claims | Fail-closed (`DUPLICATED_SOLVE`) |")
+    lines.append("| **(2) Omitted Timeout** | Exact panel manifest task-ID + `task_role`/`target`/`behavior_id` bijection + `positive_task_count` parity + nonzero timeout cost + right-censored survival median (`median_reached=false` when <50%) | Fail-closed (`OMITTED_TIMEOUT`) |")
     lines.append("| **(3) Changed Denominator** | Compares pinned `panel_id`, `panel_sha256`, `positive_task_count` before rate deltas | Blocks rate splicing (`CHANGED_DENOMINATOR`) |")
-    lines.append("| **(4) Incomparable Hardware** | Compares `instance_type`, `cpu_model`, `vcpus`, `arch`, `compute_unit`, `gpu_unit`; forbids CPU/GPU conversion | Blocks series splicing (`INCOMPARABLE_HARDWARE`) |")
+    lines.append("| **(4) Incomparable Hardware** | Compares `instance_type`, `cpu_model`, `vcpus`, `ram_gib`, `arch`, `compute_unit`, `gpu_unit`, and `comparator.{quorum, sandboxed}`; forbids CPU/GPU conversion | Blocks series splicing (`INCOMPARABLE_HARDWARE`) |")
     lines.append("| **(5) Regression Alongside Gain** | Per-measure signed directions (`gains` & `regressions` listed side-by-side, `mixed_outcome=true`, zero composite score, `offset_by_perf_wins=false`) | Enforced (`REGRESSION_ALONGSIDE_GAIN`) |")
     lines.append("")
     if mixed_demo_cmp is not None:
@@ -4074,9 +4372,12 @@ def _make_synthetic_env_pin(
     instance_type: str = "m7i.8xlarge",
     cpu_model: str = "Intel(R) Xeon(R) Platinum 8488C",
     vcpus: int = 32,
+    ram_gib: float = 123.8,
     arch: str = "x86_64",
     compute_unit: str = "vcpu_hours",
     gpu_unit: Optional[str] = None,
+    comparator_quorum: str = "6/6",
+    comparator_sandboxed: bool = True,
     authorizes_installation: bool = False,
 ) -> Dict[str, Any]:
     return {
@@ -4116,12 +4417,12 @@ def _make_synthetic_env_pin(
             "instance_type": instance_type,
             "cpu_model": cpu_model,
             "vcpus": vcpus,
-            "ram_gib": 123.8,
+            "ram_gib": ram_gib,
             "arch": arch,
             "os": "Linux 7.0.0 (x86_64)",
         },
         "cache_state": "warm_olean_clean_temp_cas",
-        "comparator": {"name": "wrela-admit-6kernel-comparator", "quorum": "6/6", "sandboxed": True, "isolation_policy": "bwrap+seccomp-bpf"},
+        "comparator": {"name": "wrela-admit-6kernel-comparator", "quorum": comparator_quorum, "sandboxed": comparator_sandboxed, "isolation_policy": "bwrap+seccomp-bpf"},
         "historical_reproduction": False,
         "authorizes_installation": authorizes_installation,
     }
@@ -4748,6 +5049,285 @@ def run_self_test(repo_root: Path) -> Dict[str, Any]:
         checks.append(_expect_err("HISTORICAL_SNAPSHOT_MUTATED", lambda: verify_corrections_ledger(ledger_file, {snap_full["snapshot_id"]: snap_file}), "append_only_correction_catches_snapshot_mutation"))
     checks.append({"id": "append_only_correction_preserves_historical_snapshot", "passed": True})
 
+    # ------------------------------------------------------------------
+    # Test 10: Adversarial Vector — task_role reclassification (OMITTED_TIMEOUT)
+    # ------------------------------------------------------------------
+    # Attacker reclassifies timed-out positive task t4 as negative_control (and spoofs pin counts)
+    f_reclass = copy.deepcopy(f_tasks)
+    f_reclass["payload"]["tasks"][3]["task_role"] = "negative_control"
+    f_reclass["environment_pin"]["task_manifest"]["positive_task_count"] = 4
+    f_reclass["environment_pin"]["task_manifest"]["negative_task_count"] = 1
+    f_reclass = finalize_raw_fragment(f_reclass)
+    checks.append(
+        _expect_err(
+            "OMITTED_TIMEOUT",
+            lambda: validate_raw_fragment(f_reclass, panel_manifests={panel5["panel_id"]: panel5}),
+            "anomaly_2e_task_role_reclassification_rejected",
+        )
+    )
+
+    # ------------------------------------------------------------------
+    # Test 11: Adversarial Vector — unregistered panel_id fails closed (UNKNOWN_PANEL_MANIFEST)
+    # ------------------------------------------------------------------
+    f_unreg_panel = copy.deepcopy(f_tasks)
+    f_unreg_panel["environment_pin"]["task_manifest"]["panel_id"] = "panel_rogue_unregistered_v99"
+    checks.append(
+        _expect_err(
+            "UNKNOWN_PANEL_MANIFEST",
+            lambda: validate_raw_fragment(f_unreg_panel, panel_manifests={panel5["panel_id"]: panel5}),
+            "anomaly_unknown_panel_manifest_rejected",
+        )
+    )
+
+    # ------------------------------------------------------------------
+    # Test 12: Adversarial Vector — panel-vs-fragment behavior_id & target drift (PANEL_MANIFEST_MISMATCH)
+    # ------------------------------------------------------------------
+    f_bid_drift = copy.deepcopy(f_tasks)
+    f_bid_drift["payload"]["tasks"][0]["behavior_id"] = "f" * 64
+    f_bid_drift = finalize_raw_fragment(f_bid_drift)
+    checks.append(
+        _expect_err(
+            "PANEL_MANIFEST_MISMATCH",
+            lambda: validate_raw_fragment(f_bid_drift, panel_manifests={panel5["panel_id"]: panel5}),
+            "anomaly_panel_behavior_id_drift_rejected",
+        )
+    )
+    f_tgt_drift = copy.deepcopy(f_tasks)
+    f_tgt_drift["payload"]["tasks"][2]["target"] = "wasm_int"
+    f_tgt_drift = finalize_raw_fragment(f_tgt_drift)
+    checks.append(
+        _expect_err(
+            "PANEL_MANIFEST_MISMATCH",
+            lambda: validate_raw_fragment(f_tgt_drift, panel_manifests={panel5["panel_id"]: panel5}),
+            "anomaly_panel_target_drift_rejected",
+        )
+    )
+
+    # ------------------------------------------------------------------
+    # Test 13: Adversarial Vector — Cross-fragment DUPLICATED_SOLVE bypass
+    # ------------------------------------------------------------------
+    panel_cf_a = finalize_panel_manifest(
+        {
+            "schema_version": "wrela.au.dashboard_panel_manifest.v1",
+            "panel_id": "panel_cf_a",
+            "panel_version": "1.0.0",
+            "panel_status": "active_blind",
+            "description": "cross-fragment test A",
+            "generator": {"name": "st", "version": "1"},
+            "tasks": [
+                {"task_id": "cf_a1", "name": "op_a", "spec_path": "a.wrela", "behavior_id": "7" * 64, "target": "rv64im", "family": "arith", "difficulty": "L1", "task_role": "positive", "timeout_budget_seconds": 60.0},
+            ],
+        }
+    )
+    panel_cf_b = finalize_panel_manifest(
+        {
+            "schema_version": "wrela.au.dashboard_panel_manifest.v1",
+            "panel_id": "panel_cf_b",
+            "panel_version": "1.0.0",
+            "panel_status": "active_blind",
+            "description": "cross-fragment test B (same behavior_id+target, different task_id)",
+            "generator": {"name": "st", "version": "1"},
+            "tasks": [
+                {"task_id": "cf_b1", "name": "op_a_clone", "spec_path": "a.wrela", "behavior_id": "7" * 64, "target": "rv64im", "family": "arith", "difficulty": "L1", "task_role": "positive", "timeout_budget_seconds": 60.0},
+            ],
+        }
+    )
+    panel_cf_c = finalize_panel_manifest(
+        {
+            "schema_version": "wrela.au.dashboard_panel_manifest.v1",
+            "panel_id": "panel_cf_c",
+            "panel_version": "1.0.0",
+            "panel_status": "active_blind",
+            "description": "cross-fragment test C (duplicate task_id across fragments)",
+            "generator": {"name": "st", "version": "1"},
+            "tasks": [
+                {"task_id": "cf_a1", "name": "op_c", "spec_path": "c.wrela", "behavior_id": "8" * 64, "target": "wasm_int", "family": "arith", "difficulty": "L1", "task_role": "positive", "timeout_budget_seconds": 60.0},
+            ],
+        }
+    )
+    f_cf_a = finalize_raw_fragment(
+        {
+            "schema_version": "wrela.au.dashboard_fragment.v1",
+            "fragment_id": "st_cf_a",
+            "generation_id": "gen_cf",
+            "fragment_kind": "task_observations",
+            "immutable": True,
+            "captured_utc": "2026-12-30T00:00:00Z",
+            "source_provenance": [],
+            "environment_pin": _make_synthetic_env_pin(panel_cf_a),
+            "payload": {
+                "campaign_kind": "blind_synthesis",
+                "prior_solved_behavior_ids": [],
+                "tasks": [
+                    {"task_id": "cf_a1", "name": "op_a", "behavior_id": "7" * 64, "target": "rv64im", "family": "arith", "difficulty": "L1", "task_role": "positive", "resource_class": "cpu_m7i", "compute_unit": "vcpu_hours", "outcome": "admitted", "executed_verified": True, "fresh_blind_solve": True, "is_new_behavior": True, "wall_seconds": 10.0, "allocated_compute_hours": 0.1},
+                ],
+            },
+        }
+    )
+    f_cf_b = finalize_raw_fragment(
+        {
+            "schema_version": "wrela.au.dashboard_fragment.v1",
+            "fragment_id": "st_cf_b",
+            "generation_id": "gen_cf",
+            "fragment_kind": "task_observations",
+            "immutable": True,
+            "captured_utc": "2026-12-30T00:00:00Z",
+            "source_provenance": [],
+            "environment_pin": _make_synthetic_env_pin(panel_cf_b),
+            "payload": {
+                "campaign_kind": "blind_synthesis",
+                "prior_solved_behavior_ids": [],
+                "tasks": [
+                    {"task_id": "cf_b1", "name": "op_a_clone", "behavior_id": "7" * 64, "target": "rv64im", "family": "arith", "difficulty": "L1", "task_role": "positive", "resource_class": "cpu_m7i", "compute_unit": "vcpu_hours", "outcome": "admitted", "executed_verified": True, "fresh_blind_solve": True, "is_new_behavior": True, "wall_seconds": 12.0, "allocated_compute_hours": 0.12},
+                ],
+            },
+        }
+    )
+    f_cf_c = finalize_raw_fragment(
+        {
+            "schema_version": "wrela.au.dashboard_fragment.v1",
+            "fragment_id": "st_cf_c",
+            "generation_id": "gen_cf",
+            "fragment_kind": "task_observations",
+            "immutable": True,
+            "captured_utc": "2026-12-30T00:00:00Z",
+            "source_provenance": [],
+            "environment_pin": _make_synthetic_env_pin(panel_cf_c),
+            "payload": {
+                "campaign_kind": "blind_synthesis",
+                "prior_solved_behavior_ids": [],
+                "tasks": [
+                    {"task_id": "cf_a1", "name": "op_c", "behavior_id": "8" * 64, "target": "wasm_int", "family": "arith", "difficulty": "L1", "task_role": "positive", "resource_class": "cpu_m7i", "compute_unit": "vcpu_hours", "outcome": "admitted", "executed_verified": True, "fresh_blind_solve": True, "is_new_behavior": True, "wall_seconds": 15.0, "allocated_compute_hours": 0.15},
+                ],
+            },
+        }
+    )
+    cf_panels = {
+        panel_cf_a["panel_id"]: panel_cf_a,
+        panel_cf_b["panel_id"]: panel_cf_b,
+        panel_cf_c["panel_id"]: panel_cf_c,
+    }
+    checks.append(
+        _expect_err(
+            "DUPLICATED_SOLVE",
+            lambda: compute_snapshot_from_fragments(
+                snapshot_id="st_snap_cf_bt",
+                generation_id="gen_cf",
+                parent_snapshot_id=None,
+                revision_sha="f" * 40,
+                fragments_with_paths=[
+                    (f_cf_a, "mem/cfa.json", sha256_canonical(f_cf_a)),
+                    (f_cf_b, "mem/cfb.json", sha256_canonical(f_cf_b)),
+                ],
+                panel_manifests=cf_panels,
+            ),
+            "anomaly_1d_cross_fragment_duplicated_solve_behavior_target",
+        )
+    )
+    checks.append(
+        _expect_err(
+            "DUPLICATED_SOLVE",
+            lambda: compute_snapshot_from_fragments(
+                snapshot_id="st_snap_cf_tid",
+                generation_id="gen_cf",
+                parent_snapshot_id=None,
+                revision_sha="f" * 40,
+                fragments_with_paths=[
+                    (f_cf_a, "mem/cfa.json", sha256_canonical(f_cf_a)),
+                    (f_cf_c, "mem/cfc.json", sha256_canonical(f_cf_c)),
+                ],
+                panel_manifests=cf_panels,
+            ),
+            "anomaly_1e_cross_fragment_duplicated_solve_task_id",
+        )
+    )
+
+    # ------------------------------------------------------------------
+    # Test 14: Adversarial Vector — Sub-breakdown reconciler tamper detection
+    # ------------------------------------------------------------------
+    raw_full_map = {f["fragment_id"]: (f, None) for f in all_frags}
+
+    def _tamper_and_resign(mutator: Any, expected_prefix: str) -> None:
+        s_tamp = copy.deepcopy(snap_full)
+        mutator(s_tamp)
+        s_tamp.pop("snapshot_content_sha256", None)
+        s_tamp["snapshot_content_sha256"] = sha256_canonical(s_tamp)
+        rec_tamp = independent_recompute_and_reconcile(s_tamp, raw_full_map)
+        assert rec_tamp["ok"] is False and rec_tamp["discrepancy_count"] > 0, (
+            f"Reconciler failed to detect tamper under {expected_prefix}: {rec_tamp}"
+        )
+        assert any(expected_prefix in d for d in rec_tamp["discrepancies"]), (
+            f"Expected discrepancy mentioning '{expected_prefix}', got {rec_tamp['discrepancies']}"
+        )
+
+    _tamper_and_resign(
+        lambda s: s["measures"]["time_to_first_admission"]["by_target"]["rv64im"].__setitem__("median_seconds", 99.0),
+        "m3.by_target[rv64im]",
+    )
+    _tamper_and_resign(
+        lambda s: s["measures"]["time_to_first_admission"]["by_family"]["arithmetic"].__setitem__("completed_count", 1),
+        "m3.by_family[arithmetic]",
+    )
+    _tamper_and_resign(
+        lambda s: s["measures"]["time_to_first_admission"]["by_difficulty"]["L1"].__setitem__("median_seconds", 12.34),
+        "m3.by_difficulty[L1]",
+    )
+    _tamper_and_resign(
+        lambda s: s["measures"]["cost_per_new_behavior"]["by_family"]["arithmetic"].__setitem__("task_wall_seconds", 999.0),
+        "m2.by_family.arithmetic",
+    )
+    _tamper_and_resign(
+        lambda s: s["measures"]["cost_per_new_behavior"]["by_difficulty"]["L1"].__setitem__("distinct_new_behaviors", 99),
+        "m2.by_difficulty.L1",
+    )
+    checks.append(
+        {
+            "id": "reconciler_sub_breakdown_tamper_detection",
+            "passed": True,
+            "verified_breakdowns": ["m3.by_target", "m3.by_family", "m3.by_difficulty", "m2.by_family", "m2.by_difficulty"],
+        }
+    )
+
+    # ------------------------------------------------------------------
+    # Test 15: Adversarial Vector — RAM and comparator.{quorum, sandboxed} splice blocking
+    # ------------------------------------------------------------------
+    def _build_env_variant_snap(snap_id: str, **env_kwargs: Any) -> Dict[str, Any]:
+        ev = _make_synthetic_env_pin(panel5, **env_kwargs)
+        ft = copy.deepcopy(f_tasks)
+        ft["fragment_id"] = f"{snap_id}_tasks"
+        ft["environment_pin"] = ev
+        ft = finalize_raw_fragment(ft)
+        fc = _make_synthetic_complexity_frag(ledger_doc, ev, tier_0a_loc_delta=0, frag_id=f"{snap_id}_comp")
+        return compute_snapshot_from_fragments(
+            snapshot_id=snap_id,
+            generation_id=snap_id,
+            parent_snapshot_id="st_snap_full10",
+            revision_sha="f" * 40,
+            fragments_with_paths=[(ft, f"mem/{snap_id}_t.json", sha256_canonical(ft)), (fc, f"mem/{snap_id}_c.json", sha256_canonical(fc))],
+            panel_manifests={panel5["panel_id"]: panel5},
+        )
+
+    snap_ram = _build_env_variant_snap("st_snap_ram64", ram_gib=64.0)
+    cmp_ram = compare_snapshots(snap_full, snap_ram)
+    assert cmp_ram["hardware_comparable"] is False and cmp_ram["series_splice_allowed"] is False
+    assert any(a["code"] == "INCOMPARABLE_HARDWARE" for a in cmp_ram["anomalies"])
+    assert cmp_ram["per_measure"]["time_to_first_admission"]["direction"] == "incomparable"
+    checks.append({"id": "anomaly_4b_incomparable_ram_splice_blocked", "passed": True, "anomalies": [a["code"] for a in cmp_ram["anomalies"]]})
+
+    snap_quorum = _build_env_variant_snap("st_snap_quorum3", comparator_quorum="3/6")
+    cmp_quorum = compare_snapshots(snap_full, snap_quorum)
+    assert cmp_quorum["hardware_comparable"] is False and cmp_quorum["series_splice_allowed"] is False
+    assert any(a["code"] == "INCOMPARABLE_HARDWARE" for a in cmp_quorum["anomalies"])
+    assert cmp_quorum["per_measure"]["marginal_verification_cost"]["direction"] == "incomparable"
+    checks.append({"id": "anomaly_4c_incomparable_comparator_quorum_splice_blocked", "passed": True, "anomalies": [a["code"] for a in cmp_quorum["anomalies"]]})
+
+    snap_unsbx = _build_env_variant_snap("st_snap_unsandboxed", comparator_sandboxed=False)
+    cmp_unsbx = compare_snapshots(snap_full, snap_unsbx)
+    assert cmp_unsbx["hardware_comparable"] is False and cmp_unsbx["series_splice_allowed"] is False
+    assert any(a["code"] == "INCOMPARABLE_HARDWARE" for a in cmp_unsbx["anomalies"])
+    assert cmp_unsbx["per_measure"]["cost_per_new_behavior"]["direction"] == "incomparable"
+    checks.append({"id": "anomaly_4d_incomparable_comparator_sandboxed_splice_blocked", "passed": True, "anomalies": [a["code"] for a in cmp_unsbx["anomalies"]]})
+
     return {"ok": True, "total_checks": len(checks), "passed_checks": sum(1 for c in checks if c["passed"]), "checks": checks}
 
 
@@ -4797,7 +5377,15 @@ def emit_au_p0_evidence(
 
     def _exec_gate(cmd: Sequence[str], label: str) -> Tuple[str, float, Optional[float]]:
         p, dt, rss = _run_timed(cmd, repo_root, expect_rc=0)
-        cmd_str = " ".join(str(x).replace(str(repo_root) + "/", "") for x in cmd)
+        norm_tokens: List[str] = []
+        for idx, tok in enumerate(cmd):
+            s = str(tok)
+            if idx == 0 and (s == sys.executable or s.endswith("/python3") or s.endswith("/python")):
+                s = "python3"
+            else:
+                s = s.replace(str(repo_root) + "/", "")
+            norm_tokens.append(s)
+        cmd_str = " ".join(norm_tokens)
         commands_log.append({"command": cmd_str, "exit_code": p.returncode, "wall_seconds": dt, "peak_rss_mib": rss})
         resource_samples.append({"command": cmd_str, "wall_seconds": dt, "peak_rss_mib": rss})
         return p.stdout, dt, rss
@@ -4913,6 +5501,20 @@ def emit_au_p0_evidence(
                 "diagnostic": by_st_id["anomaly_1c_duplicated_solve_prior_behavior_recounted"]["diagnostic"],
             },
             {
+                "id": "neg_cross_fragment_duplicated_solve_behavior_target",
+                "expected_first_rejection_boundary": "dashboard_snapshot_builder:DUPLICATED_SOLVE",
+                "observed_first_rejection_boundary": f"dashboard_snapshot_builder:{by_st_id['anomaly_1d_cross_fragment_duplicated_solve_behavior_target']['observed_code']}",
+                "rejected": True,
+                "diagnostic": by_st_id["anomaly_1d_cross_fragment_duplicated_solve_behavior_target"]["diagnostic"],
+            },
+            {
+                "id": "neg_cross_fragment_duplicated_solve_task_id",
+                "expected_first_rejection_boundary": "dashboard_snapshot_builder:DUPLICATED_SOLVE",
+                "observed_first_rejection_boundary": f"dashboard_snapshot_builder:{by_st_id['anomaly_1e_cross_fragment_duplicated_solve_task_id']['observed_code']}",
+                "rejected": True,
+                "diagnostic": by_st_id["anomaly_1e_cross_fragment_duplicated_solve_task_id"]["diagnostic"],
+            },
+            {
                 "id": "neg_omitted_timeout_dropped_row",
                 "expected_first_rejection_boundary": "dashboard_fragment_validator:OMITTED_TIMEOUT",
                 "observed_first_rejection_boundary": f"dashboard_fragment_validator:{by_st_id['anomaly_2a_omitted_timeout_dropped_row']['observed_code']}",
@@ -4927,6 +5529,34 @@ def emit_au_p0_evidence(
                 "diagnostic": by_st_id["anomaly_2b_omitted_timeout_unreached_median_misreported"]["diagnostic"],
             },
             {
+                "id": "neg_task_role_reclassification_rejected",
+                "expected_first_rejection_boundary": "dashboard_fragment_validator:OMITTED_TIMEOUT",
+                "observed_first_rejection_boundary": f"dashboard_fragment_validator:{by_st_id['anomaly_2e_task_role_reclassification_rejected']['observed_code']}",
+                "rejected": True,
+                "diagnostic": by_st_id["anomaly_2e_task_role_reclassification_rejected"]["diagnostic"],
+            },
+            {
+                "id": "neg_unknown_panel_manifest_rejected",
+                "expected_first_rejection_boundary": "dashboard_fragment_validator:UNKNOWN_PANEL_MANIFEST",
+                "observed_first_rejection_boundary": f"dashboard_fragment_validator:{by_st_id['anomaly_unknown_panel_manifest_rejected']['observed_code']}",
+                "rejected": True,
+                "diagnostic": by_st_id["anomaly_unknown_panel_manifest_rejected"]["diagnostic"],
+            },
+            {
+                "id": "neg_panel_behavior_id_drift_rejected",
+                "expected_first_rejection_boundary": "dashboard_fragment_validator:PANEL_MANIFEST_MISMATCH",
+                "observed_first_rejection_boundary": f"dashboard_fragment_validator:{by_st_id['anomaly_panel_behavior_id_drift_rejected']['observed_code']}",
+                "rejected": True,
+                "diagnostic": by_st_id["anomaly_panel_behavior_id_drift_rejected"]["diagnostic"],
+            },
+            {
+                "id": "neg_panel_target_drift_rejected",
+                "expected_first_rejection_boundary": "dashboard_fragment_validator:PANEL_MANIFEST_MISMATCH",
+                "observed_first_rejection_boundary": f"dashboard_fragment_validator:{by_st_id['anomaly_panel_target_drift_rejected']['observed_code']}",
+                "rejected": True,
+                "diagnostic": by_st_id["anomaly_panel_target_drift_rejected"]["diagnostic"],
+            },
+            {
                 "id": "neg_changed_denominator_rate_splice_blocked",
                 "expected_first_rejection_boundary": "dashboard_comparator:CHANGED_DENOMINATOR",
                 "observed_first_rejection_boundary": "dashboard_comparator:CHANGED_DENOMINATOR",
@@ -4938,7 +5568,7 @@ def emit_au_p0_evidence(
                 "expected_first_rejection_boundary": "dashboard_comparator:INCOMPARABLE_HARDWARE",
                 "observed_first_rejection_boundary": "dashboard_comparator:INCOMPARABLE_HARDWARE",
                 "rejected": True,
-                "diagnostic": "Blocked series splicing between m7i.8xlarge (vcpu_hours) and g5.4xlarge (gpu_hours); zero implicit CPU/GPU conversion.",
+                "diagnostic": "Blocked series splicing across mismatched host/RAM/GPU/comparator configurations (m7i.8xlarge vs g5.4xlarge, 123.8 vs 64.0 GiB RAM, 6/6 vs 3/6 quorum, sandboxed true vs false); zero implicit CPU/GPU conversion.",
             },
             {
                 "id": "neg_regression_alongside_gain_no_composite_collapse",

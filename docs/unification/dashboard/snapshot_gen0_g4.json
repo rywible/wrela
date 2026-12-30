@@ -74,8 +74,8 @@
       "fragment_id": "frag_g4_calibration_au00",
       "fragment_kind": "task_observations",
       "path": "docs/unification/dashboard/fragments/frag_g4_calibration_au00.json",
-      "file_sha256": "d8ced333181d53b67dfd73ad633588ccc8120638e99bb6f644adf42a03251d50",
-      "payload_sha256": "3050f7e3526515ee171d7620c234c8fa80c101774a31c46658628b1cc08e463c"
+      "file_sha256": "ba36672a2afd48d7cdd5d5490fb4522819064337078ea20f72ec60686a35493d",
+      "payload_sha256": "012f550b4679d904216b6636f714447e44e678bdad9c53c9a5c222814a5e5769"
     },
     {
       "fragment_id": "frag_g4_complexity_au00",
@@ -1091,5 +1091,5 @@
       }
     ]
   },
-  "snapshot_content_sha256": "0ed36191d510b671032976a387bd44024b22c0d45b3d05146efc8e7bfd6468ad"
+  "snapshot_content_sha256": "da875c4f86c272e35393038ab25f83a6b216b956b6de7c449f21d01fde8de6e5"
 }
