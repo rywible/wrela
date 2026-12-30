@@ -1,0 +1,196 @@
+{
+  "schema_version": "wrela.au.ranking_o2_vectors.v1",
+  "package_id": "AU-O2",
+  "design_contract": "Contract F — Rank by eligibility, then compare within a niche",
+  "ranking_schema_version": 1,
+  "ranking_policy_version": 1,
+  "statistical_protocol_version": 1,
+  "tie_break_rule_version": 1,
+  "experimental_index_schema_version": 1,
+  "authority_invariant": "advisory_ranking_only",
+  "activation_authorized": false,
+  "cas_mutated": false,
+  "pinned_digests": {
+    "policy_latency_v1_digest": "1a90e115f1e77b505535b24766756b7901b1a4527082de74291fdf538cdaa7ad",
+    "policy_memory_v2_digest": "d3ce00f7e10832cf78d5b0b2409def52de51b359b63d01b0a43e1e495e296016",
+    "statistical_protocol_v1_digest": "6b9f35a361188823991f8c43eda166effe2108c8b5d17b3bbbd990803f7c8efb"
+  },
+  "statistical_vectors": [
+    {
+      "id": "vec_stat_consistent_multi_seed_accept",
+      "description": "Genuine multi-seed improvement (620 ns vs 1000 ns across 8 paired held-out seeds, 200 trials, disjoint search/held-out digests, exact integer Empirical-Bernstein CI).",
+      "expected_accepted": true,
+      "expected_rejection_code": null,
+      "candidate": {
+        "protocol_version": 1,
+        "axis": "latency_ns",
+        "unit": "ns",
+        "search_dataset_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "held_out_dataset_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "search_seed_samples": [
+          { "seed_id": 0, "sample_count": 25, "mean_value": 620, "variance_scaled": 100, "p99_value": 660 }
+        ],
+        "held_out_seed_samples": [
+          { "seed_id": 1, "sample_count": 25, "mean_value": 620, "variance_scaled": 100, "p99_value": 660 },
+          { "seed_id": 2, "sample_count": 25, "mean_value": 618, "variance_scaled": 100, "p99_value": 658 },
+          { "seed_id": 3, "sample_count": 25, "mean_value": 622, "variance_scaled": 100, "p99_value": 662 },
+          { "seed_id": 4, "sample_count": 25, "mean_value": 621, "variance_scaled": 100, "p99_value": 661 },
+          { "seed_id": 5, "sample_count": 25, "mean_value": 619, "variance_scaled": 100, "p99_value": 659 },
+          { "seed_id": 6, "sample_count": 25, "mean_value": 620, "variance_scaled": 100, "p99_value": 660 },
+          { "seed_id": 7, "sample_count": 25, "mean_value": 623, "variance_scaled": 100, "p99_value": 663 },
+          { "seed_id": 8, "sample_count": 25, "mean_value": 617, "variance_scaled": 100, "p99_value": 657 }
+        ],
+        "look_number": 1
+      },
+      "incumbent": {
+        "protocol_version": 1,
+        "axis": "latency_ns",
+        "unit": "ns",
+        "search_dataset_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "held_out_dataset_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "search_seed_samples": [
+          { "seed_id": 0, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 }
+        ],
+        "held_out_seed_samples": [
+          { "seed_id": 1, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 },
+          { "seed_id": 2, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 },
+          { "seed_id": 3, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 },
+          { "seed_id": 4, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 },
+          { "seed_id": 5, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 },
+          { "seed_id": 6, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 },
+          { "seed_id": 7, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 },
+          { "seed_id": 8, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 }
+        ],
+        "look_number": 1
+      }
+    },
+    {
+      "id": "vec_stat_lucky_seed_overfitting_reject",
+      "description": "Candidate beats incumbent on search seed (450 vs 1000) and 1 lucky held-out seed (150 vs 1000), lowering raw pooled mean to 906 < 1000, but loses 7/8 held-out seeds -> rejected fail-closed as LuckySeedOverfitting.",
+      "expected_accepted": false,
+      "expected_rejection_code": "LuckySeedOverfitting",
+      "candidate": {
+        "protocol_version": 1,
+        "axis": "latency_ns",
+        "unit": "ns",
+        "search_dataset_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "held_out_dataset_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "search_seed_samples": [
+          { "seed_id": 0, "sample_count": 25, "mean_value": 450, "variance_scaled": 100, "p99_value": 490 }
+        ],
+        "held_out_seed_samples": [
+          { "seed_id": 1, "sample_count": 25, "mean_value": 150, "variance_scaled": 100, "p99_value": 190 },
+          { "seed_id": 2, "sample_count": 25, "mean_value": 1015, "variance_scaled": 100, "p99_value": 1055 },
+          { "seed_id": 3, "sample_count": 25, "mean_value": 1015, "variance_scaled": 100, "p99_value": 1055 },
+          { "seed_id": 4, "sample_count": 25, "mean_value": 1015, "variance_scaled": 100, "p99_value": 1055 },
+          { "seed_id": 5, "sample_count": 25, "mean_value": 1015, "variance_scaled": 100, "p99_value": 1055 },
+          { "seed_id": 6, "sample_count": 25, "mean_value": 1015, "variance_scaled": 100, "p99_value": 1055 },
+          { "seed_id": 7, "sample_count": 25, "mean_value": 1015, "variance_scaled": 100, "p99_value": 1055 },
+          { "seed_id": 8, "sample_count": 25, "mean_value": 1015, "variance_scaled": 100, "p99_value": 1055 }
+        ],
+        "look_number": 1
+      },
+      "incumbent": {
+        "protocol_version": 1,
+        "axis": "latency_ns",
+        "unit": "ns",
+        "search_dataset_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "held_out_dataset_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "search_seed_samples": [
+          { "seed_id": 0, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 }
+        ],
+        "held_out_seed_samples": [
+          { "seed_id": 1, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 },
+          { "seed_id": 2, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 },
+          { "seed_id": 3, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 },
+          { "seed_id": 4, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 },
+          { "seed_id": 5, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 },
+          { "seed_id": 6, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 },
+          { "seed_id": 7, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 },
+          { "seed_id": 8, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1040 }
+        ],
+        "look_number": 1
+      }
+    },
+    {
+      "id": "vec_stat_search_held_out_leakage_reject",
+      "description": "Identical search_dataset_digest and held_out_dataset_digest rejected fail-closed as SearchHeldOutLeakage.",
+      "expected_accepted": false,
+      "expected_rejection_code": "SearchHeldOutLeakage",
+      "candidate": {
+        "protocol_version": 1,
+        "axis": "latency_ns",
+        "unit": "ns",
+        "search_dataset_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "held_out_dataset_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "search_seed_samples": [],
+        "held_out_seed_samples": [
+          { "seed_id": 1, "sample_count": 25, "mean_value": 500, "variance_scaled": 50, "p99_value": 540 },
+          { "seed_id": 2, "sample_count": 25, "mean_value": 500, "variance_scaled": 50, "p99_value": 540 },
+          { "seed_id": 3, "sample_count": 25, "mean_value": 500, "variance_scaled": 50, "p99_value": 540 },
+          { "seed_id": 4, "sample_count": 25, "mean_value": 500, "variance_scaled": 50, "p99_value": 540 },
+          { "seed_id": 5, "sample_count": 25, "mean_value": 500, "variance_scaled": 50, "p99_value": 540 }
+        ],
+        "look_number": 1
+      },
+      "incumbent": {
+        "protocol_version": 1,
+        "axis": "latency_ns",
+        "unit": "ns",
+        "search_dataset_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "held_out_dataset_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "search_seed_samples": [],
+        "held_out_seed_samples": [
+          { "seed_id": 1, "sample_count": 25, "mean_value": 1000, "variance_scaled": 50, "p99_value": 1040 },
+          { "seed_id": 2, "sample_count": 25, "mean_value": 1000, "variance_scaled": 50, "p99_value": 1040 },
+          { "seed_id": 3, "sample_count": 25, "mean_value": 1000, "variance_scaled": 50, "p99_value": 1040 },
+          { "seed_id": 4, "sample_count": 25, "mean_value": 1000, "variance_scaled": 50, "p99_value": 1040 },
+          { "seed_id": 5, "sample_count": 25, "mean_value": 1000, "variance_scaled": 50, "p99_value": 1040 }
+        ],
+        "look_number": 1
+      }
+    },
+    {
+      "id": "vec_stat_insufficient_seeds_reject",
+      "description": "Single held-out seed padded to 200 samples rejected fail-closed as InsufficientHeldOutSeeds.",
+      "expected_accepted": false,
+      "expected_rejection_code": "InsufficientHeldOutSeeds",
+      "candidate": {
+        "protocol_version": 1,
+        "axis": "latency_ns",
+        "unit": "ns",
+        "search_dataset_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "held_out_dataset_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "search_seed_samples": [],
+        "held_out_seed_samples": [
+          { "seed_id": 1, "sample_count": 200, "mean_value": 500, "variance_scaled": 50, "p99_value": 540 }
+        ],
+        "look_number": 1
+      },
+      "incumbent": {
+        "protocol_version": 1,
+        "axis": "latency_ns",
+        "unit": "ns",
+        "search_dataset_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "held_out_dataset_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "search_seed_samples": [],
+        "held_out_seed_samples": [
+          { "seed_id": 1, "sample_count": 200, "mean_value": 1000, "variance_scaled": 50, "p99_value": 1040 }
+        ],
+        "look_number": 1
+      }
+    }
+  ],
+  "negative_eligibility_classes": [
+    { "id": "neg_faster_incompatible_target", "expected_code": "IncompatibleTarget", "expected_boundary": "target_compatibility" },
+    { "id": "neg_forged_cost_model", "expected_code": "IncompatibleCostModel", "expected_boundary": "target_compatibility" },
+    { "id": "neg_incomplete_plan_closure_missing_slot", "expected_code": "IncompletePlanClosure", "expected_boundary": "plan_closure" },
+    { "id": "neg_incomplete_plan_closure_missing_premise", "expected_code": "IncompletePlanClosure", "expected_boundary": "plan_closure" },
+    { "id": "neg_unknown_residual_assumption", "expected_code": "UnknownResidualAssumption", "expected_boundary": "residual_policy" },
+    { "id": "neg_expired_residual_approval", "expected_code": "ExpiredResidualApproval", "expected_boundary": "residual_policy" },
+    { "id": "neg_unsupported_simd_wasm_simd128", "expected_code": "UnsupportedSimdFeature", "expected_boundary": "simd_and_features" },
+    { "id": "neg_stale_host_measurement_evidence", "expected_code": "StaleHostEvidence", "expected_boundary": "host_evidence_freshness" },
+    { "id": "neg_replayed_host_measurement_binary_mismatch", "expected_code": "HostMeasurementBindingMismatch", "expected_boundary": "host_evidence_freshness" },
+    { "id": "neg_unavailable_energy_axis_refused", "expected_code": "RequiredAxisUnavailable", "expected_boundary": "axis_availability" }
+  ]
+}
