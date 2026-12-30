@@ -5,6 +5,7 @@
 
 pub mod adapters;
 pub mod domain;
+pub mod profiles;
 pub mod runtime;
 pub mod shadow;
 pub mod telemetry;
