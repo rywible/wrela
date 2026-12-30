@@ -1,0 +1,286 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-L1",
+  "gate": null,
+  "track": "L",
+  "owner": "recursion_contracts_owner",
+  "status": "passed",
+  "base_sha": "52c7a7f50f649f5c0d14885a38a7007f2fadaba1985f557731df63930f36ae03",
+  "candidate_sha": "10805158379184703e82eda11b41bc66c93abf66bf8bc46f2472dd6cd610e613",
+  "branch": "t3/au-l1-toolchain-contract-inventory",
+  "timestamp_utc": "2026-12-30T02:41:00Z",
+  "depends_on": [
+    "AU-00"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    "docs/unification/toolchain_contracts.json",
+    "tooling/wrela-policy/src/lib.rs",
+    "tooling/wrela-policy/src/lineage/mod.rs",
+    "tooling/wrela-policy/src/lineage/inventory.rs",
+    "tooling/wrela-policy/src/lineage/search_program.rs",
+    "tooling/wrela-policy/src/lineage/records.rs",
+    "tooling/wrela-policy/src/lineage/graph.rs",
+    "tooling/wrela-policy/tests/lineage_l1_tests.rs",
+    "cas_seed/recursion/l1_fixtures/rv64_min_u64_lineage.json",
+    "cas_seed/recursion/l1_fixtures/wasm_add_u64_lineage.json",
+    "cas_seed/recursion/l1_fixtures/seed_miner_self_edit_proposal.json",
+    ".audit/architectural-unification/au-l1.json"
+  ],
+  "public_interfaces": [
+    {
+      "name": "toolchain_contracts",
+      "path": "docs/unification/toolchain_contracts.json",
+      "sha256": "03ec038bbfb995dabc11d0ca7e73e40676e19353c9d90e96d8fbfbe5b5d06adb"
+    },
+    {
+      "name": "lineage_inventory_rs",
+      "path": "tooling/wrela-policy/src/lineage/inventory.rs",
+      "sha256": "e8ed74ea820ea8826d2cedcd7027c53c69541ce19d56911f47ff51581fab7bfe"
+    },
+    {
+      "name": "lineage_search_program_rs",
+      "path": "tooling/wrela-policy/src/lineage/search_program.rs",
+      "sha256": "9efae4ccdead4d1146d7e57163826c65d797996fb5d6eb668a7de078ede83379"
+    },
+    {
+      "name": "lineage_records_rs",
+      "path": "tooling/wrela-policy/src/lineage/records.rs",
+      "sha256": "9bc5371194dbe9cb9d884bc57e8787e6da406160b3e5db4842556d4125006beb"
+    },
+    {
+      "name": "lineage_graph_rs",
+      "path": "tooling/wrela-policy/src/lineage/graph.rs",
+      "sha256": "1c7607f2936b9985ef7310080440afba67952caecb5450d30d25191427f8c1a9"
+    }
+  ],
+  "vector_digests": {
+    "toolchain_contracts": "03ec038bbfb995dabc11d0ca7e73e40676e19353c9d90e96d8fbfbe5b5d06adb",
+    "rv64_min_u64_lineage": "322c3e9c0ff343fe859c1b9bc49ad03c881ae8044f8b11f84a6c6ef63ce2b34c",
+    "wasm_add_u64_lineage": "2394a94f9f7308486cb09737d3a78883bd871a736ae9d65ac06da5d960f34ecd",
+    "seed_miner_self_edit_proposal": "2cff510faaf66ec20d27e93cd052890fbb45863277fdadc35915d11269b623d6"
+  },
+  "positive_fixtures": [
+    {
+      "id": "l1_inventory_all_tiers_and_roles",
+      "command": "cargo nextest run --profile ci -p wrela-policy inventory_loads_repo_toolchain_contracts_and_covers_all_tiers_and_roles",
+      "expected": "32 installed components across Tier 0A/0B/1/2A/3 classified strictly into ProtectedBasis, AdmittedReplaceableImpl, IsolatedProposer with allow_implicit_privileged_plugins=false, canon_roundtrip pinned_digest matching tcb/wrela-admit/src/canon_roundtrip.rs SHA-256, and lossless canonical JSON round-trip",
+      "observed": "PASS (0.010s): 32 components validated across all 5 installed tiers and 3 closed roles; core_kernel_id, runtime_id, and canon_roundtrip.rs SHA-256 match bit-for-bit",
+      "passed": true
+    },
+    {
+      "id": "l1_reconstruct_real_rv64_min_u64_lineage",
+      "command": "cargo nextest run --profile ci -p wrela-policy reconstruct_audited_lineage_for_real_rv64_min_u64_admission",
+      "expected": "Complete topologically ordered audited tool lineage for real G4 rv64_min_u64 receipt 11ff3347... covering all 3 role classes and all 4 reproducibility modes under fail-closed basis and local-digest anchoring",
+      "observed": "PASS (0.009s): 9 generations reconstructed in strict topological order with exact G4 digest parity and deterministic lineage_digest",
+      "passed": true
+    },
+    {
+      "id": "l1_reconstruct_real_wasm_add_u64_lineage",
+      "command": "cargo nextest run --profile ci -p wrela-policy reconstruct_audited_lineage_for_real_wasm_add_u64_admission",
+      "expected": "Complete audited tool lineage for real G4 wasm_int receipt 6d84bb05... pinning Wasm target_cone_id ad676458... and wasm_frame_adapter without mandatory WrelaIR dependency",
+      "observed": "PASS (0.008s): 9 generations reconstructed with WrelaTargets.Isa.Wasm/WasmTarget cone and direct producer independence verified",
+      "passed": true
+    },
+    {
+      "id": "l1_seed_miner_self_edit_proposal",
+      "command": "cargo nextest run --profile ci -p wrela-policy seed_miner_proposes_structural_edit_to_own_search_program_via_ordinary_interface",
+      "expected": "Seed miner M0 proposes structural AST edit to its own SearchProgramData through ToolProposalRecord, materializing child M1 pinned to M0 with seed recovery point intact and independent EmpiricalSwitch validated",
+      "observed": "PASS (0.009s): M1 materialized bit-for-bit matching fixture, parent=M0, recovery_point preserved, 1 empirical switch validated",
+      "passed": true
+    },
+    {
+      "id": "l1_search_program_five_edit_kinds",
+      "command": "cargo nextest run --profile ci -p wrela-policy search_program_data_supports_all_five_edit_kinds_and_enforces_host_budget",
+      "expected": "Parameter, structural AST/combinator, algorithmic (including Custom family/operator), float-free learned-weight, and proof-library edits all succeed while no-op, budget overrun, and AST depth cap violations fail closed",
+      "observed": "PASS (0.007s): all 5 edit kinds + custom algorithm round-trip + 3 boundedness rejections passed",
+      "passed": true
+    },
+    {
+      "id": "l1_tool_impact_opportunity_indexing",
+      "command": "cargo nextest run --profile ci -p wrela-policy tool_impact_record_indexes_opportunities_beyond_historical_imports",
+      "expected": "ToolImpactRecord discovers eligible consumer with zero historical tool imports while classifying pinned, target-incompatible, constraint-incompatible, and unrelated behaviors accurately",
+      "observed": "PASS (0.006s): all 5 consumer dispositions verified and invalidates_prior_proofs/changes_behavior_id mutations rejected",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "neg_l1_privileged_plugin_and_tcb_misclassification",
+      "expected_first_rejection_boundary": "toolchain_inventory",
+      "observed_first_rejection_boundary": "toolchain_inventory",
+      "rejected": true,
+      "diagnostic": "Rejected allow_implicit_privileged_plugins=true, role='privileged_plugin', downgraded Tier 0A role, autonomous ProtectedBasis authority, and duplicate contract_id"
+    },
+    {
+      "id": "neg_l1_cycles_self_and_multi_hop",
+      "expected_first_rejection_boundary": "lineage_acyclic_dag",
+      "observed_first_rejection_boundary": "lineage_acyclic_dag",
+      "rejected": true,
+      "diagnostic": "Rejected direct self-cycle (path len 2) and 3-hop cycle A->B->C->A (path len 4) with LineageError::CycleDetected"
+    },
+    {
+      "id": "neg_l1_missing_parent_generation",
+      "expected_first_rejection_boundary": "lineage_parent_closure",
+      "observed_first_rejection_boundary": "lineage_parent_closure",
+      "rejected": true,
+      "diagnostic": "Rejected missing explicit parent_generation_id and non-seed generation with parent_generation_id=None via LineageError::MissingParentGeneration"
+    },
+    {
+      "id": "neg_l1_stale_objective_and_evaluator_epochs",
+      "expected_first_rejection_boundary": "lineage_epoch_freshness",
+      "observed_first_rejection_boundary": "lineage_epoch_freshness",
+      "rejected": true,
+      "diagnostic": "Rejected stale objective epoch (1 vs 2), stale evaluator epoch (1 vs 3), and parent->child epoch regression (child=1 < parent=2)"
+    },
+    {
+      "id": "neg_l1_unbound_and_fabricated_artifact_digests",
+      "expected_first_rejection_boundary": "lineage_artifact_digest_binding",
+      "observed_first_rejection_boundary": "lineage_artifact_digest_binding",
+      "rejected": true,
+      "diagnostic": "Rejected missing local_digest, mismatched verified_local_digests entry, all-zero executable_digest, and fabricated local_digest on external inference provider"
+    },
+    {
+      "id": "neg_l1_self_certified_seed_and_checker",
+      "expected_first_rejection_boundary": "lineage_independent_certification",
+      "observed_first_rejection_boundary": "lineage_independent_certification",
+      "rejected": true,
+      "diagnostic": "Rejected self-certified seed, unanchored non-basis seed, self-certified K1 checker (same-contract parent), mutual certification cycle A<->B, and IsolatedProposer attempting to certify AdmittedReplaceableImpl"
+    },
+    {
+      "id": "neg_l1_proof_only_policy_refuses_empirical_switch",
+      "expected_first_rejection_boundary": "switch_evidence_policy",
+      "observed_first_rejection_boundary": "switch_evidence_policy",
+      "rejected": true,
+      "diagnostic": "SwitchPolicyMode::ProofOnly refused EmpiricalSwitch with SwitchPolicyError::ProofOnlyPolicyRefusedEmpiricalEvidence; also rejected tied ProvedSwitch, unsatisfied preconditions, and self-evaluated EmpiricalSwitch"
+    },
+    {
+      "id": "neg_l1_tampered_generation_id_digest",
+      "expected_first_rejection_boundary": "lineage_digest_integrity",
+      "observed_first_rejection_boundary": "lineage_digest_integrity",
+      "rejected": true,
+      "diagnostic": "Rejected mutated state_schema_version without recomputed generation_id via LineageError::GenerationIdMismatch"
+    },
+    {
+      "id": "neg_l1_bypass1_basis_anchoring_certifier_roles_and_cross_contract_parent",
+      "expected_first_rejection_boundary": "lineage_independent_certification",
+      "observed_first_rejection_boundary": "lineage_independent_certification",
+      "rejected": true,
+      "diagnostic": "Rejected forged ProtectedBasis seeds (Tier 0A/0B/1), IsolatedProposer certifying another IsolatedProposer seed, non-basis AdmittedReplaceableImpl certifying SixKernelSandboxedQuorum tool, unknown certifying_basis_receipt_id alongside valid certifying_generation_id, and cross-contract parenting (ParentContractMismatch)"
+    },
+    {
+      "id": "neg_l1_bypass2_switch_evidence_duplicates_evaluator_cycles_and_proved_anchoring",
+      "expected_first_rejection_boundary": "switch_evidence_policy",
+      "observed_first_rejection_boundary": "switch_evidence_policy",
+      "rejected": true,
+      "diagnostic": "Rejected duplicate (from,to) SwitchEvidenceRecord, orphan switch endpoints, missing evaluator, evaluator cycle in DFS (CycleDetected), incumbent self-evaluation, IsolatedProposer evaluator, evaluator_epoch mismatch, and ProvedSwitch core_kernel_id or incumbent_basis_receipt_id mismatch"
+    },
+    {
+      "id": "neg_l1_bypass3_future_epochs_and_stale_active_deps_and_certifiers",
+      "expected_first_rejection_boundary": "lineage_epoch_freshness",
+      "observed_first_rejection_boundary": "lineage_epoch_freshness",
+      "rejected": true,
+      "diagnostic": "Rejected future objective/evaluator epochs (> active_epoch), stale active IsolatedProposer dependency, and stale certifying generation of an active invoked node while preserving <= active_epoch reuse for historical parents, immutable verified snapshots, and ProtectedBasis seeds"
+    },
+    {
+      "id": "neg_l1_bypass4_fail_closed_verified_local_digests_and_polish",
+      "expected_first_rejection_boundary": "lineage_artifact_digest_binding",
+      "observed_first_rejection_boundary": "lineage_artifact_digest_binding",
+      "rejected": true,
+      "diagnostic": "Rejected missing verified_local_digests entry for local model bindings, tampered executable with recomputed generation_id, tampered contract-pinned seed executable, ImpactContractMismatch, empty local_digest string, is_external_provider vs ExternalInferenceAdapter mismatch, and duplicate table_id/module_name in SearchProgramData; verified materialize_search_program_child clears prooflib_refs digest and preserves non-weight model_bindings"
+    }
+  ],
+  "commands": [
+    {
+      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-l1-impl --cargo-jobs 4 --lean-threads 2 -- cargo fmt --check",
+      "exit_code": 0,
+      "wall_seconds": 1.78,
+      "peak_rss_mib": 90.51
+    },
+    {
+      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-l1-impl --cargo-jobs 4 --lean-threads 2 -- bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "exit_code": 0,
+      "wall_seconds": 3.14,
+      "peak_rss_mib": 231.87
+    },
+    {
+      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-l1-impl --cargo-jobs 4 --lean-threads 2 -- env CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "exit_code": 0,
+      "wall_seconds": 4.88,
+      "peak_rss_mib": 243.91
+    },
+    {
+      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-l1-impl --cargo-jobs 4 --lean-threads 2 -- python3 scripts/check_tcb_boundaries.py --strict",
+      "exit_code": 0,
+      "wall_seconds": 2.39,
+      "peak_rss_mib": 90.57
+    },
+    {
+      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-l1-impl --cargo-jobs 4 --lean-threads 2 -- python3 scripts/au_complexity_ledger.py --check --package AU-L1 --json",
+      "exit_code": 0,
+      "wall_seconds": 1.61,
+      "peak_rss_mib": 31.59
+    }
+  ],
+  "proof_scope": {
+    "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+    "core_kernel_id_unchanged": true,
+    "runtime_id_unchanged": true,
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "notes": "AU-L1 is strictly Tier 2A/3 (zero Tier 0A, Tier 0B, or Tier 1 edits). candidate_sha pins the exact reachable Git commit SHA (10805158379184703e82eda11b41bc66c93abf66bf8bc46f2472dd6cd610e613) of verified code, fixtures, and tests prior to appending this audit commit; lineage fixtures bind real G4 6/6 sandboxed RV64 and Wasm admission receipts from docs/unification/g4_cas_fixture_manifest.json."
+  },
+  "complexity_delta": {
+    "tier_0a_rust_non_test_delta": 0,
+    "tier_0a_lean_defs_delta": 0,
+    "tier_0a_lean_theorems_delta": 0,
+    "tier_0b_lean_defs_delta": 0,
+    "tier_0b_lean_theorems_delta": 0,
+    "tier_1_rust_non_test_delta": 0,
+    "tier_1_recovery_edges_delta": 0,
+    "within_budget": true
+  },
+  "resource_samples": [
+    {
+      "command": "cargo fmt --check",
+      "wall_seconds": 1.78,
+      "peak_rss_mib": 90.51
+    },
+    {
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "wall_seconds": 3.14,
+      "peak_rss_mib": 231.87
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "wall_seconds": 4.88,
+      "peak_rss_mib": 243.91
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "wall_seconds": 2.39,
+      "peak_rss_mib": 90.57
+    },
+    {
+      "command": "python3 scripts/au_complexity_ledger.py --check --package AU-L1 --json",
+      "wall_seconds": 1.61,
+      "peak_rss_mib": 31.59
+    }
+  ],
+  "unresolved_assumptions": [
+    "AU-L1 establishes replaceable contracts, versioned generation/switch/impact schemas, editable SearchProgramData, and fail-closed lineage validation only; live meta-search synthesis (AU-L3), tool mining subjects (AU-L4), M0->M1->M2 execution (AU-L5), independent transfer evaluation (AU-L6), and optional finite switch-utility Lean proofs (AU-L2) belong to downstream Track L packages.",
+    "ProofOnly switch policy remains closed until a concrete AU-L2 finite switch-utility theorem qualifies under the incumbent six-kernel basis."
+  ],
+  "host_context": {
+    "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_base_with_sccache_and_mold"
+  }
+}
