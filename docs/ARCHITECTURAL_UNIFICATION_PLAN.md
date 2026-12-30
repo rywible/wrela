@@ -521,8 +521,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-00. **Owners:** target inventory, generic machine-law adapters and dependency checks; no decoder move.
 
-- [ ] Audit the complete Lean and Rust path from grammar, semantics, reflection, cost, bridge, default and checker judgments to concrete machine facts. Give every dependency a named destination and a proof obligation. Define a target-independent program/entry/observation interface capable of describing the G4 instances and a small non-register dataflow witness.
-- [ ] **Live:** instantiate a bounded combinational stream transform without fictional registers, PCs, or instruction memory. Check deterministic framing, costs and observations. Reject incompatible output ordering and an inconsistent loader view. Record remaining concrete dependencies rather than suppressing them.
+- [x] Audit the complete Lean and Rust path from grammar, semantics, reflection, cost, bridge, default and checker judgments to concrete machine facts. Give every dependency a named destination and a proof obligation. Define a target-independent program/entry/observation interface capable of describing the G4 instances and a small non-register dataflow witness.
+- [x] **Live:** instantiate a bounded combinational stream transform without fictional registers, PCs, or instruction memory. Check deterministic framing, costs and observations. Reject incompatible output ordering and an inconsistent loader view. Record remaining concrete dependencies rather than suppressing them.
 
 ### AU-T2 · Prepare exact RV64 and Wasm instance proofs
 
