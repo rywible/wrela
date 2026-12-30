@@ -1,0 +1,419 @@
+{
+  "schema_version": "wrela.au.p3_protocol.v1",
+  "experiment_id": "AU-P3",
+  "experiment_name": "EXP-3: can search improve search?",
+  "track": "P",
+  "owner": "exp3_self_search_lab",
+  "depends_on": [
+    "AU-L1",
+    "AU-S1",
+    "AU-O1"
+  ],
+  "preregistered_seed": 20260303,
+  "early_g4_diagnostic_notice": {
+    "can_qualify_m0_for_au_l5": false,
+    "requires_au_s2_for_m0_qualification": true,
+    "reason": "Early G4-control diagnostics freeze the strongest available G4 non-recursive controls before AU-S2 exists. Per docs/ARCHITECTURAL_UNIFICATION_PLAN.md §AU-P3 and §Baseline integrity and compounding, these runs CANNOT qualify M0 for AU-L5 or satisfy R3; M0 must be independently requalified against the strongest frozen AU-S2 producer once AU-S2 lands.",
+    "small_interpreter_disclaimer": "The editable SearchProgramData AST interpreter in AU-P3 is a starting experimental laboratory aligned with AU-L1 (wrela.au.search_program.v1), never a production search restriction.",
+    "sealed_au_s1_splits_accessed": false,
+    "authorizes_installation": false,
+    "activation_authority": false,
+    "blocks_f5": false
+  },
+  "hypothesis": {
+    "primary_question": "Can a bounded editable proposal/search program M0 (AU-L1 SearchProgramData) search over its own AST combinator structure and fixed-point learned ranking rules to discover qualified successors (M1, M2) that beat a matched incumbent continuation running M0 for the exact same total compute budget INCLUDING all discovery, qualification, verification, and failed-attempt costs?",
+    "two_separated_improvement_dimensions": {
+      "dimension_1_mechanical": {
+        "name": "mechanical_implementation_cost",
+        "definition": "Faster or cheaper execution of identical search decisions (memoization, probe pre-indexing, zero change to candidate ordering, decomposition, proof strategy, or budget allocation).",
+        "verification_invariant": "decision_trace_digest MUST equal incumbent M0 bit-for-bit on every task.",
+        "counts_as_algorithmic_or_recursive_learning": false
+      },
+      "dimension_2_algorithmic": {
+        "name": "algorithmic_search_change",
+        "definition": "Genuine structural AST operator composition and learned fixed-point ranking changes altering candidate ordering, subgoal decomposition, proof strategy, or budget allocation.",
+        "verification_invariant": "canonical_structural_ast_signature AND decision_trace_digest MUST both differ from incumbent M0."
+      }
+    },
+    "three_separated_outcomes": {
+      "mechanical_succession": "Valid AU-L1 SearchProgramData successor generated, passes structural novelty and host-budget bounds, passes independent qualification, and is actually invoked on fresh held-out tasks with non-empty AST invocation logs.",
+      "productive_improvement": "Successor strictly reduces per-task search cost versus qualified incumbent M0 on held-out development tasks at matched or higher coverage (with family-wise alpha <= 500 bps), measured BEFORE charging discovery/qualification costs.",
+      "net_compounding": "Successor arm beats the matched incumbent continuation (M0 running for the exact same total compute budget) AFTER charging ALL discovery, failed-attempt, qualification, and verification costs within the measured horizon, accompanied by exact computed break-even horizon and honest publication of any losing range."
+    }
+  },
+  "supervisor_ceiling": {
+    "max_cpu_ms": 30000,
+    "max_memory_mib": 1024,
+    "max_proposals": 128,
+    "max_ast_eval_steps": 4096
+  },
+  "controls_matrix": {
+    "strongest_g4_control": {
+      "role": "frozen_baseline_control",
+      "description": "Strongest available frozen non-recursive G4 baseline control (enumerative beam + cheap refutation + static G4 feature ranking + proof attempts). Never weakened; M0 must match or beat it on baseline_qualification."
+    },
+    "deliberately_weak_seed_negative_control": {
+      "role": "negative_control_must_fail_baseline_qualification",
+      "description": "Deliberately handicapped seed (narrow beam, omitted cheap refutation, uniform ranking) that MUST fail baseline qualification against strongest_g4_control to prove the gate blocks strawman seeds."
+    },
+    "no_op_rename_or_constant_tweak": {
+      "role": "negative_control_must_fail_structural_novelty",
+      "variants": [
+        "no_op_op_id_rename",
+        "constant_tweak_only"
+      ],
+      "description": "Cosmetic op_id renames and numeric hyperparameter constant tweaks without new AST combinator structure MUST be rejected as non-structural."
+    },
+    "mechanical_only_control": {
+      "role": "dimension_1_mechanical_control",
+      "description": "M0_mech executes the exact same search decisions as M0 (identical decision_trace_digest on every task) while caching spec features and pre-indexing static probe tables to isolate pure mechanical implementation speedup."
+    },
+    "state_inheritance_modes": [
+      "inherited_state",
+      "cold_start"
+    ]
+  },
+  "stopping_and_refutation_rules": {
+    "max_generations": 2,
+    "max_discovery_candidates_gen1": 8,
+    "max_discovery_candidates_gen2": 6,
+    "family_wise_alpha_bps": 500,
+    "min_coverage_preservation_delta": 0.0,
+    "min_empirical_gain_bps": 200,
+    "require_zero_omitted_discovery_or_failed_costs": true,
+    "require_real_six_kernel_sandboxed_admissions_on_representative_held_out": true,
+    "refutation_policy": "If net_compounding fails within the measured held-out horizon, record net_compounding=false, publish the exact losing range [1 .. breakeven_tasks - 1] and exact break-even horizon, and retain profitable individual tools or fixed incumbent M0 rather than claiming positive recursive compounding."
+  },
+  "resource_ledger": {
+    "primary_compute_unit": "search_compute_units",
+    "secondary_time_unit": "wall_seconds",
+    "operator_costs": {
+      "propose_candidate_per_item": 2,
+      "refute_cheap_per_probe": 3,
+      "subgoal_decompose_call": 4,
+      "lemma_retrieve_call": 3,
+      "egraph_rewrite_call": 4,
+      "score_rank_per_item": 1,
+      "tactic_script_failed_attempt": 28,
+      "tactic_script_success_attempt": 22,
+      "meta_mutate_proposal_overhead": 12,
+      "impl_overhead_uncached_per_ast_step": 3,
+      "impl_overhead_mechanical_cached_per_ast_step": 1,
+      "mechanical_refactor_qualification_overhead": 140
+    },
+    "horizon_sweep_tasks": [
+      12,
+      24,
+      48,
+      96,
+      192,
+      384,
+      768
+    ]
+  },
+  "panels": {
+    "isolation_statement": "All 28 tasks are drawn exclusively from public repositories (cas_seed/synthesis/public_calibration/, cas_seed/canonical/, cas_seed/targets/wasm/smoke/, specs/). ZERO files under scripts/au_synthesis_eval/ or sealed AU-S1 splits are read or referenced.",
+    "calibration_dev": [
+      {
+        "task_id": "cal_01_argmax_seq_rv64",
+        "spec_path": "cas_seed/synthesis/public_calibration/tasks/publ_sel_02_argmax_seq/spec_rv64.wrela",
+        "family": "selection_with_ties",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 2,
+        "live_admit": null
+      },
+      {
+        "task_id": "cal_02_keyed_sum_fold_rv64",
+        "spec_path": "cas_seed/synthesis/public_calibration/tasks/publ_seq_01_keyed_running_sum_fold/spec_rv64.wrela",
+        "family": "stable_sequence_transforms",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 2,
+        "live_admit": null
+      },
+      {
+        "task_id": "cal_03_clamped_fold_wasm",
+        "spec_path": "cas_seed/synthesis/public_calibration/tasks/publ_seq_03_bounded_clamped_fold/spec_wasm.wrela",
+        "family": "stable_sequence_transforms",
+        "target": "wasm_int",
+        "task_role": "positive",
+        "difficulty": 2,
+        "live_admit": null
+      },
+      {
+        "task_id": "cal_04_counter_fsm_rv64",
+        "spec_path": "cas_seed/synthesis/public_calibration/tasks/publ_fsm_01_bounded_counter_fsm/spec_rv64.wrela",
+        "family": "bounded_state_machines",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 1,
+        "live_admit": null
+      },
+      {
+        "task_id": "cal_05_bitset_alloc_wasm",
+        "spec_path": "cas_seed/synthesis/public_calibration/tasks/publ_fsm_02_bitset_slot_allocator_fsm/spec_wasm.wrela",
+        "family": "bounded_state_machines",
+        "target": "wasm_int",
+        "task_role": "positive",
+        "difficulty": 3,
+        "live_admit": null
+      },
+      {
+        "task_id": "cal_06_array_contains_rv64",
+        "spec_path": "specs/algorithms/array_contains.wrela",
+        "family": "selection_with_ties",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 1,
+        "live_admit": null
+      },
+      {
+        "task_id": "cal_07_is_sorted_rv64",
+        "spec_path": "specs/algorithms/is_sorted.wrela",
+        "family": "stable_sequence_transforms",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 2,
+        "live_admit": null
+      },
+      {
+        "task_id": "cal_08_neg_vacuous_guard",
+        "spec_path": "cas_seed/synthesis/public_calibration/tasks/publ_neg_01_refutable_vacuous_guard/spec_rv64.wrela",
+        "family": "negative_refusal",
+        "target": "rv64im",
+        "task_role": "negative_refusal",
+        "difficulty": 1,
+        "live_admit": null
+      }
+    ],
+    "baseline_qualification": [
+      {
+        "task_id": "qual_01_threshold_wasm",
+        "spec_path": "cas_seed/synthesis/public_calibration/tasks/publ_sel_03_bounded_threshold_first_or_last/spec_wasm.wrela",
+        "family": "selection_with_ties",
+        "target": "wasm_int",
+        "task_role": "positive",
+        "difficulty": 2,
+        "live_admit": null
+      },
+      {
+        "task_id": "qual_02_stable_filter_rv64",
+        "spec_path": "cas_seed/synthesis/public_calibration/tasks/publ_seq_00_anchor_stable_filter/spec_rv64.wrela",
+        "family": "stable_sequence_transforms",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 1,
+        "live_admit": null
+      },
+      {
+        "task_id": "qual_03_dedup_run_wasm",
+        "spec_path": "cas_seed/synthesis/public_calibration/tasks/publ_seq_02_adjacent_dedup_run_count/spec_wasm.wrela",
+        "family": "stable_sequence_transforms",
+        "target": "wasm_int",
+        "task_role": "positive",
+        "difficulty": 2,
+        "live_admit": null
+      },
+      {
+        "task_id": "qual_04_lease_fsm_wasm",
+        "spec_path": "cas_seed/synthesis/public_calibration/tasks/publ_fsm_03_bounded_lease_fsm/spec_wasm.wrela",
+        "family": "bounded_state_machines",
+        "target": "wasm_int",
+        "task_role": "positive",
+        "difficulty": 3,
+        "live_admit": null
+      },
+      {
+        "task_id": "qual_05_binary_search_rv64",
+        "spec_path": "specs/algorithms/binary_search.wrela",
+        "family": "selection_with_ties",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 2,
+        "live_admit": null
+      },
+      {
+        "task_id": "qual_06_counter_canon_rv64",
+        "spec_path": "cas_seed/canonical/counter/spec.wrela",
+        "family": "bounded_state_machines",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 1,
+        "live_admit": null
+      },
+      {
+        "task_id": "qual_07_seq_counter_rv64",
+        "spec_path": "specs/machines/seq_counter.wrela",
+        "family": "bounded_state_machines",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 2,
+        "live_admit": null
+      },
+      {
+        "task_id": "qual_08_neg_zero_budget",
+        "spec_path": "cas_seed/synthesis/public_calibration/tasks/publ_neg_02_unsupported_zero_budget/spec_rv64.wrela",
+        "family": "negative_refusal",
+        "target": "rv64im",
+        "task_role": "negative_refusal",
+        "difficulty": 1,
+        "live_admit": null
+      }
+    ],
+    "held_out_dev": [
+      {
+        "task_id": "ho_01_min_u64_rv64",
+        "spec_path": "cas_seed/canonical/min_u64/spec.wrela",
+        "family": "selection_with_ties",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 1,
+        "live_admit": {
+          "bin_path": "cas_seed/canonical/min_u64/prog.bin",
+          "cost_path": "cas_seed/canonical/min_u64/cost.txt",
+          "solution_lean": "cas_seed/canonical/min_u64/Solution.lean",
+          "challenge_lean": null,
+          "target": "rv64im",
+          "oracle_checks": [
+            { "args": [7, 3], "expected": 3 },
+            { "args": [3, 7], "expected": 3 },
+            { "args": [0, 0], "expected": 0 }
+          ]
+        }
+      },
+      {
+        "task_id": "ho_02_smoke_add_u64_wasm",
+        "spec_path": "cas_seed/targets/wasm/smoke/smoke_add_u64.wrela",
+        "family": "bounded_arithmetic",
+        "target": "wasm_int",
+        "task_role": "positive",
+        "difficulty": 1,
+        "live_admit": {
+          "bin_path": "cas_seed/targets/wasm/smoke/smoke_add_u64.wasm",
+          "cost_inline": "0,11,0,3,0,2,0,0",
+          "solution_lean": "cas_seed/targets/wasm/smoke/smoke_add_u64_solution.lean",
+          "challenge_lean": "cas_seed/targets/wasm/smoke/smoke_add_u64_challenge.lean",
+          "adapter_bin": "cas_seed/targets/wasm/adapter/frame_adapter.wasm",
+          "adapter_solution": "cas_seed/targets/wasm/adapter/frame_adapter_solution.lean",
+          "target": "wasm_int",
+          "oracle_checks": [
+            { "args": [7, 35], "expected": 42 },
+            { "args": [0, 0], "expected": 0 }
+          ]
+        }
+      },
+      {
+        "task_id": "ho_03_search_argmin_rv64",
+        "spec_path": "specs/algorithms/search_argmin_canon.wrela",
+        "family": "selection_with_ties",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 2,
+        "live_admit": {
+          "bin_path": "cas_seed/corpus_core/bins/search_argmin.bin",
+          "cost_path": "cas_seed/corpus_core/bins/search_argmin.cost.txt",
+          "solution_lean": "cas_seed/corpus_core/SearchArgminProof.lean",
+          "challenge_lean": null,
+          "target": "rv64im",
+          "oracle_checks": []
+        }
+      },
+      {
+        "task_id": "ho_04_funded_ledger_rv64",
+        "spec_path": "specs/machines/funded_ledger.wrela",
+        "family": "bounded_state_machines",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 3,
+        "live_admit": {
+          "bin_path": "cas_seed/corpus_core/bins/funded_ledger.bin",
+          "cost_path": "cas_seed/corpus_core/bins/funded_ledger.cost.txt",
+          "solution_lean": "cas_seed/corpus_core/FundedLedgerProof.lean",
+          "challenge_lean": null,
+          "target": "rv64im",
+          "oracle_checks": []
+        }
+      },
+      {
+        "task_id": "ho_05_finite_dist_rv64",
+        "spec_path": "specs/algorithms/finite_dist_fair_bits.wrela",
+        "family": "bounded_arithmetic",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 2,
+        "live_admit": {
+          "bin_path": "cas_seed/corpus_streams_auction/bins/finite_dist_fair_bits.bin",
+          "cost_path": "cas_seed/corpus_streams_auction/bins/finite_dist_fair_bits.cost.txt",
+          "solution_lean": "cas_seed/corpus_streams_auction/FiniteDistProof.lean",
+          "challenge_lean": null,
+          "target": "rv64im",
+          "oracle_checks": []
+        }
+      },
+      {
+        "task_id": "ho_06_keyed_running_sum_rv64",
+        "spec_path": "specs/streams/keyed_running_sum.wrela",
+        "family": "stable_sequence_transforms",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 2,
+        "live_admit": null
+      },
+      {
+        "task_id": "ho_07_bytes_filter_rv64",
+        "spec_path": "specs/algorithms/bytes_filter.wrela",
+        "family": "stable_sequence_transforms",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 2,
+        "live_admit": null
+      },
+      {
+        "task_id": "ho_08_bounded_tree_fold_rv64",
+        "spec_path": "specs/algorithms/bounded_tree_fold.wrela",
+        "family": "stable_sequence_transforms",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 3,
+        "live_admit": null
+      },
+      {
+        "task_id": "ho_09_map_256_rv64",
+        "spec_path": "specs/algorithms/map_256.wrela",
+        "family": "bounded_state_machines",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 3,
+        "live_admit": null
+      },
+      {
+        "task_id": "ho_10_seats_bitset_rv64",
+        "spec_path": "specs/machines/seats_bitset.wrela",
+        "family": "bounded_state_machines",
+        "target": "rv64im",
+        "task_role": "positive",
+        "difficulty": 3,
+        "live_admit": null
+      },
+      {
+        "task_id": "ho_11_dot_product_wasm",
+        "spec_path": "specs/targets/wasm/dot_product_u16_scalar.wrela",
+        "family": "stable_sequence_transforms",
+        "target": "wasm_int",
+        "task_role": "positive",
+        "difficulty": 2,
+        "live_admit": null
+      },
+      {
+        "task_id": "ho_12_neg_forbidden_float",
+        "spec_path": "cas_seed/synthesis/public_calibration/tasks/publ_neg_03_unsupported_forbidden_float/spec_rv64.wrela",
+        "family": "negative_refusal",
+        "target": "rv64im",
+        "task_role": "negative_refusal",
+        "difficulty": 1,
+        "live_admit": null
+      }
+    ]
+  }
+}
