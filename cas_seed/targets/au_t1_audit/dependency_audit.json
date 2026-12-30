@@ -1,0 +1,1918 @@
+{
+  "schema_version": "wrela.au.t1_rv64_dependency_audit.v1",
+  "package_id": "AU-T1",
+  "design_contract": "Design Contract A (RV64 is a reference machine, not a mandatory intermediate language)",
+  "rv64_file_retained_in_core": true,
+  "allowed_destinations": [
+    "bootstrap_explicit_provenance",
+    "neutral_subgraph",
+    "rv64_reference_local",
+    "shared_core_kernel_id_hash",
+    "wasm_target_local"
+  ],
+  "summary": {
+    "lean_modules_audited": 14,
+    "rust_admit_files_audited": 17,
+    "rust_files_importing_elf_rs": [
+      "tcb/wrela-admit/src/cas/mod.rs",
+      "tcb/wrela-admit/src/cas/records.rs",
+      "tcb/wrela-admit/src/cas/target.rs",
+      "tcb/wrela-admit/src/cas_write.rs",
+      "tcb/wrela-admit/src/challenge.rs",
+      "tcb/wrela-admit/src/main.rs"
+    ],
+    "bootstrap_and_hash_edges_audited": 2,
+    "counts_by_destination": {
+      "bootstrap_explicit_provenance": 5,
+      "neutral_subgraph": 10,
+      "rv64_reference_local": 8,
+      "shared_core_kernel_id_hash": 6,
+      "wasm_target_local": 4
+    },
+    "neutral_subgraph_verified_rv64_free": true,
+    "target_interface_zero_imports": true,
+    "dataflow_witness_only_target_interface": true,
+    "remaining_lean_rv64_importers_in_core": [
+      "WrelaCore",
+      "WrelaCore.Constitution.Bridge",
+      "WrelaCore.Constitution.Defaults",
+      "WrelaCore.Core.Canonical",
+      "WrelaCore.Core.HyperProbReflect",
+      "WrelaCore.Grammar",
+      "WrelaCore.TargetMachine"
+    ],
+    "remaining_wasm_target_paths_to_rv64": 15
+  },
+  "neutral_subgraph_isolation": {
+    "WrelaCore.TargetInterface": {
+      "direct_imports": [],
+      "transitive_imports": [],
+      "rv64_free": true,
+      "semantics_free": true,
+      "defaults_free": true,
+      "bridge_free": true
+    },
+    "WrelaTargets.Isa.DataflowWitness": {
+      "direct_imports": [
+        "WrelaCore.TargetInterface"
+      ],
+      "transitive_imports": [
+        "WrelaCore.TargetInterface"
+      ],
+      "rv64_free": true,
+      "semantics_free": true,
+      "defaults_free": true,
+      "bridge_free": true
+    },
+    "WrelaCI.AuTargetNeutralTests": {
+      "direct_imports": [
+        "WrelaCore.TargetInterface",
+        "WrelaTargets.Isa.DataflowWitness"
+      ],
+      "transitive_imports": [
+        "WrelaCore.TargetInterface",
+        "WrelaTargets.Isa.DataflowWitness"
+      ],
+      "rv64_free": true,
+      "semantics_free": true,
+      "defaults_free": true,
+      "bridge_free": true
+    },
+    "WrelaCore.Semantics": {
+      "direct_imports": [],
+      "transitive_imports": [],
+      "rv64_free": true,
+      "semantics_free": true,
+      "defaults_free": true,
+      "bridge_free": true
+    },
+    "WrelaTargets.Isa.Wasm": {
+      "direct_imports": [],
+      "transitive_imports": [],
+      "rv64_free": true,
+      "semantics_free": true,
+      "defaults_free": true,
+      "bridge_free": true
+    }
+  },
+  "lean_dependency_audit": [
+    {
+      "id": "lean_target_interface",
+      "module": "WrelaCore.TargetInterface",
+      "path": "lean/core/WrelaCore/TargetInterface.lean",
+      "sha256": "05ee35a6b501cc4283bad5458603ee261ae6e13613f719eb5ae38cdbc68bed30",
+      "layer": "lean_core_neutral_subgraph",
+      "direct_imports": [],
+      "transitive_imports_count": 0,
+      "transitive_imports": [],
+      "imports_rv64_transitively": false,
+      "imports_semantics_transitively": false,
+      "imports_defaults_transitively": false,
+      "imports_bridge_transitively": false,
+      "transitive_paths_to_rv64_count": 0,
+      "transitive_paths_to_rv64": [],
+      "concrete_machine_facts": {
+        "distinct_fact_symbols": [],
+        "symbol_counts": {},
+        "first_line_by_symbol": {},
+        "total_fact_occurrences": 0
+      },
+      "destination": "neutral_subgraph",
+      "status": "cut_in_au_t1",
+      "owner_package": "AU-T1",
+      "rationale": "Zero-import pure neutral subgraph extracted in AU-T1 housing ExecOutcome, MachineSemantics, ProgramEncoding, MemoryLayout, FrameCodec, ExternalABI, ObservationModel, ResourceModel, driver-parametric TargetMachine, ProgramEntryObsInterface, and neutral obligations.",
+      "proof_obligation": "AU-T1: mechanically verify 0 transitive imports of WrelaCore.Isa.Rv64, WrelaCore.Semantics, Constitution.Defaults, and Constitution.Bridge, and axioms subset {propext, Quot.sound, Classical.choice}."
+    },
+    {
+      "id": "lean_dataflow_witness",
+      "module": "WrelaTargets.Isa.DataflowWitness",
+      "path": "lean/targets/WrelaTargets/Isa/DataflowWitness.lean",
+      "sha256": "5185c6c5ab36a6da5a319083d52ad1f31a785cf790cc467642f4e21af8ee70f7",
+      "layer": "lean_targets_neutral_witness",
+      "direct_imports": [
+        "WrelaCore.TargetInterface"
+      ],
+      "transitive_imports_count": 1,
+      "transitive_imports": [
+        "WrelaCore.TargetInterface"
+      ],
+      "imports_rv64_transitively": false,
+      "imports_semantics_transitively": false,
+      "imports_defaults_transitively": false,
+      "imports_bridge_transitively": false,
+      "transitive_paths_to_rv64_count": 0,
+      "transitive_paths_to_rv64": [],
+      "concrete_machine_facts": {
+        "distinct_fact_symbols": [],
+        "symbol_counts": {},
+        "first_line_by_symbol": {},
+        "total_fact_occurrences": 0
+      },
+      "destination": "neutral_subgraph",
+      "status": "cut_in_au_t1",
+      "owner_package": "AU-T1",
+      "rationale": "Non-register combinational stream transform witness instantiated directly over WrelaCore.TargetInterface with zero registers, zero PC, zero linear instruction memory, and zero transitive RV64 import.",
+      "proof_obligation": "AU-T1: prove deterministic framing, additive combinational costs, single-semantics observation erasure, ProgramEncoding round-trip/trailing rejection, TotalCorrectAtTarget, WithinBudgetAtTarget, NonVacuousAtTarget, and negative rejections for reordered output and inconsistent trailing/entry-mismatch loaders."
+    },
+    {
+      "id": "lean_semantics",
+      "module": "WrelaCore.Semantics",
+      "path": "lean/core/WrelaCore/Semantics.lean",
+      "sha256": "7f5c91e7d00fcb9045d034b194047dc13f36d21fed9de1a4705e0265e0d20346",
+      "layer": "lean_core_semantics",
+      "direct_imports": [],
+      "transitive_imports_count": 0,
+      "transitive_imports": [],
+      "imports_rv64_transitively": false,
+      "imports_semantics_transitively": false,
+      "imports_defaults_transitively": false,
+      "imports_bridge_transitively": false,
+      "transitive_paths_to_rv64_count": 0,
+      "transitive_paths_to_rv64": [],
+      "concrete_machine_facts": {
+        "distinct_fact_symbols": [],
+        "symbol_counts": {},
+        "first_line_by_symbol": {},
+        "total_fact_occurrences": 0
+      },
+      "destination": "neutral_subgraph",
+      "status": "already_rv64_free",
+      "owner_package": "AU-T1",
+      "rationale": "Already 0-import pure denotational semantics (`U64 := BitVec 64`, `WExpr`, `WPred`, `BudgetExpr`, `PureSpecDef`). Contains zero RV64 ISA facts.",
+      "proof_obligation": "AU-T1/AU-X1: preserve zero-import invariant so all generic semantics remain independent of RV64 execution semantics."
+    },
+    {
+      "id": "lean_grammar",
+      "module": "WrelaCore.Grammar",
+      "path": "lean/core/WrelaCore/Grammar.lean",
+      "sha256": "37357311c591df6fa75798ddd5124612cae4a849f24029663dc71794c2ca71ed",
+      "layer": "lean_core_grammar",
+      "direct_imports": [
+        "WrelaCore.Isa.Rv64"
+      ],
+      "transitive_imports_count": 1,
+      "transitive_imports": [
+        "WrelaCore.Isa.Rv64"
+      ],
+      "imports_rv64_transitively": true,
+      "imports_semantics_transitively": false,
+      "imports_defaults_transitively": false,
+      "imports_bridge_transitively": false,
+      "transitive_paths_to_rv64_count": 1,
+      "transitive_paths_to_rv64": [
+        "WrelaCore.Grammar -> WrelaCore.Isa.Rv64"
+      ],
+      "concrete_machine_facts": {
+        "distinct_fact_symbols": [
+          "Word",
+          "WrelaCore.Isa.Rv64"
+        ],
+        "symbol_counts": {
+          "Word": 7,
+          "WrelaCore.Isa.Rv64": 2
+        },
+        "first_line_by_symbol": {
+          "Word": 24,
+          "WrelaCore.Isa.Rv64": 1
+        },
+        "total_fact_occurrences": 9
+      },
+      "destination": "neutral_subgraph",
+      "status": "remaining_honest_edge",
+      "owner_package": "AU-X1",
+      "rationale": "Imports `WrelaCore.Isa.Rv64` solely for the `Word` (`BitVec 64`) alias used in `Digest`, `WTok.num`, `packDigestWord`, and `scanNumber`.",
+      "proof_obligation": "AU-X1: replace `WrelaCore.Isa.Rv64.Word` with `BitVec 64` (or `WrelaCore.Semantics.U64`) in `WrelaCore.Grammar` and prove exact SHA-256 / token equivalence with zero RV64 import."
+    },
+    {
+      "id": "lean_hyper_prob_reflect",
+      "module": "WrelaCore.Core.HyperProbReflect",
+      "path": "lean/core/WrelaCore/Core/HyperProbReflect.lean",
+      "sha256": "ddfc8a4baabd0169822bdfee16db9905909cf7521de9b2d468df5812ad6bef13",
+      "layer": "lean_core_reflection",
+      "direct_imports": [
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics"
+      ],
+      "transitive_imports_count": 2,
+      "transitive_imports": [
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics"
+      ],
+      "imports_rv64_transitively": true,
+      "imports_semantics_transitively": true,
+      "imports_defaults_transitively": false,
+      "imports_bridge_transitively": false,
+      "transitive_paths_to_rv64_count": 1,
+      "transitive_paths_to_rv64": [
+        "WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64"
+      ],
+      "concrete_machine_facts": {
+        "distinct_fact_symbols": [
+          "CODE_BASE",
+          "CostVec",
+          "HALT_ADDR",
+          "InstWord",
+          "MachineState",
+          "WrelaCore.Isa.Rv64",
+          "execInstr",
+          "instrCost",
+          "loadWords",
+          "stepN",
+          "stepWithObs"
+        ],
+        "symbol_counts": {
+          "CODE_BASE": 230,
+          "CostVec": 17,
+          "HALT_ADDR": 53,
+          "InstWord": 9,
+          "MachineState": 60,
+          "WrelaCore.Isa.Rv64": 2,
+          "execInstr": 1,
+          "instrCost": 4,
+          "loadWords": 9,
+          "stepN": 4,
+          "stepWithObs": 61
+        },
+        "first_line_by_symbol": {
+          "CODE_BASE": 1198,
+          "CostVec": 639,
+          "HALT_ADDR": 1218,
+          "InstWord": 785,
+          "MachineState": 625,
+          "WrelaCore.Isa.Rv64": 9,
+          "execInstr": 830,
+          "instrCost": 705,
+          "loadWords": 1223,
+          "stepN": 757,
+          "stepWithObs": 693
+        },
+        "total_fact_occurrences": 450
+      },
+      "destination": "rv64_reference_local",
+      "status": "remaining_honest_edge",
+      "owner_package": "AU-T2",
+      "rationale": "Mixes target-neutral `NNRat`, `FinDist`, `ConstantTimeNI`, and `ZkWitnessHiding` with concrete RV64 `stepWithObs`, `instrMemAddr`, `instrVarLatencyObs`, and `Rv64RunOutcome` in one file, forcing `BoundedValues`, `Refinement`, and `Canonical` to transitively import `WrelaCore.Isa.Rv64`.",
+      "proof_obligation": "AU-T2/AU-X1: split generic `NNRat`/`FinDist`/coupled-run defs into the neutral subgraph while keeping `stepWithObs` and RV64 constant-time observation witnesses RV64-local, proving conservative correspondence for all existing NI/ZK theorems."
+    },
+    {
+      "id": "lean_constitution_defaults",
+      "module": "WrelaCore.Constitution.Defaults",
+      "path": "lean/core/WrelaCore/Constitution/Defaults.lean",
+      "sha256": "af4de5e926f4e08c20de6e1153435185def7d76b3814a327e4a88cdbb762e6cd",
+      "layer": "lean_core_defaults",
+      "direct_imports": [
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics"
+      ],
+      "transitive_imports_count": 2,
+      "transitive_imports": [
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics"
+      ],
+      "imports_rv64_transitively": true,
+      "imports_semantics_transitively": true,
+      "imports_defaults_transitively": false,
+      "imports_bridge_transitively": false,
+      "transitive_paths_to_rv64_count": 1,
+      "transitive_paths_to_rv64": [
+        "WrelaCore.Constitution.Defaults -> WrelaCore.Isa.Rv64"
+      ],
+      "concrete_machine_facts": {
+        "distinct_fact_symbols": [
+          "MachineState",
+          "Word",
+          "WrelaCore.Isa.Rv64",
+          "execInstr",
+          "rvDivu64",
+          "rvMulhu64",
+          "rvRemu64"
+        ],
+        "symbol_counts": {
+          "MachineState": 2,
+          "Word": 3,
+          "WrelaCore.Isa.Rv64": 2,
+          "execInstr": 2,
+          "rvDivu64": 4,
+          "rvMulhu64": 5,
+          "rvRemu64": 2
+        },
+        "first_line_by_symbol": {
+          "MachineState": 50,
+          "Word": 87,
+          "WrelaCore.Isa.Rv64": 11,
+          "execInstr": 51,
+          "rvDivu64": 57,
+          "rvMulhu64": 87,
+          "rvRemu64": 46
+        },
+        "total_fact_occurrences": 20
+      },
+      "destination": "rv64_reference_local",
+      "status": "remaining_honest_edge",
+      "owner_package": "AU-T2",
+      "rationale": "Couples target-neutral `ConstitutionalDefaults` / `wrelaDefaults` / overflow-guard semantics with RV64M instruction parity theorems (`execInstr_REMU_eq_evalArith_mod`, `evalArith_div_zero_vs_rvDivu64`, `execInstr_MULHU_eq_rvMulhu64`).",
+      "proof_obligation": "AU-T2/AU-X1: separate target-neutral constitutional defaults from RV64M DIVU/REMU/MULHU parity lemmas so neutral specs and Wasm proofs do not import RV64 instructions."
+    },
+    {
+      "id": "lean_constitution_bridge",
+      "module": "WrelaCore.Constitution.Bridge",
+      "path": "lean/core/WrelaCore/Constitution/Bridge.lean",
+      "sha256": "08b35d744ff04286bd48e57a098588baa156ddfba7b9fa145ce975cff961bdc5",
+      "layer": "lean_core_bridge_and_cost",
+      "direct_imports": [
+        "WrelaCore.Core.RelationsAndOwnership",
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics"
+      ],
+      "transitive_imports_count": 3,
+      "transitive_imports": [
+        "WrelaCore.Core.RelationsAndOwnership",
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics"
+      ],
+      "imports_rv64_transitively": true,
+      "imports_semantics_transitively": true,
+      "imports_defaults_transitively": false,
+      "imports_bridge_transitively": false,
+      "transitive_paths_to_rv64_count": 1,
+      "transitive_paths_to_rv64": [
+        "WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64"
+      ],
+      "concrete_machine_facts": {
+        "distinct_fact_symbols": [
+          "AxisBound",
+          "CODE_BASE",
+          "CostBound",
+          "CostVec",
+          "EFFECT_BASE",
+          "HALT_ADDR",
+          "INIT_SP",
+          "IN_BASE",
+          "InstWord",
+          "MachineState",
+          "OUT_BASE",
+          "RAM_END",
+          "RelocatableFrame",
+          "SCRATCH_BASE",
+          "SeedOpst",
+          "Word",
+          "WrelaCore.Isa.Rv64",
+          "execInstr",
+          "instrCost",
+          "loadWords",
+          "stepN"
+        ],
+        "symbol_counts": {
+          "AxisBound": 12,
+          "CODE_BASE": 69,
+          "CostBound": 41,
+          "CostVec": 23,
+          "EFFECT_BASE": 6,
+          "HALT_ADDR": 19,
+          "INIT_SP": 3,
+          "IN_BASE": 10,
+          "InstWord": 87,
+          "MachineState": 197,
+          "OUT_BASE": 23,
+          "RAM_END": 4,
+          "RelocatableFrame": 43,
+          "SCRATCH_BASE": 1,
+          "SeedOpst": 17,
+          "Word": 322,
+          "WrelaCore.Isa.Rv64": 4,
+          "execInstr": 49,
+          "instrCost": 5,
+          "loadWords": 10,
+          "stepN": 26
+        },
+        "first_line_by_symbol": {
+          "AxisBound": 20,
+          "CODE_BASE": 101,
+          "CostBound": 40,
+          "CostVec": 55,
+          "EFFECT_BASE": 104,
+          "HALT_ADDR": 106,
+          "INIT_SP": 107,
+          "IN_BASE": 102,
+          "InstWord": 133,
+          "MachineState": 136,
+          "OUT_BASE": 103,
+          "RAM_END": 96,
+          "RelocatableFrame": 86,
+          "SCRATCH_BASE": 105,
+          "SeedOpst": 136,
+          "Word": 87,
+          "WrelaCore.Isa.Rv64": 7,
+          "execInstr": 1060,
+          "instrCost": 1876,
+          "loadWords": 139,
+          "stepN": 230
+        },
+        "total_fact_occurrences": 971
+      },
+      "destination": "rv64_reference_local",
+      "status": "remaining_honest_edge",
+      "owner_package": "AU-T2",
+      "rationale": "Defines both generic `AxisBound` (rational/log/quadratic bound algebra) and concrete RV64 4-axis `CostBound`, `RelocatableFrame`, `initPureRegsAt`, `initMachineRegsAt`, and `TotalCorrectAtFrame` over `WrelaCore.Isa.Rv64`.",
+      "proof_obligation": "AU-T2/AU-X1: hoist target-neutral `AxisBound` into the neutral subgraph, keep `RelocatableFrame` and RV64 register calling-convention proofs in RV64 reference scope, and prove exact correspondence with `WrelaCore.TargetInterface` obligations."
+    },
+    {
+      "id": "lean_core_canonical",
+      "module": "WrelaCore.Core.Canonical",
+      "path": "lean/core/WrelaCore/Core/Canonical.lean",
+      "sha256": "a47177d592f6e1c01b1cd5b0ba856a350c2be1d0c4a68596a44c6b58b56ad5e6",
+      "layer": "lean_core_canonical",
+      "direct_imports": [
+        "WrelaCore.Constitution.Bridge",
+        "WrelaCore.Core.BoundedValues",
+        "WrelaCore.Core.Refinement",
+        "WrelaCore.Core.RelationalContract",
+        "WrelaCore.Grammar",
+        "WrelaCore.Isa.Rv64"
+      ],
+      "transitive_imports_count": 10,
+      "transitive_imports": [
+        "WrelaCore.Constitution.Bridge",
+        "WrelaCore.Core.BoundedValues",
+        "WrelaCore.Core.DataAndStreams",
+        "WrelaCore.Core.HyperProbReflect",
+        "WrelaCore.Core.Refinement",
+        "WrelaCore.Core.RelationalContract",
+        "WrelaCore.Core.RelationsAndOwnership",
+        "WrelaCore.Grammar",
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics"
+      ],
+      "imports_rv64_transitively": true,
+      "imports_semantics_transitively": true,
+      "imports_defaults_transitively": false,
+      "imports_bridge_transitively": true,
+      "transitive_paths_to_rv64_count": 5,
+      "transitive_paths_to_rv64": [
+        "WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64"
+      ],
+      "concrete_machine_facts": {
+        "distinct_fact_symbols": [
+          "AxisBound",
+          "CostBound",
+          "CostVec",
+          "InstWord",
+          "RelocatableFrame",
+          "SeedOpst",
+          "SpecImpossibleRv64",
+          "TotalCorrectRv64",
+          "WithinBudgetRv64",
+          "Word",
+          "WrelaCore.Isa.Rv64",
+          "stepN"
+        ],
+        "symbol_counts": {
+          "AxisBound": 3,
+          "CostBound": 21,
+          "CostVec": 2,
+          "InstWord": 16,
+          "RelocatableFrame": 6,
+          "SeedOpst": 8,
+          "SpecImpossibleRv64": 2,
+          "TotalCorrectRv64": 11,
+          "WithinBudgetRv64": 8,
+          "Word": 30,
+          "WrelaCore.Isa.Rv64": 2,
+          "stepN": 13
+        },
+        "first_line_by_symbol": {
+          "AxisBound": 351,
+          "CostBound": 1795,
+          "CostVec": 2074,
+          "InstWord": 1795,
+          "RelocatableFrame": 1795,
+          "SeedOpst": 1797,
+          "SpecImpossibleRv64": 2006,
+          "TotalCorrectRv64": 1811,
+          "WithinBudgetRv64": 1973,
+          "Word": 381,
+          "WrelaCore.Isa.Rv64": 14,
+          "stepN": 1801
+        },
+        "total_fact_occurrences": 122
+      },
+      "destination": "neutral_subgraph",
+      "status": "remaining_honest_edge",
+      "owner_package": "AU-X1",
+      "rationale": "Combines target-neutral canonical AST, TLV round-trip (`WrelaRoundtripBundle`), and declarative `toTransitionContract` / `NonVacuous` with RV64-specific `TotalCorrectRv64`, `WithinBudgetRv64`, and `SpecImpossibleRv64` (lines 1729+).",
+      "proof_obligation": "AU-X1: factor canonical AST/TLV/behavior semantics into an RV64-free neutral module and relocate `TotalCorrectRv64`/`WithinBudgetRv64`/`SpecImpossibleRv64` to the RV64 reference bridge with proved `\u2194` equivalence."
+    },
+    {
+      "id": "lean_target_machine",
+      "module": "WrelaCore.TargetMachine",
+      "path": "lean/core/WrelaCore/TargetMachine.lean",
+      "sha256": "80e6da04fbd68794f7cfe21f359dee53a82c24574ab3c456997e298e71de5fa4",
+      "layer": "lean_core_target_machine",
+      "direct_imports": [
+        "WrelaCore.Constitution.Bridge",
+        "WrelaCore.Constitution.Defaults",
+        "WrelaCore.Core.Canonical",
+        "WrelaCore.Core.HyperProbReflect",
+        "WrelaCore.Core.Refinement",
+        "WrelaCore.Core.RelationalContract",
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics",
+        "WrelaCore.TargetInterface"
+      ],
+      "transitive_imports_count": 13,
+      "transitive_imports": [
+        "WrelaCore.Constitution.Bridge",
+        "WrelaCore.Constitution.Defaults",
+        "WrelaCore.Core.BoundedValues",
+        "WrelaCore.Core.Canonical",
+        "WrelaCore.Core.DataAndStreams",
+        "WrelaCore.Core.HyperProbReflect",
+        "WrelaCore.Core.Refinement",
+        "WrelaCore.Core.RelationalContract",
+        "WrelaCore.Core.RelationsAndOwnership",
+        "WrelaCore.Grammar",
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics",
+        "WrelaCore.TargetInterface"
+      ],
+      "imports_rv64_transitively": true,
+      "imports_semantics_transitively": true,
+      "imports_defaults_transitively": true,
+      "imports_bridge_transitively": true,
+      "transitive_paths_to_rv64_count": 10,
+      "transitive_paths_to_rv64": [
+        "WrelaCore.TargetMachine -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaCore.TargetMachine -> WrelaCore.Constitution.Defaults -> WrelaCore.Isa.Rv64",
+        "WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaCore.TargetMachine -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaCore.TargetMachine -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaCore.TargetMachine -> WrelaCore.Isa.Rv64"
+      ],
+      "concrete_machine_facts": {
+        "distinct_fact_symbols": [
+          "CostBound",
+          "CostVec",
+          "InstWord",
+          "MachineState",
+          "RelocatableFrame",
+          "SeedOpst",
+          "TotalCorrectRv64",
+          "WithinBudgetRv64",
+          "Word",
+          "WrelaCore.Isa.Rv64",
+          "execInstr",
+          "loadWords",
+          "rv64Bulk64mTarget",
+          "rv64Standard16mTarget",
+          "stepN",
+          "stepWithObs"
+        ],
+        "symbol_counts": {
+          "CostBound": 15,
+          "CostVec": 27,
+          "InstWord": 29,
+          "MachineState": 18,
+          "RelocatableFrame": 4,
+          "SeedOpst": 1,
+          "TotalCorrectRv64": 4,
+          "WithinBudgetRv64": 4,
+          "Word": 42,
+          "WrelaCore.Isa.Rv64": 12,
+          "execInstr": 1,
+          "loadWords": 2,
+          "rv64Bulk64mTarget": 5,
+          "rv64Standard16mTarget": 6,
+          "stepN": 3,
+          "stepWithObs": 2
+        },
+        "first_line_by_symbol": {
+          "CostBound": 1572,
+          "CostVec": 797,
+          "InstWord": 532,
+          "MachineState": 779,
+          "RelocatableFrame": 129,
+          "SeedOpst": 765,
+          "TotalCorrectRv64": 1761,
+          "WithinBudgetRv64": 1939,
+          "Word": 129,
+          "WrelaCore.Isa.Rv64": 24,
+          "execInstr": 840,
+          "loadWords": 861,
+          "rv64Bulk64mTarget": 1668,
+          "rv64Standard16mTarget": 1665,
+          "stepN": 906,
+          "stepWithObs": 1532
+        },
+        "total_fact_occurrences": 175
+      },
+      "destination": "rv64_reference_local",
+      "status": "partially_cut_in_au_t1",
+      "owner_package": "AU-T2",
+      "rationale": "In AU-T1, all six generic law-carrying interfaces (`MachineSemantics`, `ProgramEncoding`, `MemoryLayout`, `ExternalABI`, `ObservationModel`, `ResourceModel`), `ExecOutcome`, `HyperSafeAtTarget`, and `ProgramEntryObsInterface` were extracted to RV64-free `WrelaCore.TargetInterface`. `TargetMachine.lean` still imports RV64 and `Canonical` for G4 `TargetContractDriver`, `rv64Standard16mTarget`, `rv64Bulk64mTarget`, and `rv64_totalCorrect_iff` compatibility.",
+      "proof_obligation": "AU-T2/AU-X1: migrate WasmTarget/WasmSimdTarget/WasmSharedRegionsTarget onto `WrelaCore.TargetInterface` + RV64-free canonical driver so Wasm targets drop `WrelaCore.TargetMachine` (leaving RV64 instances local to the RV64 reference module)."
+    },
+    {
+      "id": "lean_rv64_isa_and_cost_table",
+      "module": "WrelaCore.Isa.Rv64",
+      "path": "lean/core/WrelaCore/Isa/Rv64.lean",
+      "sha256": "e48b72cf38d68e712406acbcc63fbad92067063410698e639ee13871442a33fe",
+      "layer": "lean_core_isa_and_cost",
+      "direct_imports": [],
+      "transitive_imports_count": 0,
+      "transitive_imports": [],
+      "imports_rv64_transitively": true,
+      "imports_semantics_transitively": false,
+      "imports_defaults_transitively": false,
+      "imports_bridge_transitively": false,
+      "transitive_paths_to_rv64_count": 0,
+      "transitive_paths_to_rv64": [],
+      "concrete_machine_facts": {
+        "distinct_fact_symbols": [
+          "CODE_BASE",
+          "CostVec",
+          "EFFECT_BASE",
+          "HALT_ADDR",
+          "INIT_SP",
+          "IN_BASE",
+          "InstWord",
+          "MachineState",
+          "OUT_BASE",
+          "RAM_END",
+          "SCRATCH_BASE",
+          "SeedOpst",
+          "Word",
+          "WrelaCore.Isa.Rv64",
+          "execInstr",
+          "instrCost",
+          "loadWords",
+          "rvDivu64",
+          "rvRemu64",
+          "stepN"
+        ],
+        "symbol_counts": {
+          "CODE_BASE": 1,
+          "CostVec": 87,
+          "EFFECT_BASE": 1,
+          "HALT_ADDR": 1,
+          "INIT_SP": 1,
+          "IN_BASE": 1,
+          "InstWord": 76,
+          "MachineState": 438,
+          "OUT_BASE": 1,
+          "RAM_END": 9,
+          "SCRATCH_BASE": 1,
+          "SeedOpst": 27,
+          "Word": 238,
+          "WrelaCore.Isa.Rv64": 2,
+          "execInstr": 31,
+          "instrCost": 33,
+          "loadWords": 7,
+          "rvDivu64": 3,
+          "rvRemu64": 3,
+          "stepN": 29
+        },
+        "first_line_by_symbol": {
+          "CODE_BASE": 1711,
+          "CostVec": 73,
+          "EFFECT_BASE": 1715,
+          "HALT_ADDR": 1712,
+          "INIT_SP": 1717,
+          "IN_BASE": 1713,
+          "InstWord": 13,
+          "MachineState": 2177,
+          "OUT_BASE": 1714,
+          "RAM_END": 1710,
+          "SCRATCH_BASE": 1716,
+          "SeedOpst": 2138,
+          "Word": 10,
+          "WrelaCore.Isa.Rv64": 7,
+          "execInstr": 2560,
+          "instrCost": 231,
+          "loadWords": 2093,
+          "rvDivu64": 2497,
+          "rvRemu64": 2513,
+          "stepN": 4360
+        },
+        "total_fact_occurrences": 990
+      },
+      "destination": "shared_core_kernel_id_hash",
+      "status": "retained_by_contract_a",
+      "owner_package": "AU-T2",
+      "rationale": "Single unified RV64IM+Zbb+RVV+RV64A+Zkr decoder, flat-memory semantics, and 4-axis cost table (`CostVec`, `instrCost`, `extInstrCost`). Retained in `lean/core/` and `core_kernel_id` per Contract A (no file move, no duplicated decoder).",
+      "proof_obligation": "AU-T2: reuse this single RV64 decoder and cost table directly in RV64 instance proofs with zero duplicated decoders and honest `core_kernel_id` attribution."
+    },
+    {
+      "id": "lean_wasm_isa",
+      "module": "WrelaTargets.Isa.Wasm",
+      "path": "lean/targets/WrelaTargets/Isa/Wasm.lean",
+      "sha256": "ba02cd80bc852938a4f521e846f7807b78c623b9aa5e4a5aac3f3349bd5e6217",
+      "layer": "lean_targets_wasm_isa",
+      "direct_imports": [],
+      "transitive_imports_count": 0,
+      "transitive_imports": [],
+      "imports_rv64_transitively": false,
+      "imports_semantics_transitively": false,
+      "imports_defaults_transitively": false,
+      "imports_bridge_transitively": false,
+      "transitive_paths_to_rv64_count": 0,
+      "transitive_paths_to_rv64": [],
+      "concrete_machine_facts": {
+        "distinct_fact_symbols": [],
+        "symbol_counts": {},
+        "first_line_by_symbol": {},
+        "total_fact_occurrences": 0
+      },
+      "destination": "wasm_target_local",
+      "status": "already_rv64_free",
+      "owner_package": "AU-T2",
+      "rationale": "Core `wasm_int` decoder, validator, semantics, and 5-axis `WasmCostVec` table already have 0 imports and 0 RV64 references.",
+      "proof_obligation": "AU-T2: preserve 0-RV64-import invariant for `WrelaTargets.Isa.Wasm` and lift its 5-axis cost model directly into `WasmTarget` without folding into RV64 `CostVec`."
+    },
+    {
+      "id": "lean_wasm_target",
+      "module": "WrelaTargets.Isa.WasmTarget",
+      "path": "lean/targets/WrelaTargets/Isa/WasmTarget.lean",
+      "sha256": "4c7d67cf12c4f5960b8500dfdad8e6ea6b772d4400ba731c97618075e04f2509",
+      "layer": "lean_targets_wasm_target",
+      "direct_imports": [
+        "WrelaCore.Core.Canonical",
+        "WrelaCore.TargetMachine",
+        "WrelaTargets.Isa.Wasm"
+      ],
+      "transitive_imports_count": 15,
+      "transitive_imports": [
+        "WrelaCore.Constitution.Bridge",
+        "WrelaCore.Constitution.Defaults",
+        "WrelaCore.Core.BoundedValues",
+        "WrelaCore.Core.Canonical",
+        "WrelaCore.Core.DataAndStreams",
+        "WrelaCore.Core.HyperProbReflect",
+        "WrelaCore.Core.Refinement",
+        "WrelaCore.Core.RelationalContract",
+        "WrelaCore.Core.RelationsAndOwnership",
+        "WrelaCore.Grammar",
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics",
+        "WrelaCore.TargetInterface",
+        "WrelaCore.TargetMachine",
+        "WrelaTargets.Isa.Wasm"
+      ],
+      "imports_rv64_transitively": true,
+      "imports_semantics_transitively": true,
+      "imports_defaults_transitively": true,
+      "imports_bridge_transitively": true,
+      "transitive_paths_to_rv64_count": 15,
+      "transitive_paths_to_rv64": [
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Defaults -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Isa.Rv64"
+      ],
+      "concrete_machine_facts": {
+        "distinct_fact_symbols": [
+          "AxisBound",
+          "CostBound",
+          "CostVec",
+          "WrelaCore.Isa.Rv64",
+          "wasmCostToCoreCostVec"
+        ],
+        "symbol_counts": {
+          "AxisBound": 2,
+          "CostBound": 13,
+          "CostVec": 3,
+          "WrelaCore.Isa.Rv64": 3,
+          "wasmCostToCoreCostVec": 5
+        },
+        "first_line_by_symbol": {
+          "AxisBound": 2264,
+          "CostBound": 1717,
+          "CostVec": 1703,
+          "WrelaCore.Isa.Rv64": 1703,
+          "wasmCostToCoreCostVec": 1703
+        },
+        "total_fact_occurrences": 26
+      },
+      "destination": "wasm_target_local",
+      "status": "remaining_honest_edge",
+      "owner_package": "AU-T2",
+      "rationale": "Imports `WrelaCore.Core.Canonical` and `WrelaCore.TargetMachine` (creating 15 transitive paths to `WrelaCore.Isa.Rv64`) and explicitly folds `WasmCostVec` into `WrelaCore.Isa.Rv64.CostVec` (`wasmCostToCoreCostVec`) and `WrelaCore.Constitution.CostBound`.",
+      "proof_obligation": "AU-T2/AU-X1: replace `wasmCostToCoreCostVec` / RV64 `CostBound` with Wasm-native 5-axis `WasmCostBound` over neutral `AxisBound` and switch imports from `WrelaCore.TargetMachine` to `WrelaCore.TargetInterface`, eliminating all 15 transitive Lean paths from `WasmTarget` to `WrelaCore.Isa.Rv64`."
+    },
+    {
+      "id": "lean_wasm_simd_target",
+      "module": "WrelaTargets.Isa.WasmSimdTarget",
+      "path": "lean/targets/WrelaTargets/Isa/WasmSimdTarget.lean",
+      "sha256": "c68b061a2d119088ca46ffc63037f8b617a02389a6215d16905acbf1bbcaec75",
+      "layer": "lean_targets_wasm_target",
+      "direct_imports": [
+        "WrelaCore.Core.Canonical",
+        "WrelaCore.TargetMachine",
+        "WrelaTargets.Isa.Wasm",
+        "WrelaTargets.Isa.WasmSeqTarget",
+        "WrelaTargets.Isa.WasmSimd",
+        "WrelaTargets.Isa.WasmTarget"
+      ],
+      "transitive_imports_count": 18,
+      "transitive_imports": [
+        "WrelaCore.Constitution.Bridge",
+        "WrelaCore.Constitution.Defaults",
+        "WrelaCore.Core.BoundedValues",
+        "WrelaCore.Core.Canonical",
+        "WrelaCore.Core.DataAndStreams",
+        "WrelaCore.Core.HyperProbReflect",
+        "WrelaCore.Core.Refinement",
+        "WrelaCore.Core.RelationalContract",
+        "WrelaCore.Core.RelationsAndOwnership",
+        "WrelaCore.Grammar",
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics",
+        "WrelaCore.TargetInterface",
+        "WrelaCore.TargetMachine",
+        "WrelaTargets.Isa.Wasm",
+        "WrelaTargets.Isa.WasmSeqTarget",
+        "WrelaTargets.Isa.WasmSimd",
+        "WrelaTargets.Isa.WasmTarget"
+      ],
+      "imports_rv64_transitively": true,
+      "imports_semantics_transitively": true,
+      "imports_defaults_transitively": true,
+      "imports_bridge_transitively": true,
+      "transitive_paths_to_rv64_count": 50,
+      "transitive_paths_to_rv64": [
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Defaults -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Defaults -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Defaults -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Isa.Rv64"
+      ],
+      "concrete_machine_facts": {
+        "distinct_fact_symbols": [
+          "AxisBound",
+          "CostBound",
+          "CostVec",
+          "WrelaCore.Isa.Rv64"
+        ],
+        "symbol_counts": {
+          "AxisBound": 2,
+          "CostBound": 12,
+          "CostVec": 3,
+          "WrelaCore.Isa.Rv64": 3
+        },
+        "first_line_by_symbol": {
+          "AxisBound": 726,
+          "CostBound": 501,
+          "CostVec": 486,
+          "WrelaCore.Isa.Rv64": 486
+        },
+        "total_fact_occurrences": 20
+      },
+      "destination": "wasm_target_local",
+      "status": "remaining_honest_edge",
+      "owner_package": "AU-T2",
+      "rationale": "Transitively reaches `WrelaCore.Isa.Rv64` via `WrelaCore.Core.Canonical`, `WrelaCore.TargetMachine`, and `WrelaTargets.Isa.WasmTarget`.",
+      "proof_obligation": "AU-T2/AU-X1: repoint `WasmSimdTarget` to `WrelaCore.TargetInterface` and RV64-free canonical driver; prove 0 transitive Lean imports of `WrelaCore.Isa.Rv64`."
+    },
+    {
+      "id": "lean_wasm_shared_regions_target",
+      "module": "WrelaTargets.Isa.WasmSharedRegionsTarget",
+      "path": "lean/targets/WrelaTargets/Isa/WasmSharedRegionsTarget.lean",
+      "sha256": "7bfab73b7fbced3d9880ee0f51a05f8a7f6495a560d2c6f64d30c668258d65ef",
+      "layer": "lean_targets_wasm_target",
+      "direct_imports": [
+        "WrelaCore.Core.Canonical",
+        "WrelaCore.TargetMachine",
+        "WrelaTargets.Isa.Wasm",
+        "WrelaTargets.Isa.WasmSeqTarget",
+        "WrelaTargets.Isa.WasmSharedRegions",
+        "WrelaTargets.Isa.WasmSimd",
+        "WrelaTargets.Isa.WasmSimdTarget",
+        "WrelaTargets.Isa.WasmTarget"
+      ],
+      "transitive_imports_count": 20,
+      "transitive_imports": [
+        "WrelaCore.Constitution.Bridge",
+        "WrelaCore.Constitution.Defaults",
+        "WrelaCore.Core.BoundedValues",
+        "WrelaCore.Core.Canonical",
+        "WrelaCore.Core.DataAndStreams",
+        "WrelaCore.Core.HyperProbReflect",
+        "WrelaCore.Core.Refinement",
+        "WrelaCore.Core.RelationalContract",
+        "WrelaCore.Core.RelationsAndOwnership",
+        "WrelaCore.Grammar",
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics",
+        "WrelaCore.TargetInterface",
+        "WrelaCore.TargetMachine",
+        "WrelaTargets.Isa.Wasm",
+        "WrelaTargets.Isa.WasmSeqTarget",
+        "WrelaTargets.Isa.WasmSharedRegions",
+        "WrelaTargets.Isa.WasmSimd",
+        "WrelaTargets.Isa.WasmSimdTarget",
+        "WrelaTargets.Isa.WasmTarget"
+      ],
+      "imports_rv64_transitively": true,
+      "imports_semantics_transitively": true,
+      "imports_defaults_transitively": true,
+      "imports_bridge_transitively": true,
+      "transitive_paths_to_rv64_count": 100,
+      "transitive_paths_to_rv64": [
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Defaults -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaCore.TargetMachine -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Defaults -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Defaults -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaCore.TargetMachine -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Defaults -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmSeqTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Defaults -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmSimdTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Defaults -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmSharedRegionsTarget -> WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Isa.Rv64"
+      ],
+      "concrete_machine_facts": {
+        "distinct_fact_symbols": [
+          "AxisBound",
+          "CostBound",
+          "CostVec",
+          "WrelaCore.Isa.Rv64"
+        ],
+        "symbol_counts": {
+          "AxisBound": 2,
+          "CostBound": 14,
+          "CostVec": 1,
+          "WrelaCore.Isa.Rv64": 1
+        },
+        "first_line_by_symbol": {
+          "AxisBound": 871,
+          "CostBound": 612,
+          "CostVec": 878,
+          "WrelaCore.Isa.Rv64": 878
+        },
+        "total_fact_occurrences": 18
+      },
+      "destination": "wasm_target_local",
+      "status": "remaining_honest_edge",
+      "owner_package": "AU-T2",
+      "rationale": "Transitively reaches `WrelaCore.Isa.Rv64` via `WrelaCore.Core.Canonical`, `WrelaCore.TargetMachine`, `WasmTarget`, and `WasmSimdTarget`.",
+      "proof_obligation": "AU-T2/AU-X1: repoint `WasmSharedRegionsTarget` to `WrelaCore.TargetInterface` and RV64-free canonical driver; prove 0 transitive Lean imports of `WrelaCore.Isa.Rv64`."
+    }
+  ],
+  "rust_dependency_audit": [
+    {
+      "path": "tcb/wrela-admit/src/canon_roundtrip.rs",
+      "sha256": "38cf493edb15a66b7e8412c32f25fd0f4ce0148ac67a695e9231e7783c8f5465",
+      "imports_elf_rs": false,
+      "elf_import_lines": [],
+      "concrete_machine_facts": {
+        "elf_import_lines": [],
+        "imports_elf_rs": false,
+        "distinct_fact_symbols": [],
+        "symbol_counts": {},
+        "first_line_by_symbol": {},
+        "total_fact_occurrences": 0
+      },
+      "destination": "neutral_subgraph",
+      "owner_package": "AU-X1",
+      "role": "Target-neutral canonical `.wrela` source-to-TLV round-trip checker (`WRLBEH`/`WRLDEP`); zero `elf.rs` import (only a comment/reference to `TotalCorrectRv64`).",
+      "proof_obligation": "AU-X1: preserve 100% target neutrality of canonical source-to-TLV round-trip verification."
+    },
+    {
+      "path": "tcb/wrela-admit/src/cas/libraries.rs",
+      "sha256": "a2b3efaf36ce49fceba8a2c5163814a82930c563f8d6c865117e7fc7d68db45f",
+      "imports_elf_rs": false,
+      "elf_import_lines": [],
+      "concrete_machine_facts": {
+        "elf_import_lines": [],
+        "imports_elf_rs": false,
+        "distinct_fact_symbols": [],
+        "symbol_counts": {},
+        "first_line_by_symbol": {},
+        "total_fact_occurrences": 0
+      },
+      "destination": "neutral_subgraph",
+      "owner_package": "AU-X1",
+      "role": "Curated `SpecStdlib` and `Prooflib` manifest/digest validator; zero `elf.rs` import and zero RV64 constants.",
+      "proof_obligation": "AU-X1: keep stdlib and prooflib manifest verification target-neutral while tracking transitive target cones."
+    },
+    {
+      "path": "tcb/wrela-admit/src/cas/mod.rs",
+      "sha256": "de1de97b872eb2b103d685fe1826b2571f7ba86e18ab5fcd4db94e269a49148a",
+      "imports_elf_rs": true,
+      "elf_import_lines": [
+        "use crate::elf::decode_program_bytes;"
+      ],
+      "concrete_machine_facts": {
+        "elf_import_lines": [
+          "use crate::elf::decode_program_bytes;"
+        ],
+        "imports_elf_rs": true,
+        "distinct_fact_symbols": [
+          "K1",
+          "decode_program_bytes",
+          "elf::decode_program_bytes"
+        ],
+        "symbol_counts": {
+          "K1": 1,
+          "decode_program_bytes": 1,
+          "elf::decode_program_bytes": 1
+        },
+        "first_line_by_symbol": {
+          "K1": 1513,
+          "decode_program_bytes": 1576,
+          "elf::decode_program_bytes": 24
+        },
+        "total_fact_occurrences": 3
+      },
+      "destination": "bootstrap_explicit_provenance",
+      "owner_package": "AU-T3",
+      "role": "CAS store reader/verifier importing `elf::decode_program_bytes` for RV64 binary/K1 validation alongside target-neutral SHA-256 object and receipt chain verification.",
+      "proof_obligation": "AU-T3: bind Stage-2 `K1.bin` checker verification and RV64 word decoding to explicit bootstrap provenance while keeping Wasm object verification RV64-decoder-free."
+    },
+    {
+      "path": "tcb/wrela-admit/src/cas/records.rs",
+      "sha256": "0c3acf642aa5c45fe1d1bf82d96aeb079ac39128574c1f474ed1591469fa9e02",
+      "imports_elf_rs": true,
+      "elf_import_lines": [
+        "use crate::elf::{Rv64ElfProfile, is_rvv_word, is_zkr_seed_word};"
+      ],
+      "concrete_machine_facts": {
+        "elf_import_lines": [
+          "use crate::elf::{Rv64ElfProfile, is_rvv_word, is_zkr_seed_word};"
+        ],
+        "imports_elf_rs": true,
+        "distinct_fact_symbols": [
+          "CostBound",
+          "CostVec",
+          "RV64_COST_MODEL",
+          "Rv64ElfProfile",
+          "is_rvv_word",
+          "is_zkr_seed_word",
+          "rv64im",
+          "rv64im_zbb",
+          "rv64ima_zkr",
+          "rv64imv"
+        ],
+        "symbol_counts": {
+          "CostBound": 21,
+          "CostVec": 9,
+          "RV64_COST_MODEL": 4,
+          "Rv64ElfProfile": 5,
+          "is_rvv_word": 2,
+          "is_zkr_seed_word": 2,
+          "rv64im": 1,
+          "rv64im_zbb": 1,
+          "rv64ima_zkr": 1,
+          "rv64imv": 1
+        },
+        "first_line_by_symbol": {
+          "CostBound": 184,
+          "CostVec": 78,
+          "RV64_COST_MODEL": 13,
+          "Rv64ElfProfile": 15,
+          "is_rvv_word": 15,
+          "is_zkr_seed_word": 15,
+          "rv64im": 559,
+          "rv64im_zbb": 559,
+          "rv64ima_zkr": 559,
+          "rv64imv": 559
+        },
+        "total_fact_occurrences": 47
+      },
+      "destination": "shared_core_kernel_id_hash",
+      "owner_package": "AU-T2",
+      "role": "Receipt/InstallRecord schema importing `elf::{Rv64ElfProfile, is_rvv_word, is_zkr_seed_word}` and `RV64_COST_MODEL` for ISA niche classification and cost dominance.",
+      "proof_obligation": "AU-T2/AU-E1: keep RV64 ISA word scanners isolated to RV64 artifact validation and prevent cross-unit comparison between RV64 and Wasm cost bounds."
+    },
+    {
+      "path": "tcb/wrela-admit/src/cas/selector.rs",
+      "sha256": "de7c0265a6625c7ceed83223960c4dd010fc1aa27ac2b071de74a389e7dc9888",
+      "imports_elf_rs": false,
+      "elf_import_lines": [],
+      "concrete_machine_facts": {
+        "elf_import_lines": [],
+        "imports_elf_rs": false,
+        "distinct_fact_symbols": [
+          "CostBound",
+          "CostVec",
+          "rv64im",
+          "rv64im_standard_16m"
+        ],
+        "symbol_counts": {
+          "CostBound": 11,
+          "CostVec": 3,
+          "rv64im": 2,
+          "rv64im_standard_16m": 1
+        },
+        "first_line_by_symbol": {
+          "CostBound": 8,
+          "CostVec": 8,
+          "rv64im": 441,
+          "rv64im_standard_16m": 1302
+        },
+        "total_fact_occurrences": 17
+      },
+      "destination": "rv64_reference_local",
+      "owner_package": "AU-T2",
+      "role": "Host capability & target selector referencing RV64 target profile IDs (`rv64im*`) and `CostBound`/`CostVec` dominance checks alongside Wasm profiles.",
+      "proof_obligation": "AU-T2: verify target substitution fails closed (RV64 candidate cannot be selected for Wasm target or incompatible host features)."
+    },
+    {
+      "path": "tcb/wrela-admit/src/cas/target.rs",
+      "sha256": "782842f665bba34cb8185d1c66daaaa026344b84ed1023ec3f9cae1dc0b2ac63",
+      "imports_elf_rs": true,
+      "elf_import_lines": [
+        "use crate::elf::{"
+      ],
+      "concrete_machine_facts": {
+        "elf_import_lines": [
+          "use crate::elf::{"
+        ],
+        "imports_elf_rs": true,
+        "distinct_fact_symbols": [
+          "BULK_64M_MAX_PROGRAM_WORDS",
+          "BULK_64M_RAM_SIZE",
+          "MAX_PROGRAM_WORDS",
+          "RAM_SIZE",
+          "RV64_COST_MODEL",
+          "RV64_OBS_MODEL",
+          "Rv64ElfProfile",
+          "STANDARD_16M_MAX_PROGRAM_WORDS",
+          "STANDARD_16M_RAM_SIZE",
+          "decode_program_bytes_for_limit",
+          "rv64im",
+          "rv64im_bulk_64m",
+          "rv64im_standard_16m",
+          "rv64im_zbb",
+          "rv64ima_zkr",
+          "rv64imv"
+        ],
+        "symbol_counts": {
+          "BULK_64M_MAX_PROGRAM_WORDS": 2,
+          "BULK_64M_RAM_SIZE": 2,
+          "MAX_PROGRAM_WORDS": 5,
+          "RAM_SIZE": 5,
+          "RV64_COST_MODEL": 7,
+          "RV64_OBS_MODEL": 7,
+          "Rv64ElfProfile": 6,
+          "STANDARD_16M_MAX_PROGRAM_WORDS": 2,
+          "STANDARD_16M_RAM_SIZE": 2,
+          "decode_program_bytes_for_limit": 2,
+          "rv64im": 12,
+          "rv64im_bulk_64m": 2,
+          "rv64im_standard_16m": 2,
+          "rv64im_zbb": 3,
+          "rv64ima_zkr": 4,
+          "rv64imv": 3
+        },
+        "first_line_by_symbol": {
+          "BULK_64M_MAX_PROGRAM_WORDS": 14,
+          "BULK_64M_RAM_SIZE": 14,
+          "MAX_PROGRAM_WORDS": 14,
+          "RAM_SIZE": 14,
+          "RV64_COST_MODEL": 29,
+          "RV64_OBS_MODEL": 28,
+          "Rv64ElfProfile": 14,
+          "STANDARD_16M_MAX_PROGRAM_WORDS": 15,
+          "STANDARD_16M_RAM_SIZE": 15,
+          "decode_program_bytes_for_limit": 15,
+          "rv64im": 59,
+          "rv64im_bulk_64m": 64,
+          "rv64im_standard_16m": 63,
+          "rv64im_zbb": 60,
+          "rv64ima_zkr": 62,
+          "rv64imv": 61
+        },
+        "total_fact_occurrences": 66
+      },
+      "destination": "rv64_reference_local",
+      "owner_package": "AU-T2",
+      "role": "Target descriptor registry importing `elf::*` RV64 RAM/word caps and declaring `RV64_COST_MODEL`, `RV64_OBS_MODEL`, and Wasm target descriptors in one module.",
+      "proof_obligation": "AU-T2/AU-X1: ensure target descriptors enforce exact per-target cost/obs/memory bounds without conflating RV64 4-axis and Wasm 5/6-axis cost models."
+    },
+    {
+      "path": "tcb/wrela-admit/src/cas_write.rs",
+      "sha256": "b0a58acdf360a65bb6e790bd3a24ba96ed7d65f5470a5765b5b723aa93da80df",
+      "imports_elf_rs": true,
+      "elf_import_lines": [
+        "use wrela_admit::elf::decode_program_bytes;",
+        "use wrela_admit::elf::encode_program_bytes;"
+      ],
+      "concrete_machine_facts": {
+        "elf_import_lines": [
+          "use wrela_admit::elf::decode_program_bytes;",
+          "use wrela_admit::elf::encode_program_bytes;"
+        ],
+        "imports_elf_rs": true,
+        "distinct_fact_symbols": [
+          "CostBound",
+          "CostVec",
+          "K1",
+          "decode_program_bytes",
+          "elf::decode_program_bytes",
+          "elf::encode_program_bytes"
+        ],
+        "symbol_counts": {
+          "CostBound": 5,
+          "CostVec": 4,
+          "K1": 1,
+          "decode_program_bytes": 1,
+          "elf::decode_program_bytes": 1,
+          "elf::encode_program_bytes": 1
+        },
+        "first_line_by_symbol": {
+          "CostBound": 11,
+          "CostVec": 11,
+          "K1": 792,
+          "decode_program_bytes": 654,
+          "elf::decode_program_bytes": 22,
+          "elf::encode_program_bytes": 1698
+        },
+        "total_fact_occurrences": 13
+      },
+      "destination": "bootstrap_explicit_provenance",
+      "owner_package": "AU-T3",
+      "role": "Atomic CAS admission writer importing `elf::decode_program_bytes` and `CostBound`/`CostVec` for RV64 app/checker admission and candidate archive updates.",
+      "proof_obligation": "AU-T3/AU-E2: verify RV64 word decoding runs only for RV64 targets and record exact `(core_kernel_id, target_cone_id)` closure on every admitted root."
+    },
+    {
+      "path": "tcb/wrela-admit/src/challenge.rs",
+      "sha256": "85440f764b9f34955ffe8a4879d698238cfee46daed03db826dc1e7843ed8a21",
+      "imports_elf_rs": true,
+      "elf_import_lines": [
+        "use wrela_admit::elf::{MAX_INPUT_WORDS, MAX_PROGRAM_WORDS};"
+      ],
+      "concrete_machine_facts": {
+        "elf_import_lines": [
+          "use wrela_admit::elf::{MAX_INPUT_WORDS, MAX_PROGRAM_WORDS};"
+        ],
+        "imports_elf_rs": true,
+        "distinct_fact_symbols": [
+          "CostBound",
+          "MAX_INPUT_WORDS",
+          "MAX_PROGRAM_WORDS",
+          "rv64Bulk64mFrame",
+          "rv64Standard16mFrame",
+          "rv64_target_frame_const",
+          "rv64im",
+          "rv64im_bulk_64m",
+          "rv64im_standard_16m",
+          "rv64im_zbb",
+          "rv64ima_zkr",
+          "rv64imv"
+        ],
+        "symbol_counts": {
+          "CostBound": 10,
+          "MAX_INPUT_WORDS": 2,
+          "MAX_PROGRAM_WORDS": 3,
+          "rv64Bulk64mFrame": 1,
+          "rv64Standard16mFrame": 1,
+          "rv64_target_frame_const": 1,
+          "rv64im": 2,
+          "rv64im_bulk_64m": 2,
+          "rv64im_standard_16m": 2,
+          "rv64im_zbb": 2,
+          "rv64ima_zkr": 2,
+          "rv64imv": 2
+        },
+        "first_line_by_symbol": {
+          "CostBound": 3,
+          "MAX_INPUT_WORDS": 4,
+          "MAX_PROGRAM_WORDS": 4,
+          "rv64Bulk64mFrame": 108,
+          "rv64Standard16mFrame": 107,
+          "rv64_target_frame_const": 102,
+          "rv64im": 104,
+          "rv64im_bulk_64m": 108,
+          "rv64im_standard_16m": 107,
+          "rv64im_zbb": 104,
+          "rv64ima_zkr": 104,
+          "rv64imv": 104
+        },
+        "total_fact_occurrences": 30
+      },
+      "destination": "bootstrap_explicit_provenance",
+      "owner_package": "AU-T3",
+      "role": "Imports `elf::{MAX_INPUT_WORDS, MAX_PROGRAM_WORDS}` and emits Lean challenge templates for RV64 apps, Wasm apps, adapters, Stage-2 `K1.bin` checker, and `C.bin` compiler.",
+      "proof_obligation": "AU-T3/AU-X1: separate RV64 frame constants from target-neutral challenge dispatch and bind Stage-2 checker/compiler challenge templates to explicit bootstrap provenance."
+    },
+    {
+      "path": "tcb/wrela-admit/src/comparator/inspect.rs",
+      "sha256": "80619e2e99987a033d3ff47419ce208e03d2408df985751d78e882b3d0710bd0",
+      "imports_elf_rs": false,
+      "elf_import_lines": [],
+      "concrete_machine_facts": {
+        "elf_import_lines": [],
+        "imports_elf_rs": false,
+        "distinct_fact_symbols": [
+          "CostBound",
+          "SpecImpossibleRv64",
+          "TotalCorrectRv64",
+          "WithinBudgetRv64",
+          "rv64Bulk64mFrame",
+          "rv64Standard16mFrame",
+          "rv64_target_frame_const",
+          "rv64im",
+          "rv64im_bulk_64m",
+          "rv64im_standard_16m"
+        ],
+        "symbol_counts": {
+          "CostBound": 20,
+          "SpecImpossibleRv64": 3,
+          "TotalCorrectRv64": 5,
+          "WithinBudgetRv64": 5,
+          "rv64Bulk64mFrame": 3,
+          "rv64Standard16mFrame": 5,
+          "rv64_target_frame_const": 1,
+          "rv64im": 2,
+          "rv64im_bulk_64m": 2,
+          "rv64im_standard_16m": 3
+        },
+        "first_line_by_symbol": {
+          "CostBound": 20,
+          "SpecImpossibleRv64": 1386,
+          "TotalCorrectRv64": 864,
+          "WithinBudgetRv64": 873,
+          "rv64Bulk64mFrame": 3514,
+          "rv64Standard16mFrame": 3509,
+          "rv64_target_frame_const": 1954,
+          "rv64im": 3506,
+          "rv64im_bulk_64m": 3513,
+          "rv64im_standard_16m": 3508
+        },
+        "total_fact_occurrences": 49
+      },
+      "destination": "rv64_reference_local",
+      "owner_package": "AU-X1",
+      "role": "Verifies exported Lean theorem statements against expected RV64 (`TotalCorrectRv64`, `WithinBudgetRv64`, `SpecImpossibleRv64`, `rv64Standard16mFrame`/`rv64Bulk64mFrame`) and Wasm challenge obligations.",
+      "proof_obligation": "AU-X1: keep Wasm challenge statement checking disjoint from RV64 theorem constants and verify `WrelaCore.Isa.Rv64` is absent from Wasm application proof export cones."
+    },
+    {
+      "path": "tcb/wrela-admit/src/comparator/mod.rs",
+      "sha256": "68f97b97c9c3dc8d707697277ccfc89b2b15602710d3e4668e1b879746f257f8",
+      "imports_elf_rs": false,
+      "elf_import_lines": [],
+      "concrete_machine_facts": {
+        "elf_import_lines": [],
+        "imports_elf_rs": false,
+        "distinct_fact_symbols": [
+          "CostBound",
+          "core_kernel_identity_digest"
+        ],
+        "symbol_counts": {
+          "CostBound": 5,
+          "core_kernel_identity_digest": 2
+        },
+        "first_line_by_symbol": {
+          "CostBound": 18,
+          "core_kernel_identity_digest": 21
+        },
+        "total_fact_occurrences": 7
+      },
+      "destination": "shared_core_kernel_id_hash",
+      "owner_package": "AU-T3",
+      "role": "Sandboxed 6-kernel Lean elaboration & checker quorum driver (`bwrap` + `seccomp-bpf`), `.olean` HMAC manifest verifier, and `CostBound` plumbing.",
+      "proof_obligation": "AU-T3/AU-X1: verify authenticated `.olean` cones for both `WrelaCore` and `WrelaTargets` and preserve full 6-kernel quorum across RV64 and Wasm admissions."
+    },
+    {
+      "path": "tcb/wrela-admit/src/elf.rs",
+      "sha256": "45027a660201e5db7f450c2eb5b05c8162259ed2be0d7c8b24c9b3fa82b3c147",
+      "imports_elf_rs": false,
+      "elf_import_lines": [],
+      "concrete_machine_facts": {
+        "elf_import_lines": [],
+        "imports_elf_rs": false,
+        "distinct_fact_symbols": [
+          "BULK_64M_CODE_PAGE_SIZE",
+          "BULK_64M_CODE_SEG_SIZE",
+          "BULK_64M_EFFECT_BASE",
+          "BULK_64M_HALT_ADDR",
+          "BULK_64M_INIT_SP",
+          "BULK_64M_LAUNCH_PAGE_VADDR",
+          "BULK_64M_MAX_ARRAY_WORDS",
+          "BULK_64M_MAX_PROGRAM_WORDS",
+          "BULK_64M_OUT_BASE",
+          "BULK_64M_RAM_SIZE",
+          "CODE_BASE",
+          "HALT_ADDR",
+          "MAX_INPUT_WORDS",
+          "MAX_PROGRAM_WORDS",
+          "RAM_SIZE",
+          "Rv64ElfProfile",
+          "STANDARD_16M_CODE_PAGE_SIZE",
+          "STANDARD_16M_CODE_SEG_SIZE",
+          "STANDARD_16M_EFFECT_BASE",
+          "STANDARD_16M_HALT_ADDR",
+          "STANDARD_16M_INIT_SP",
+          "STANDARD_16M_MAX_ARRAY_WORDS",
+          "STANDARD_16M_MAX_PROGRAM_WORDS",
+          "STANDARD_16M_OUT_BASE",
+          "STANDARD_16M_RAM_SIZE",
+          "decode_program_bytes",
+          "decode_program_bytes_for_limit",
+          "is_rvv_word",
+          "is_zkr_seed_word",
+          "max_program_words_for_target",
+          "read_program_file",
+          "read_program_file_for_limit",
+          "rv64im",
+          "rv64im_bulk_64m",
+          "rv64im_standard_16m",
+          "rv64im_zbb",
+          "rv64ima_zkr",
+          "rv64imv"
+        ],
+        "symbol_counts": {
+          "BULK_64M_CODE_PAGE_SIZE": 4,
+          "BULK_64M_CODE_SEG_SIZE": 2,
+          "BULK_64M_EFFECT_BASE": 2,
+          "BULK_64M_HALT_ADDR": 2,
+          "BULK_64M_INIT_SP": 2,
+          "BULK_64M_LAUNCH_PAGE_VADDR": 4,
+          "BULK_64M_MAX_ARRAY_WORDS": 2,
+          "BULK_64M_MAX_PROGRAM_WORDS": 2,
+          "BULK_64M_OUT_BASE": 2,
+          "BULK_64M_RAM_SIZE": 2,
+          "CODE_BASE": 10,
+          "HALT_ADDR": 3,
+          "MAX_INPUT_WORDS": 2,
+          "MAX_PROGRAM_WORDS": 4,
+          "RAM_SIZE": 2,
+          "Rv64ElfProfile": 16,
+          "STANDARD_16M_CODE_PAGE_SIZE": 4,
+          "STANDARD_16M_CODE_SEG_SIZE": 2,
+          "STANDARD_16M_EFFECT_BASE": 2,
+          "STANDARD_16M_HALT_ADDR": 2,
+          "STANDARD_16M_INIT_SP": 2,
+          "STANDARD_16M_MAX_ARRAY_WORDS": 2,
+          "STANDARD_16M_MAX_PROGRAM_WORDS": 2,
+          "STANDARD_16M_OUT_BASE": 2,
+          "STANDARD_16M_RAM_SIZE": 2,
+          "decode_program_bytes": 1,
+          "decode_program_bytes_for_limit": 3,
+          "is_rvv_word": 2,
+          "is_zkr_seed_word": 3,
+          "max_program_words_for_target": 1,
+          "read_program_file": 1,
+          "read_program_file_for_limit": 2,
+          "rv64im": 1,
+          "rv64im_bulk_64m": 1,
+          "rv64im_standard_16m": 1,
+          "rv64im_zbb": 1,
+          "rv64ima_zkr": 1,
+          "rv64imv": 1
+        },
+        "first_line_by_symbol": {
+          "BULK_64M_CODE_PAGE_SIZE": 26,
+          "BULK_64M_CODE_SEG_SIZE": 27,
+          "BULK_64M_EFFECT_BASE": 30,
+          "BULK_64M_HALT_ADDR": 28,
+          "BULK_64M_INIT_SP": 31,
+          "BULK_64M_LAUNCH_PAGE_VADDR": 33,
+          "BULK_64M_MAX_ARRAY_WORDS": 32,
+          "BULK_64M_MAX_PROGRAM_WORDS": 16,
+          "BULK_64M_OUT_BASE": 29,
+          "BULK_64M_RAM_SIZE": 25,
+          "CODE_BASE": 20,
+          "HALT_ADDR": 80,
+          "MAX_INPUT_WORDS": 120,
+          "MAX_PROGRAM_WORDS": 14,
+          "RAM_SIZE": 56,
+          "Rv64ElfProfile": 36,
+          "STANDARD_16M_CODE_PAGE_SIZE": 18,
+          "STANDARD_16M_CODE_SEG_SIZE": 19,
+          "STANDARD_16M_EFFECT_BASE": 22,
+          "STANDARD_16M_HALT_ADDR": 20,
+          "STANDARD_16M_INIT_SP": 23,
+          "STANDARD_16M_MAX_ARRAY_WORDS": 24,
+          "STANDARD_16M_MAX_PROGRAM_WORDS": 15,
+          "STANDARD_16M_OUT_BASE": 21,
+          "STANDARD_16M_RAM_SIZE": 17,
+          "decode_program_bytes": 529,
+          "decode_program_bytes_for_limit": 503,
+          "is_rvv_word": 229,
+          "is_zkr_seed_word": 223,
+          "max_program_words_for_target": 164,
+          "read_program_file": 550,
+          "read_program_file_for_limit": 532,
+          "rv64im": 45,
+          "rv64im_bulk_64m": 47,
+          "rv64im_standard_16m": 46,
+          "rv64im_zbb": 45,
+          "rv64ima_zkr": 45,
+          "rv64imv": 45
+        },
+        "total_fact_occurrences": 100
+      },
+      "destination": "rv64_reference_local",
+      "owner_package": "AU-T2",
+      "role": "RV64IM/Zbb/RVV/Zkr raw-word decoder, ELF trampoline builder, and flat-memory profile constants (`RAM_SIZE`, `CODE_BASE`, `HALT_ADDR`, `MAX_PROGRAM_WORDS`, 16M/64M constants).",
+      "proof_obligation": "AU-T2: verify exact correspondence between `elf.rs` RV64 limits/trampolines and Lean `Rv64FrameConfig` (`rv64Standard16mConfig`, `rv64Bulk64mConfig`); retained in `core_kernel_id` per Contract A."
+    },
+    {
+      "path": "tcb/wrela-admit/src/json.rs",
+      "sha256": "0e74d90fc67aa6516b28a933108c177859a337da18dc360ca2882b5e9c3ecd01",
+      "imports_elf_rs": false,
+      "elf_import_lines": [],
+      "concrete_machine_facts": {
+        "elf_import_lines": [],
+        "imports_elf_rs": false,
+        "distinct_fact_symbols": [],
+        "symbol_counts": {},
+        "first_line_by_symbol": {},
+        "total_fact_occurrences": 0
+      },
+      "destination": "neutral_subgraph",
+      "owner_package": "AU-X1",
+      "role": "Zero-dependency strict JSON parser/serializer; zero RV64 machine facts.",
+      "proof_obligation": "AU-X1: retain zero target-specific dependencies."
+    },
+    {
+      "path": "tcb/wrela-admit/src/kernel_id.rs",
+      "sha256": "1e5200824692bdc48ba4ba2e15f6b3abfd85d096ca5391513b74c28f6434c547",
+      "imports_elf_rs": false,
+      "elf_import_lines": [],
+      "concrete_machine_facts": {
+        "elf_import_lines": [],
+        "imports_elf_rs": false,
+        "distinct_fact_symbols": [
+          "compute_core_kernel_identity",
+          "core_kernel_identity_digest"
+        ],
+        "symbol_counts": {
+          "compute_core_kernel_identity": 2,
+          "core_kernel_identity_digest": 1
+        },
+        "first_line_by_symbol": {
+          "compute_core_kernel_identity": 669,
+          "core_kernel_identity_digest": 703
+        },
+        "total_fact_occurrences": 3
+      },
+      "destination": "shared_core_kernel_id_hash",
+      "owner_package": "AU-X1",
+      "role": "Computes `core_kernel_id` over `lean/core/**`, `tcb/wrela-admit/src/**`, `wrela/**`, and `FIXED_TCB_FILES` \u2014 hashing RV64 Lean & `elf.rs` into the common Tier 0A identity.",
+      "proof_obligation": "AU-X1/AU-T3: report `core_kernel_id` shared hash boundary honestly on every receipt and verify HMAC `.olean` freshness covers `WrelaCore.TargetInterface` and every `WrelaTargets` cone."
+    },
+    {
+      "path": "tcb/wrela-admit/src/lib.rs",
+      "sha256": "c9b87c5177ac22f75f4b4e74833551ae9bcd2d20803347f0dddb1dd6a59b7ff0",
+      "imports_elf_rs": false,
+      "elf_import_lines": [],
+      "concrete_machine_facts": {
+        "elf_import_lines": [],
+        "imports_elf_rs": false,
+        "distinct_fact_symbols": [],
+        "symbol_counts": {},
+        "first_line_by_symbol": {},
+        "total_fact_occurrences": 0
+      },
+      "destination": "shared_core_kernel_id_hash",
+      "owner_package": "AU-X1",
+      "role": "Library root exporting `pub mod elf` alongside neutral modules (`canon_roundtrip`, `cas`, `json`, `kernel_id`, `sha256`).",
+      "proof_obligation": "AU-X1: keep `comparator` private and document `elf` module as RV64-reference-local inside the shared Tier 0A crate."
+    },
+    {
+      "path": "tcb/wrela-admit/src/main.rs",
+      "sha256": "a9fe5b298f093b6b488954e9da8e43955387415ccb589c94d1e81499f4af026d",
+      "imports_elf_rs": true,
+      "elf_import_lines": [
+        "use wrela_admit::elf::{"
+      ],
+      "concrete_machine_facts": {
+        "elf_import_lines": [
+          "use wrela_admit::elf::{"
+        ],
+        "imports_elf_rs": true,
+        "distinct_fact_symbols": [
+          "CostBound",
+          "SpecImpossibleRv64",
+          "compute_core_kernel_identity",
+          "core_kernel_identity_digest",
+          "max_program_words_for_target",
+          "read_program_file",
+          "read_program_file_for_limit",
+          "rv64im",
+          "rv64im_bulk_64m",
+          "rv64im_standard_16m",
+          "rv64im_zbb",
+          "rv64ima_zkr",
+          "rv64imv"
+        ],
+        "symbol_counts": {
+          "CostBound": 10,
+          "SpecImpossibleRv64": 2,
+          "compute_core_kernel_identity": 2,
+          "core_kernel_identity_digest": 3,
+          "max_program_words_for_target": 2,
+          "read_program_file": 3,
+          "read_program_file_for_limit": 2,
+          "rv64im": 2,
+          "rv64im_bulk_64m": 1,
+          "rv64im_standard_16m": 1,
+          "rv64im_zbb": 1,
+          "rv64ima_zkr": 2,
+          "rv64imv": 1
+        },
+        "first_line_by_symbol": {
+          "CostBound": 32,
+          "SpecImpossibleRv64": 1933,
+          "compute_core_kernel_identity": 47,
+          "core_kernel_identity_digest": 48,
+          "max_program_words_for_target": 43,
+          "read_program_file": 43,
+          "read_program_file_for_limit": 43,
+          "rv64im": 3016,
+          "rv64im_bulk_64m": 3021,
+          "rv64im_standard_16m": 3020,
+          "rv64im_zbb": 3017,
+          "rv64ima_zkr": 1348,
+          "rv64imv": 3018
+        },
+        "total_fact_occurrences": 32
+      },
+      "destination": "bootstrap_explicit_provenance",
+      "owner_package": "AU-T3",
+      "role": "Admission CLI entry point importing `elf::{max_program_words_for_target, read_program_file*}` and dispatching RV64, Wasm, adapter, refutation, compiler, and checker admissions.",
+      "proof_obligation": "AU-T3/AU-X1: isolate RV64 program-word loading to RV64 targets and explicitly record bootstrap checker receipts in consuming evidence."
+    },
+    {
+      "path": "tcb/wrela-admit/src/sha256.rs",
+      "sha256": "4ce6dfeb024f025a3cc92269c4377bb926ad2fe5c5573f647747a3431957811f",
+      "imports_elf_rs": false,
+      "elf_import_lines": [],
+      "concrete_machine_facts": {
+        "elf_import_lines": [],
+        "imports_elf_rs": false,
+        "distinct_fact_symbols": [],
+        "symbol_counts": {},
+        "first_line_by_symbol": {},
+        "total_fact_occurrences": 0
+      },
+      "destination": "neutral_subgraph",
+      "owner_package": "AU-X1",
+      "role": "Zero-dependency SHA-256 / HMAC-SHA256 primitives; zero RV64 machine facts.",
+      "proof_obligation": "AU-X1: retain zero target-specific dependencies."
+    },
+    {
+      "path": "tcb/wrela-admit/src/spec_bind.rs",
+      "sha256": "2b35151c7b98e3261b4a408b16aa1b278053d695de647a1fedad4a5dda6aee2f",
+      "imports_elf_rs": false,
+      "elf_import_lines": [],
+      "concrete_machine_facts": {
+        "elf_import_lines": [],
+        "imports_elf_rs": false,
+        "distinct_fact_symbols": [
+          "CostBound"
+        ],
+        "symbol_counts": {
+          "CostBound": 3
+        },
+        "first_line_by_symbol": {
+          "CostBound": 471
+        },
+        "total_fact_occurrences": 3
+      },
+      "destination": "neutral_subgraph",
+      "owner_package": "AU-X1",
+      "role": "Canonical Lean AST/expression binder for challenge verification; references `CostBound` (shared 4-axis bound struct) and target-specific contract binders.",
+      "proof_obligation": "AU-X1: generalize `lean_cost_bound` binding so Wasm targets bind native Wasm cost bounds rather than RV64 4-axis `CostBound`."
+    }
+  ],
+  "bootstrap_and_hash_boundary_audit": [
+    {
+      "id": "bootstrap_stage2_k1_c_chain",
+      "category": "checker_and_compiler_tools",
+      "paths": [
+        "cas_seed/stage2/c_compiler.wrela.spec",
+        "cas_seed/stage2/cheat_c_always_error.py",
+        "cas_seed/stage2/cheat_k1_always_reject.py",
+        "cas_seed/stage2/gen_c_compiler.py",
+        "cas_seed/stage2/gen_k1_checker.py",
+        "cas_seed/stage2/k1_checker.wrela.spec",
+        "cas_seed/stage2/roundtrip/CoreF.lean",
+        "cas_seed/stage2/roundtrip/CoreFComb.lean",
+        "cas_seed/stage2/roundtrip/CoreFSlice.lean",
+        "cas_seed/stage2/roundtrip/CoreFVM.lean",
+        "cas_seed/stage2/roundtrip/CoreFWire.lean",
+        "cas_seed/stage2/roundtrip/MiniImpCompiler.lean",
+        "cas_seed/stage2/stage2_common.py"
+      ],
+      "file_count": 13,
+      "destination": "bootstrap_explicit_provenance",
+      "owner_package": "AU-T3",
+      "honest_status": "remaining_honest_edge",
+      "rationale": "Stage-2 fast checker `K1.bin` and compiler `C.bin` target RV64IM for level-0 pure specs; production Wasm admission uses the 6-kernel Lean quorum directly (not `K1.bin`), while Stage-2 bootstrap lineage remains an explicit RV64 edge.",
+      "proof_obligation": "AU-T3: enumerate acyclic bootstrap build sequence, rebuild checker twice from an empty store, and bind checker receipt to consuming source evidence."
+    },
+    {
+      "id": "shared_tier0a_core_kernel_id_hash",
+      "category": "shared_hash_boundary",
+      "paths": [
+        "lean/core/WrelaCore/Isa/Rv64.lean",
+        "lean/core/WrelaCore/Constitution/Bridge.lean",
+        "lean/core/WrelaCore/Constitution/Defaults.lean",
+        "lean/core/WrelaCore/TargetMachine.lean",
+        "tcb/wrela-admit/src/elf.rs",
+        "tcb/wrela-admit/src/kernel_id.rs"
+      ],
+      "destination": "shared_core_kernel_id_hash",
+      "owner_package": "AU-X1",
+      "honest_status": "retained_by_contract_a",
+      "rationale": "Per Design Contract A, `WrelaCore/Isa/Rv64.lean` remains in `lean/core/` and `elf.rs` remains in `tcb/wrela-admit/src/`, so both are hashed into `core_kernel_id`. Changing RV64 definitions still changes `core_kernel_id` globally until future physical extraction.",
+      "proof_obligation": "AU-X1: report exact shared `core_kernel_id` boundary honestly alongside RV64-free Wasm application proof cone (`target_cone_id`), without hiding the edge."
+    }
+  ]
+}
