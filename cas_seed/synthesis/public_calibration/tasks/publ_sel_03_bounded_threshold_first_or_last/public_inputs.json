@@ -1,5 +1,6 @@
 {
   "task_id": "publ_sel_03_bounded_threshold_first_or_last",
+  "producer_task_id": "case_4e60b28ab787",
   "family": "selection_with_ties",
   "kind": "pure",
   "expected_targets": [
@@ -25,7 +26,7 @@
         3
       ],
       "args": [
-        500
+        619
       ]
     }
   ]

@@ -1,5 +1,6 @@
 {
   "task_id": "publ_fsm_02_bitset_slot_allocator_fsm",
+  "producer_task_id": "case_757eb05799a2",
   "family": "bounded_state_machines",
   "kind": "transition",
   "expected_targets": [

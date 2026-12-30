@@ -1,5 +1,6 @@
 {
   "task_id": "publ_sel_01_anchor_min_u64_authored",
+  "producer_task_id": "case_6be13b6fb4eb",
   "family": "selection_with_ties",
   "kind": "pure",
   "expected_targets": [

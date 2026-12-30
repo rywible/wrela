@@ -1,5 +1,6 @@
 {
   "task_id": "publ_seq_03_bounded_clamped_fold",
+  "producer_task_id": "case_41e1c96f8bea",
   "family": "stable_sequence_transforms",
   "kind": "pure",
   "expected_targets": [
@@ -13,10 +14,10 @@
     {
       "input": [
         0,
-        5,
-        30,
-        55,
-        1054
+        14,
+        50,
+        87,
+        1086
       ]
     }
   ]

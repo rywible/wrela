@@ -1,5 +1,6 @@
 {
   "task_id": "publ_fsm_00_anchor_funded_ledger",
+  "producer_task_id": "case_d9499cdd13ae",
   "family": "bounded_state_machines",
   "kind": "transition",
   "expected_targets": [

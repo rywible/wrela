@@ -1,9 +1,8 @@
-# AU-S1 Threshold selection with sentinel fallback (tie=largest, op=<=, split=public_calibration)
 canonical
-pure s1_publ_sel_03_bounded_threshold_first_or_last(items : Seq<U64>[1..32], thresh : U64) -> U64 {
-  dom ((thresh <= 500) && forall (j in 0..len(items): (items[j] <= 500)));
+pure contract_719add8f7c(xs : Seq<U64>[1..34], thresh : U64) -> U64 {
+  dom ((thresh <= 619) && forall (k in 0..len(xs): (xs[k] <= 619)));
   accept iff true;
-  ensure if (exists (j in 0..len(items): (items[j] <= thresh))) then (((result < len(items)) && ((items[result] <= thresh) && forall (j in (result + 1)..len(items): (!(items[j] <= thresh)))))) else ((result == len(items)));
+  ensure if (exists (k in 0..len(xs): (xs[k] <= thresh))) then (((result < len(xs)) && ((xs[result] <= thresh) && forall (k in (result + 1)..len(xs): (!(xs[k] <= thresh)))))) else ((result == len(xs)));
   tie largest;
 }
 deploy {

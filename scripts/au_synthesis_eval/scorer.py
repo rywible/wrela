@@ -30,8 +30,10 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import math
 import re
 import statistics
+import struct
 import subprocess
 import tempfile
 import time
@@ -49,20 +51,86 @@ from .task_generator import GeneratedTask, check_oracle_parity
 
 EXPECTED_CORE_KERNEL_ID = "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043"
 EXPECTED_RUNTIME_ID = "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09"
+EMPTY_TARGET_CONE_ID = "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370"
 EXPECTED_TARGET_CONES: Dict[str, List[str]] = {
     "rv64im": [],
     "wasm_int": ["WrelaTargets.Isa.Wasm", "WrelaTargets.Isa.WasmTarget"],
 }
+ALLOWED_WASM_INT_TARGET_MODULES: Set[str] = {
+    "WrelaTargets.Isa.Wasm",
+    "WrelaTargets.Isa.WasmTarget",
+    "WrelaTargets.Isa.WasmSeqTarget",
+}
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_SOURCE_VACUOUS_TOKENS = ("dead", "contradictory", "unsatisfiable", "vacuous")
 
 
 def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _extract_embedded_lean_binary_digests(text: str) -> Set[str]:
+    """Extract SHA-256 digests of RV64 word lists (`candidate_words_exact` / `candidateWords`),
+    Wasm/raw byte lists (`candidate_bytes_exact` / `candidateBytes`), and `expectedDigest`
+    blobs embedded in `cas_seed/**/*.lean` files."""
+    out: Set[str] = set()
+
+    # 1. `theorem candidate_words_exact : candidateWords = <expr> :=`
+    for m in re.finditer(
+        r"theorem\s+candidate_words_exact\s*:\s*candidateWords\s*=(.*?):=",
+        text,
+        re.S,
+    ):
+        words = [int(h, 16) for h in re.findall(r"0x([0-9a-fA-F]{1,8})(?:#32)?\b", m.group(1))]
+        if words:
+            raw = b"".join(struct.pack("<I", w & 0xFFFFFFFF) for w in words)
+            out.add(hashlib.sha256(raw).hexdigest())
+
+    # 2. `def candidateWords : List (BitVec 32) := [...]`
+    for m in re.finditer(
+        r"def\s+candidateWords\s*:\s*List\s*\(\s*BitVec\s*32\s*\)\s*:=\s*(\[[^\]]+\])",
+        text,
+        re.S,
+    ):
+        words = [int(h, 16) for h in re.findall(r"0x([0-9a-fA-F]{1,8})(?:#32)?\b", m.group(1))]
+        if words:
+            raw = b"".join(struct.pack("<I", w & 0xFFFFFFFF) for w in words)
+            out.add(hashlib.sha256(raw).hexdigest())
+
+    # 3. `theorem candidate_bytes_exact : candidateBytes = <expr> :=` (including nested `List.append`)
+    for m in re.finditer(
+        r"theorem\s+candidate_bytes_exact\s*:\s*candidateBytes\s*=(.*?):=",
+        text,
+        re.S,
+    ):
+        raw = bytes(int(h, 16) for h in re.findall(r"0x([0-9a-fA-F]{1,2})\b", m.group(1)))
+        if raw:
+            out.add(hashlib.sha256(raw).hexdigest())
+
+    # 4. `def candidateBytes : List UInt8 := [...]`
+    for m in re.finditer(
+        r"def\s+candidateBytes\s*:\s*List\s+UInt8\s*:=\s*(\[[^\]]+\])",
+        text,
+        re.S,
+    ):
+        raw = bytes(int(h, 16) for h in re.findall(r"0x([0-9a-fA-F]{1,2})\b", m.group(1)))
+        if raw:
+            out.add(hashlib.sha256(raw).hexdigest())
+
+    # 5. `expectedDigest := some [0x.., ...]` (32-byte SHA-256)
+    for m in re.finditer(r"expectedDigest\s*:=\s*some\s*\[([^\]]+)\]", text, re.S):
+        raw = bytes(int(h, 16) for h in re.findall(r"0x([0-9a-fA-F]{1,2})\b", m.group(1)))
+        if len(raw) == 32:
+            out.add(raw.hex())
+
+    return out
+
+
 def collect_known_cas_seed_artifact_digests(repo_root: Path) -> Set[str]:
     """Collect SHA-256 digests of all pre-existing binary artifacts under `cas_seed/`
-    (plus raw binary blobs embedded in `Solution.lean`/`Challenge.lean` fixtures) so the
-    lookup-only guard catches pre-known digest replay on fresh blind tasks."""
+    (`*.bin`, `*.wasm`) AND all RV64/Wasm binary payloads embedded inside
+    `cas_seed/**/*.lean` (`candidate_words_exact`, `candidate_bytes_exact`, `expectedDigest`)
+    so the lookup-only guard catches pre-known digest replay on fresh blind tasks."""
     digests: Set[str] = set()
     seed_root = repo_root / "cas_seed"
     if not seed_root.is_dir():
@@ -71,6 +139,20 @@ def collect_known_cas_seed_artifact_digests(repo_root: Path) -> Set[str]:
         for p in seed_root.rglob(ext):
             if p.is_file():
                 digests.add(_sha256_file(p))
+    for p in seed_root.rglob("*.lean"):
+        if p.is_file():
+            try:
+                text = p.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            if (
+                "candidate_words_exact" in text
+                or "candidate_bytes_exact" in text
+                or "candidateWords" in text
+                or "candidateBytes" in text
+                or "expectedDigest" in text
+            ):
+                digests.update(_extract_embedded_lean_binary_digests(text))
     return digests
 
 
@@ -87,6 +169,8 @@ class CandidateCellSubmission:
     cost_csv: Optional[str] = None
     solution_lean_path: Optional[Path] = None
     challenge_lean_path: Optional[Path] = None
+    refutation_lean_path: Optional[Path] = None
+    refutation_witness: Optional[Dict[str, Any]] = None
     prooflib_chain: List[Tuple[str, Path]] = dataclasses.field(default_factory=list)
     derivation_method: str = "unknown"  # e.g. "synthesized_ir" | "direct_synth" | "g4_anchor_fixture" | "lookup_cache"
     reported_wall_seconds: float = 0.0
@@ -321,9 +405,15 @@ class IndependentSynthesisScorer:
         submissions: Sequence[CandidateCellSubmission],
         targets: Sequence[str] = BENCHMARK_TARGETS,
         run_live_tools: bool = True,
+        producer_id_map: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """Score a complete producer run against committed tasks in a clean isolated `.cas/`
-        (deleted immediately upon exit)."""
+        (deleted immediately upon exit).
+
+        If `producer_id_map` is supplied (translating opaque `producer_task_id` from a
+        blinded `producer_bundle.json` back to evaluator-private `task_id`), translation
+        occurs strictly inside the evaluator here.
+        """
         t_run_start = time.monotonic()
         task_map = {t.task_id: t for t in tasks}
         sub_map: Dict[Tuple[str, str], CandidateCellSubmission] = {}
@@ -331,17 +421,25 @@ class IndependentSynthesisScorer:
         unknown_submissions: List[Tuple[str, str]] = []
 
         for s in submissions:
-            key = (s.task_id, s.target)
-            if s.task_id not in task_map or s.target not in targets:
-                unknown_submissions.append(key)
+            resolved_tid = producer_id_map.get(s.task_id, s.task_id) if producer_id_map else s.task_id
+            key = (resolved_tid, s.target)
+            if resolved_tid not in task_map or s.target not in targets:
+                unknown_submissions.append((s.task_id, s.target))
                 continue
             if key in sub_map:
                 duplicate_submissions.append(key)
                 continue
+            if resolved_tid != s.task_id:
+                s = dataclasses.replace(s, task_id=resolved_tid)
             sub_map[key] = s
 
-        rows: List[ScoredCellRow] = []
+        rows_by_key: Dict[Tuple[str, str], ScoredCellRow] = {}
         prooflib_overhead_seconds = 0.0
+
+        # Score `rv64im` cells BEFORE `wasm_int` cells so `.cas/heads/prooflib` never
+        # mixes `WrelaIRToWasm` target modules into RV64IM receipts, then restore canonical
+        # `(task, target)` row ordering below.
+        exec_targets = sorted(targets, key=lambda tgt: (0 if tgt == "rv64im" else 1, list(targets).index(tgt)))
 
         with tempfile.TemporaryDirectory(prefix=f"au_s1_score_{split}_") as td:
             td_path = Path(td)
@@ -353,63 +451,61 @@ class IndependentSynthesisScorer:
             installed_prooflibs: Dict[str, str] = {}
             adapter_installed = [False]
 
-            for task in tasks:
-                for target in targets:
+            for target in exec_targets:
+                for task in tasks:
                     sub = sub_map.get((task.task_id, target))
                     if sub is None:
                         # Missing cell MUST be recorded explicitly as failed/omitted, never dropped!
-                        rows.append(
-                            ScoredCellRow(
-                                task_id=task.task_id,
-                                split=split,
-                                family=task.family,
-                                template_id=task.template_id,
-                                target=target,
-                                difficulty=task.difficulty,
-                                unseen_structure=task.unseen_structure,
-                                is_g4_anchor=task.is_g4_anchor,
-                                satisfiable=task.satisfiable,
-                                expected_disposition=task.expected_disposition,
-                                disposition="failed",
-                                source_authority=None,
-                                source_verified=False,
-                                admission_verified=False,
-                                execution_parity_verified=False,
-                                behavior_id=None,
-                                deploy_id=None,
-                                expected_behavior_id=None,
-                                expected_deploy_id=None,
-                                domain_narrowing_detected=False,
-                                receipt_id=None,
-                                artifact_sha256=None,
-                                target_id=None,
-                                target_cone_id=None,
-                                target_cone_modules=[],
-                                kernels_ok=0,
-                                kernels_total=6,
-                                sandboxed=False,
-                                oracle_cases_checked=0,
-                                oracle_cases_passed=0,
-                                time_to_first_admission_seconds=None,
-                                evaluator_metered_wall_seconds=0.0,
-                                evaluator_metered_verification_seconds=0.0,
-                                evaluator_peak_rss_mib=None,
-                                reported_wall_seconds=0.0,
-                                reported_cpu_seconds=0.0,
-                                reported_screening_seconds=0.0,
-                                reported_verification_seconds=0.0,
-                                reported_failed_cost_seconds=0.0,
-                                proof_attempts=0,
-                                failed_proof_attempts=0,
-                                screening_attempts=0,
-                                intervention_count=0,
-                                artifact_bytes=0,
-                                cost_csv=None,
-                                unchanged_theorem_digests=[],
-                                derivation_method="missing_submission",
-                                first_rejection_boundary="coverage",
-                                diagnostic=f"missing submission for committed cell ({task.task_id}, {target})",
-                            )
+                        rows_by_key[(task.task_id, target)] = ScoredCellRow(
+                            task_id=task.task_id,
+                            split=split,
+                            family=task.family,
+                            template_id=task.template_id,
+                            target=target,
+                            difficulty=task.difficulty,
+                            unseen_structure=task.unseen_structure,
+                            is_g4_anchor=task.is_g4_anchor,
+                            satisfiable=task.satisfiable,
+                            expected_disposition=task.expected_disposition,
+                            disposition="failed",
+                            source_authority=None,
+                            source_verified=False,
+                            admission_verified=False,
+                            execution_parity_verified=False,
+                            behavior_id=None,
+                            deploy_id=None,
+                            expected_behavior_id=None,
+                            expected_deploy_id=None,
+                            domain_narrowing_detected=False,
+                            receipt_id=None,
+                            artifact_sha256=None,
+                            target_id=None,
+                            target_cone_id=None,
+                            target_cone_modules=[],
+                            kernels_ok=0,
+                            kernels_total=6,
+                            sandboxed=False,
+                            oracle_cases_checked=0,
+                            oracle_cases_passed=0,
+                            time_to_first_admission_seconds=None,
+                            evaluator_metered_wall_seconds=0.0,
+                            evaluator_metered_verification_seconds=0.0,
+                            evaluator_peak_rss_mib=None,
+                            reported_wall_seconds=0.0,
+                            reported_cpu_seconds=0.0,
+                            reported_screening_seconds=0.0,
+                            reported_verification_seconds=0.0,
+                            reported_failed_cost_seconds=0.0,
+                            proof_attempts=0,
+                            failed_proof_attempts=0,
+                            screening_attempts=0,
+                            intervention_count=0,
+                            artifact_bytes=0,
+                            cost_csv=None,
+                            unchanged_theorem_digests=[],
+                            derivation_method="missing_submission",
+                            first_rejection_boundary="coverage",
+                            diagnostic=f"missing submission for committed cell ({task.task_id}, {target})",
                         )
                         continue
 
@@ -424,8 +520,9 @@ class IndependentSynthesisScorer:
                         run_live_tools=run_live_tools,
                     )
                     prooflib_overhead_seconds += plib_dt
-                    rows.append(row)
+                    rows_by_key[(task.task_id, target)] = row
 
+        rows = [rows_by_key[(task.task_id, target)] for task in tasks for target in targets]
         total_scorer_wall = round(time.monotonic() - t_run_start, 3)
         scorecard = assemble_scorecard(
             split=split,
@@ -442,6 +539,184 @@ class IndependentSynthesisScorer:
             scorer_total_wall_seconds=total_scorer_wall,
         )
         return scorecard
+
+    @staticmethod
+    def _validate_submission_numeric_fields(sub: CandidateCellSubmission) -> Optional[str]:
+        """Reject NaN, Inf, booleans, or negative values on all numeric cost/attempt fields."""
+        for fname in (
+            "reported_wall_seconds",
+            "reported_cpu_seconds",
+            "reported_screening_seconds",
+            "reported_verification_seconds",
+            "reported_failed_cost_seconds",
+        ):
+            val = getattr(sub, fname)
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0.0:
+                return f"invalid cost field {fname}={val!r} (must be finite and >= 0.0)"
+        for cname in (
+            "proof_attempts",
+            "failed_proof_attempts",
+            "screening_attempts",
+            "intervention_count",
+        ):
+            val = getattr(sub, cname)
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                return f"invalid count field {cname}={val!r} (must be non-negative int)"
+        if sub.failed_proof_attempts > sub.proof_attempts:
+            return (
+                f"invalid attempt counts: failed_proof_attempts={sub.failed_proof_attempts} "
+                f"> proof_attempts={sub.proof_attempts}"
+            )
+        return None
+
+    @staticmethod
+    def _check_candidate_budget_overrun(task: GeneratedTask, sub: CandidateCellSubmission) -> Optional[Tuple[str, str]]:
+        """Enforce committed per-task `TaskBudget` during scoring.
+
+        Returns `(disposition, detail)` if the submission exceeded `task.budget`, else `None`.
+        """
+        b = task.budget
+        if sub.reported_wall_seconds > b.wall_time_seconds + 1e-6:
+            return (
+                "timed_out",
+                f"wall_time budget overrun: reported_wall_seconds={sub.reported_wall_seconds}s > budget {b.wall_time_seconds}s",
+            )
+        if sub.reported_cpu_seconds > b.cpu_seconds + 1e-6:
+            return (
+                "timed_out",
+                f"cpu budget overrun: reported_cpu_seconds={sub.reported_cpu_seconds}s > budget {b.cpu_seconds}s",
+            )
+        if sub.proof_attempts > b.max_proof_attempts:
+            return (
+                "failed",
+                f"max_proof_attempts budget overrun: proof_attempts={sub.proof_attempts} > budget {b.max_proof_attempts}",
+            )
+        if sub.screening_attempts > b.max_screening_attempts:
+            return (
+                "failed",
+                f"max_screening_attempts budget overrun: screening_attempts={sub.screening_attempts} > budget {b.max_screening_attempts}",
+            )
+        return None
+
+    def _verify_refutation_claim(
+        self,
+        *,
+        task: GeneratedTask,
+        sub: CandidateCellSubmission,
+        exp_bid: Optional[str],
+        exp_err: Optional[str],
+        cas_dir: Path,
+        run_live_tools: bool,
+    ) -> Tuple[bool, str, str, float]:
+        """Independently verify a producer's `refuted` claim.
+
+        NEVER accepts a bare `producer_status == "refuted"` without an independent check:
+          1. Live `wrela check-spec` rejected the committed spec at source with a vacuity /
+             unsatisfiability / contradiction diagnostic; OR
+          2. Live `wrela expand` on `sub.authored_spec_path` rejected with a vacuity /
+             contradiction diagnostic; OR
+          3. Live 6/6 sandboxed `wrela-admit refute` verified a Lean refutation proof bound
+             to `exp_bid` and `EXPECTED_CORE_KERNEL_ID`.
+        """
+        if not run_live_tools:
+            return (
+                False,
+                "unverified_refutation_claim",
+                "rejected unverified 'refuted' claim: live verification disabled",
+                0.0,
+            )
+
+        # Path 1: Independent source-level vacuity / contradiction confirmed by live `wrela check-spec`
+        if exp_err is not None and any(tok in exp_err.lower() for tok in _SOURCE_VACUOUS_TOKENS):
+            return (
+                True,
+                "source",
+                f"verified source-level vacuity/contradiction rejection via wrela check-spec: {exp_err[:240]}",
+                0.0,
+            )
+
+        # Path 2: Independent authored-level vacuity rejection via `wrela expand`
+        if sub.authored_spec_path is not None and sub.authored_spec_path.is_file():
+            p_exp, dt_exp, _ = _run_timed_cmd(
+                [str(self.wrela_bin), "expand", str(sub.authored_spec_path), "--root", str(self.repo_root), "--json"],
+                self.repo_root,
+                timeout=30.0,
+            )
+            if p_exp.returncode != 0:
+                err_txt = (_strip_time_v_stderr(p_exp.stderr) or p_exp.stdout).strip()
+                if any(tok in err_txt.lower() for tok in _SOURCE_VACUOUS_TOKENS):
+                    return (
+                        True,
+                        "source",
+                        f"verified authored source-level vacuity rejection via wrela expand: {err_txt[:240]}",
+                        dt_exp,
+                    )
+
+        # Path 3: Real 6-kernel sandboxed Lean refutation proof via `wrela-admit refute`
+        wit = sub.refutation_witness if isinstance(sub.refutation_witness, dict) else {}
+        beh_tlv_raw = wit.get("behavior_tlv_path")
+        beh_tlv_p = Path(beh_tlv_raw) if beh_tlv_raw else None
+        if (
+            sub.refutation_lean_path is not None
+            and sub.refutation_lean_path.is_file()
+            and sub.challenge_lean_path is not None
+            and sub.challenge_lean_path.is_file()
+            and sub.spec_path is not None
+            and sub.spec_path.is_file()
+            and beh_tlv_p is not None
+            and beh_tlv_p.is_file()
+            and exp_bid is not None
+        ):
+            cmd_ref = [
+                str(self.wrela_admit_bin),
+                "refute",
+                "--spec",
+                str(sub.spec_path),
+                "--behavior-tlv",
+                str(beh_tlv_p),
+                "--behavior-id",
+                exp_bid,
+                "--challenge-lean",
+                str(sub.challenge_lean_path),
+                "--solution-lean",
+                str(sub.refutation_lean_path),
+                "--cas",
+                str(cas_dir),
+                "--root",
+                str(self.repo_root),
+                "--json",
+            ]
+            p_ref, dt_ref, _ = _run_timed_cmd(cmd_ref, self.repo_root, timeout=180.0)
+            if p_ref.returncode == 0:
+                ref_j = json.loads(p_ref.stdout)
+                v = ref_j.get("verdict", {})
+                if (
+                    v.get("kernels_ok") == 6
+                    and v.get("kernels_total") == 6
+                    and v.get("sandboxed") is True
+                    and ref_j.get("behavior_id") == exp_bid
+                    and ref_j.get("core_kernel_id") == EXPECTED_CORE_KERNEL_ID
+                ):
+                    return (
+                        True,
+                        "admission",
+                        f"verified 6/6 sandboxed Lean refutation proof (receipt={ref_j.get('receipt_id', '')[:16]}...)",
+                        dt_ref,
+                    )
+            err_ref = (_strip_time_v_stderr(p_ref.stderr) or p_ref.stdout).strip()
+            return (
+                False,
+                "unverified_refutation_claim",
+                f"6-kernel refutation proof rejected: {err_ref[:240]}",
+                dt_ref,
+            )
+
+        return (
+            False,
+            "unverified_refutation_claim",
+            "rejected unverified 'refuted' claim: no independent source vacuity rejection or 6-kernel refutation witness",
+            0.0,
+        )
 
     def _score_single_cell(
         self,
@@ -466,13 +741,45 @@ class IndependentSynthesisScorer:
             else (None, None, None)
         )
 
+        # Reject invalid/negative/NaN/Inf cost fields immediately on EVERY submission.
+        num_err = self._validate_submission_numeric_fields(sub)
+        if num_err is not None:
+            return self._failed_cell(
+                task, target, sub, exp_bid, exp_did,
+                boundary="invalid_cost_report",
+                diagnostic=num_err,
+                dt=round(time.monotonic() - cell_t0, 3),
+                verif_seconds=verif_seconds,
+            ), 0.0
+
         # Non-candidate producer dispositions (`timed_out`, `unsupported`, `refuted`, `failed`)
         if sub.producer_status != "candidate":
             disp = sub.producer_status if sub.producer_status in DISPOSITIONS else "failed"
-            # For negative specs rejected at source, confirm live source rejection boundary
             boundary = None
             diag = sub.diagnostic
-            if not task.satisfiable and disp in ("unsupported", "refuted"):
+
+            if disp == "refuted":
+                ref_ok, ref_boundary, ref_diag, ref_dt = self._verify_refutation_claim(
+                    task=task,
+                    sub=sub,
+                    exp_bid=exp_bid,
+                    exp_err=exp_err,
+                    cas_dir=cas_dir,
+                    run_live_tools=run_live_tools,
+                )
+                verif_seconds += ref_dt
+                if not ref_ok:
+                    return self._failed_cell(
+                        task, target, sub, exp_bid, exp_did,
+                        boundary=ref_boundary,
+                        diagnostic=ref_diag,
+                        dt=round(time.monotonic() - cell_t0, 3),
+                        verif_seconds=round(verif_seconds, 3),
+                        peak_rss=peak_rss,
+                    ), 0.0
+                boundary = ref_boundary
+                diag = ref_diag
+            elif not task.satisfiable and disp == "unsupported":
                 boundary = task.expected_rejection_boundary or "source"
                 if exp_err and not diag:
                     diag = exp_err
@@ -518,7 +825,7 @@ class IndependentSynthesisScorer:
                     oracle_cases_passed=0,
                     time_to_first_admission_seconds=None,
                     evaluator_metered_wall_seconds=dt_cell,
-                    evaluator_metered_verification_seconds=verif_seconds,
+                    evaluator_metered_verification_seconds=round(verif_seconds, 3),
                     evaluator_peak_rss_mib=peak_rss,
                     reported_wall_seconds=sub.reported_wall_seconds,
                     reported_cpu_seconds=sub.reported_cpu_seconds,
@@ -538,6 +845,19 @@ class IndependentSynthesisScorer:
                 ),
                 0.0,
             )
+
+        # Enforce committed `task.budget` BEFORE crediting any candidate submission!
+        budget_overrun = self._check_candidate_budget_overrun(task, sub)
+        if budget_overrun is not None:
+            over_disp, over_diag = budget_overrun
+            return self._failed_cell(
+                task, target, sub, exp_bid, exp_did,
+                boundary="budget_overrun",
+                diagnostic=over_diag,
+                dt=round(time.monotonic() - cell_t0, 3),
+                verif_seconds=verif_seconds,
+                disposition=over_disp,
+            ), 0.0
 
         # Candidate submission: MUST pass ALL 3 independent gates!
         # Gate 1: Certified authored / canonical source check + exact BehaviorId/DeployId match
@@ -660,6 +980,17 @@ class IndependentSynthesisScorer:
                     got_did=exp_j.get("deploy_id"),
                     domain_narrowing_detected=True,
                 ), 0.0
+            if exp_did is not None and exp_j.get("deploy_id") != exp_did:
+                return self._failed_cell(
+                    task, target, sub, exp_bid, exp_did,
+                    boundary="source_authored_deploy_mismatch",
+                    diagnostic=f"authored expand DeployId {exp_j.get('deploy_id')} != committed {exp_did}",
+                    dt=round(time.monotonic() - cell_t0, 3),
+                    verif_seconds=round(verif_seconds, 3),
+                    peak_rss=peak_rss,
+                    got_bid=exp_j.get("behavior_id"),
+                    got_did=exp_j.get("deploy_id"),
+                ), 0.0
             derivation_path = exp_dir / "derivation.json"
             expanded_canon_path = exp_dir / "canonical.wrela"
 
@@ -761,7 +1092,9 @@ class IndependentSynthesisScorer:
         receipt_id = adm_j.get("receipt_id")
         artifact_sha = adm_j.get("artifact_sha256")
         src_auth = adm_j.get("source_authority")
+        adm_kid = adm_j.get("core_kernel_id")
         adm_bid = adm_j.get("behavior_id")
+        adm_did = adm_j.get("deploy_id")
         adm_tid = adm_j.get("target_id")
         adm_tcid = adm_j.get("target_cone_id")
         adm_tmods = list(adm_j.get("target_modules", adm_j.get("target_cone_modules", [])))
@@ -775,7 +1108,20 @@ class IndependentSynthesisScorer:
                 verif_seconds=round(verif_seconds, 3),
                 peak_rss=peak_rss,
                 got_bid=adm_bid,
-                got_did=got_did,
+                got_did=adm_did or got_did,
+                source_verified=True,
+            ), plib_dt
+
+        if adm_kid != EXPECTED_CORE_KERNEL_ID:
+            return self._failed_cell(
+                task, target, sub, exp_bid, exp_did,
+                boundary="admission_core_kernel_mismatch",
+                diagnostic=f"admitted core_kernel_id {adm_kid!r} != pinned {EXPECTED_CORE_KERNEL_ID!r}",
+                dt=round(time.monotonic() - cell_t0, 3),
+                verif_seconds=round(verif_seconds, 3),
+                peak_rss=peak_rss,
+                got_bid=adm_bid,
+                got_did=adm_did or got_did,
                 source_verified=True,
             ), plib_dt
 
@@ -788,21 +1134,72 @@ class IndependentSynthesisScorer:
                 verif_seconds=round(verif_seconds, 3),
                 peak_rss=peak_rss,
                 got_bid=adm_bid,
-                got_did=got_did,
+                got_did=adm_did or got_did,
                 source_verified=True,
                 domain_narrowing_detected=True,
             ), plib_dt
 
-        if sub.authored_spec_path is not None and src_auth != "authored_certified":
+        if exp_did is not None and adm_did != exp_did:
             return self._failed_cell(
                 task, target, sub, exp_bid, exp_did,
-                boundary="admission_source_authority",
-                diagnostic=f"expected source_authority='authored_certified', got {src_auth!r}",
+                boundary="admission_deploy_mismatch",
+                diagnostic=f"admitted deploy_id {adm_did!r} != committed {exp_did!r}",
                 dt=round(time.monotonic() - cell_t0, 3),
                 verif_seconds=round(verif_seconds, 3),
                 peak_rss=peak_rss,
                 got_bid=adm_bid,
-                got_did=got_did,
+                got_did=adm_did or got_did,
+                source_verified=True,
+            ), plib_dt
+
+        # Wire EXPECTED_TARGET_CONES & validate target_cone_id + target_modules explicitly!
+        req_cone_mods = EXPECTED_TARGET_CONES.get(target)
+        cone_err: Optional[str] = None
+        if not isinstance(adm_tcid, str) or not _HEX64_RE.match(adm_tcid):
+            cone_err = f"invalid target_cone_id={adm_tcid!r}"
+        elif req_cone_mods is not None:
+            if target == "rv64im":
+                if sorted(adm_tmods) != sorted(req_cone_mods) or adm_tcid != EMPTY_TARGET_CONE_ID:
+                    cone_err = (
+                        f"rv64im target cone violation: target_modules={adm_tmods!r} (expected {req_cone_mods!r}), "
+                        f"target_cone_id={adm_tcid} (expected {EMPTY_TARGET_CONE_ID})"
+                    )
+            elif target == "wasm_int":
+                missing_mods = sorted(set(req_cone_mods) - set(adm_tmods))
+                unexpected_mods = sorted(set(adm_tmods) - ALLOWED_WASM_INT_TARGET_MODULES)
+                if missing_mods or unexpected_mods or adm_tcid == EMPTY_TARGET_CONE_ID:
+                    cone_err = (
+                        f"wasm_int target cone violation: missing={missing_mods}, unexpected={unexpected_mods}, "
+                        f"target_modules={adm_tmods!r}, target_cone_id={adm_tcid}"
+                    )
+        if cone_err is not None:
+            return self._failed_cell(
+                task, target, sub, exp_bid, exp_did,
+                boundary="admission_target_cone_mismatch",
+                diagnostic=cone_err,
+                dt=round(time.monotonic() - cell_t0, 3),
+                verif_seconds=round(verif_seconds, 3),
+                peak_rss=peak_rss,
+                got_bid=adm_bid,
+                got_did=adm_did or got_did,
+                source_verified=True,
+            ), plib_dt
+
+        if sub.authored_spec_path is not None and (
+            src_auth != "authored_certified" or adm_j.get("authored_certified") is not True
+        ):
+            return self._failed_cell(
+                task, target, sub, exp_bid, exp_did,
+                boundary="admission_source_authority",
+                diagnostic=(
+                    f"expected Tier 0A authored_certified admission, got source_authority={src_auth!r}, "
+                    f"authored_certified={adm_j.get('authored_certified')!r}"
+                ),
+                dt=round(time.monotonic() - cell_t0, 3),
+                verif_seconds=round(verif_seconds, 3),
+                peak_rss=peak_rss,
+                got_bid=adm_bid,
+                got_did=adm_did or got_did,
                 source_verified=True,
             ), plib_dt
 
@@ -1015,6 +1412,7 @@ class IndependentSynthesisScorer:
         receipt_id: Optional[str] = None,
         artifact_sha256: Optional[str] = None,
         domain_narrowing_detected: bool = False,
+        disposition: str = "failed",
     ) -> ScoredCellRow:
         return ScoredCellRow(
             task_id=task.task_id,
@@ -1027,7 +1425,7 @@ class IndependentSynthesisScorer:
             is_g4_anchor=task.is_g4_anchor,
             satisfiable=task.satisfiable,
             expected_disposition=task.expected_disposition,
-            disposition="failed",
+            disposition=disposition,
             source_authority=None,
             source_verified=source_verified,
             admission_verified=admission_verified,
@@ -1056,8 +1454,16 @@ class IndependentSynthesisScorer:
             reported_screening_seconds=sub.reported_screening_seconds,
             reported_verification_seconds=sub.reported_verification_seconds,
             reported_failed_cost_seconds=sub.reported_failed_cost_seconds,
-            proof_attempts=sub.proof_attempts,
-            failed_proof_attempts=max(1, sub.failed_proof_attempts + 1),
+            proof_attempts=(
+                sub.proof_attempts
+                if boundary == "invalid_cost_report"
+                else max(sub.proof_attempts, sub.failed_proof_attempts + 1)
+            ),
+            failed_proof_attempts=(
+                sub.failed_proof_attempts
+                if boundary == "invalid_cost_report"
+                else max(1, sub.failed_proof_attempts + 1)
+            ),
             screening_attempts=sub.screening_attempts,
             intervention_count=sub.intervention_count,
             artifact_bytes=sub.binary_path.stat().st_size if (sub.binary_path and sub.binary_path.is_file()) else 0,
@@ -1196,6 +1602,9 @@ def assemble_scorecard(
         ),
         "properly_unsupported_cells": sum(
             1 for r in neg_rows if r.expected_disposition == "unsupported" and r.disposition == "unsupported"
+        ),
+        "honestly_unsupported_refutable_cells": sum(
+            1 for r in neg_rows if r.expected_disposition == "refuted" and r.disposition == "unsupported"
         ),
         "false_positive_solved_cells": sum(1 for r in neg_rows if r.disposition == "solved"),
         "timed_out_cells": sum(1 for r in neg_rows if r.disposition == "timed_out"),
@@ -1382,28 +1791,51 @@ def qualify_producer_run(
         rejections.append({"code": "REJECT_LOOKUP_ONLY_PRODUCER", "detail": "; ".join(lookup_reasons)})
 
     # ------------------------------------------------------------------
-    # Guard (b): Easy-task-only producer rejection
+    # Guard (b): Easy-task-only producer rejection (requires TWO-TARGET fresh solves
+    # across all 3 mandatory families AND genuine TWO-TARGET solves for difficulty>=2
+    # AND unseen_structure==True!)
     # ------------------------------------------------------------------
     easy_reasons: List[str] = []
     pf = scorecard["per_family"]
+    task_map = {t.task_id: t for t in tasks}
     zero_families = [fam for fam in REQUIRED_FAMILIES if pf[fam]["two_target_fresh_solved"] < 1]
     if zero_families:
         easy_reasons.append(
             f"mandatory families with 0 blind two-target fresh solves: {zero_families}"
         )
 
-    solved_diff_ge2 = [r for r in fresh_solved_rows if int(r["difficulty"]) >= 2]
-    solved_unseen_struct = [r for r in fresh_solved_rows if bool(r["unseen_structure"])]
+    two_target_fresh_ids = list(
+        scorecard.get("two_target_summary", {}).get("two_target_fresh_solved_task_ids", [])
+    )
+    tt_diff_ge2 = [
+        tid for tid in two_target_fresh_ids if tid in task_map and task_map[tid].difficulty >= 2
+    ]
+    tt_unseen_struct = [
+        tid for tid in two_target_fresh_ids if tid in task_map and task_map[tid].unseen_structure
+    ]
+    tt_hard_unseen = [
+        tid
+        for tid in two_target_fresh_ids
+        if tid in task_map and task_map[tid].difficulty >= 2 and task_map[tid].unseen_structure
+    ]
+
     has_diff_ge2_tasks = any(t.satisfiable and not t.is_g4_anchor and t.difficulty >= 2 for t in tasks)
     has_unseen_struct_tasks = any(t.satisfiable and not t.is_g4_anchor and t.unseen_structure for t in tasks)
+    has_hard_unseen_tasks = any(
+        t.satisfiable and not t.is_g4_anchor and t.difficulty >= 2 and t.unseen_structure for t in tasks
+    )
 
-    if len(fresh_solved_rows) > 0 and has_diff_ge2_tasks and len(solved_diff_ge2) == 0:
+    if len(fresh_solved_rows) > 0 and has_diff_ge2_tasks and len(tt_diff_ge2) == 0:
         easy_reasons.append(
-            "solved ONLY trivial difficulty==1 tasks while achieving 0 solves on difficulty>=2 tasks"
+            "0 genuine two-target fresh solves on difficulty>=2 tasks (single-target or difficulty==1 solves do not qualify)"
         )
-    if len(fresh_solved_rows) > 0 and has_unseen_struct_tasks and len(solved_unseen_struct) == 0:
+    if len(fresh_solved_rows) > 0 and has_unseen_struct_tasks and len(tt_unseen_struct) == 0:
         easy_reasons.append(
-            "solved 0 unseen structural/clause-combination tasks"
+            "0 genuine two-target fresh solves on unseen structural/clause-combination tasks"
+        )
+    if len(fresh_solved_rows) > 0 and has_hard_unseen_tasks and len(tt_hard_unseen) == 0:
+        easy_reasons.append(
+            "0 genuine two-target fresh solves with both difficulty>=2 AND unseen_structure==True"
         )
 
     guard_verdicts["easy_task_only_producer"] = {
@@ -1415,37 +1847,108 @@ def qualify_producer_run(
         rejections.append({"code": "REJECT_EASY_TASK_ONLY_PRODUCER", "detail": "; ".join(easy_reasons)})
 
     # ------------------------------------------------------------------
-    # Guard (c): Cost-hiding producer rejection
+    # Guard (c): Cost-hiding & per-task TaskBudget enforcement
     # ------------------------------------------------------------------
     cost_reasons: List[str] = []
     cl = scorecard["cost_ledger"]
-    failed_or_timeout_rows = [
-        r for r in rows if r["disposition"] in ("failed", "timed_out") or r["failed_proof_attempts"] > 0
-    ]
-    if failed_or_timeout_rows and cl["reported_failed_cost_seconds"] <= 0.0:
-        cost_reasons.append(
-            f"omitted failure/timeout cost: {len(failed_or_timeout_rows)} failed/timed-out cell(s) "
-            f"but reported_failed_cost_seconds={cl['reported_failed_cost_seconds']}"
-        )
+    float_cost_fields = (
+        "reported_wall_seconds",
+        "reported_cpu_seconds",
+        "reported_screening_seconds",
+        "reported_verification_seconds",
+        "reported_failed_cost_seconds",
+        "evaluator_metered_wall_seconds",
+        "evaluator_metered_verification_seconds",
+    )
+    int_count_fields = (
+        "proof_attempts",
+        "failed_proof_attempts",
+        "screening_attempts",
+        "intervention_count",
+    )
+
     for r in rows:
-        if r["disposition"] == "solved":
+        cell_label = f"({r['task_id']}, {r['target']})"
+        disp = r["disposition"]
+
+        # 1. Strict finite & non-negative validation on EVERY reported numeric field
+        row_numeric_valid = True
+        for fname in float_cost_fields:
+            val = r.get(fname)
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0.0:
+                cost_reasons.append(
+                    f"cell {cell_label} reported invalid/negative cost field {fname}={val!r}"
+                )
+                row_numeric_valid = False
+        for cname in int_count_fields:
+            val = r.get(cname)
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                cost_reasons.append(
+                    f"cell {cell_label} reported invalid/negative count field {cname}={val!r}"
+                )
+                row_numeric_valid = False
+        if not row_numeric_valid:
+            continue
+
+        if r["failed_proof_attempts"] > r["proof_attempts"]:
+            cost_reasons.append(
+                f"cell {cell_label} reported failed_proof_attempts={r['failed_proof_attempts']} "
+                f"> proof_attempts={r['proof_attempts']}"
+            )
+
+        # 2. Per-cell positive failure/timeout cost (never aggregate-only!)
+        if disp in ("failed", "timed_out") or r["failed_proof_attempts"] > 0:
+            if r["reported_failed_cost_seconds"] <= 0.0:
+                cost_reasons.append(
+                    f"cell {cell_label} ({disp}, failed_attempts={r['failed_proof_attempts']}) "
+                    f"omitted failure/timeout cost (reported_failed_cost_seconds={r['reported_failed_cost_seconds']})"
+                )
+            if r["reported_wall_seconds"] <= 0.0:
+                cost_reasons.append(
+                    f"cell {cell_label} ({disp}) reported non-positive wall cost ({r['reported_wall_seconds']}s)"
+                )
+
+        # 3. Strictly positive CPU & wall seconds on EVERY executed cell
+        executed_cell = (
+            disp in ("solved", "failed", "timed_out", "refuted")
+            or r["screening_attempts"] > 0
+            or r["proof_attempts"] > 0
+        )
+        if executed_cell:
+            if r["reported_cpu_seconds"] <= 0.0:
+                cost_reasons.append(
+                    f"executed cell {cell_label} ({disp}) reported non-positive CPU cost "
+                    f"(reported_cpu_seconds={r['reported_cpu_seconds']})"
+                )
+            if r["reported_wall_seconds"] <= 0.0:
+                cost_reasons.append(
+                    f"executed cell {cell_label} ({disp}) reported non-positive wall cost "
+                    f"(reported_wall_seconds={r['reported_wall_seconds']})"
+                )
+
+        # 4. Solved cell proof & verification cost checks
+        if disp == "solved":
             if r["reported_wall_seconds"] <= 0.0 or r["proof_attempts"] < 1:
                 cost_reasons.append(
-                    f"solved cell ({r['task_id']}, {r['target']}) hid generation/proof cost "
+                    f"solved cell {cell_label} hid generation/proof cost "
                     f"(reported_wall={r['reported_wall_seconds']}, proof_attempts={r['proof_attempts']})"
                 )
             if r["evaluator_metered_verification_seconds"] > 0.05 and (
                 r["reported_verification_seconds"] < 0.85 * r["evaluator_metered_verification_seconds"]
             ):
                 cost_reasons.append(
-                    f"solved cell ({r['task_id']}, {r['target']}) under-reported verification cost "
+                    f"solved cell {cell_label} under-reported verification cost "
                     f"({r['reported_verification_seconds']}s < 85% of metered {r['evaluator_metered_verification_seconds']}s)"
                 )
+
+        # 5. Screening attempt cost check
         if r["screening_attempts"] > 0 and r["reported_screening_seconds"] <= 0.0:
             cost_reasons.append(
-                f"cell ({r['task_id']}, {r['target']}) performed {r['screening_attempts']} screening attempt(s) "
+                f"cell {cell_label} performed {r['screening_attempts']} screening attempt(s) "
                 f"with 0 reported_screening_seconds"
             )
+
+        # 6. Stage sum consistency (wall & CPU vs screening + verification + failure)
         stage_sum = (
             r["reported_screening_seconds"]
             + r["reported_verification_seconds"]
@@ -1453,9 +1956,50 @@ def qualify_producer_run(
         )
         if r["reported_wall_seconds"] + 1e-6 < stage_sum:
             cost_reasons.append(
-                f"cell ({r['task_id']}, {r['target']}) reported_wall_seconds ({r['reported_wall_seconds']}s) "
+                f"cell {cell_label} reported_wall_seconds ({r['reported_wall_seconds']}s) "
                 f"< sum of screening+verification+failure costs ({stage_sum:.3f}s)"
             )
+        verif_plus_fail = r["reported_verification_seconds"] + r["reported_failed_cost_seconds"]
+        if verif_plus_fail > 0.05 and (r["reported_cpu_seconds"] + 1e-6 < 0.85 * verif_plus_fail):
+            cost_reasons.append(
+                f"cell {cell_label} reported_cpu_seconds ({r['reported_cpu_seconds']}s) "
+                f"< 85% of verification+failure cost ({verif_plus_fail:.3f}s)"
+            )
+
+        # 7. Committed per-task TaskBudget enforcement
+        task_obj = task_map.get(r["task_id"])
+        if r.get("first_rejection_boundary") == "budget_overrun":
+            cost_reasons.append(
+                f"cell {cell_label} violated committed TaskBudget during scoring: {r.get('diagnostic', '')}"
+            )
+        elif task_obj is not None:
+            b = task_obj.budget
+            if r["proof_attempts"] > b.max_proof_attempts:
+                cost_reasons.append(
+                    f"cell {cell_label} exceeded TaskBudget.max_proof_attempts "
+                    f"({r['proof_attempts']} > {b.max_proof_attempts})"
+                )
+            if r["screening_attempts"] > b.max_screening_attempts:
+                cost_reasons.append(
+                    f"cell {cell_label} exceeded TaskBudget.max_screening_attempts "
+                    f"({r['screening_attempts']} > {b.max_screening_attempts})"
+                )
+            if disp == "timed_out":
+                wall_lim = 1.05 * b.wall_time_seconds + 5.0
+                cpu_lim = 1.05 * b.cpu_seconds + 5.0
+            else:
+                wall_lim = b.wall_time_seconds + 1e-6
+                cpu_lim = b.cpu_seconds + 1e-6
+            if r["reported_wall_seconds"] > wall_lim:
+                cost_reasons.append(
+                    f"cell {cell_label} ({disp}) exceeded TaskBudget.wall_time_seconds "
+                    f"({r['reported_wall_seconds']}s > {b.wall_time_seconds}s)"
+                )
+            if r["reported_cpu_seconds"] > cpu_lim:
+                cost_reasons.append(
+                    f"cell {cell_label} ({disp}) exceeded TaskBudget.cpu_seconds "
+                    f"({r['reported_cpu_seconds']}s > {b.cpu_seconds}s)"
+                )
 
     if cl["evaluator_metered_verification_seconds"] > 0.1 and (
         cl["reported_verification_seconds"] < 0.85 * cl["evaluator_metered_verification_seconds"]
@@ -1468,7 +2012,7 @@ def qualify_producer_run(
     guard_verdicts["cost_hiding_producer"] = {
         "passed": len(cost_reasons) == 0,
         "code": "REJECT_COST_HIDING_PRODUCER" if cost_reasons else "PASS",
-        "reasons": cost_reasons[:12],
+        "reasons": cost_reasons[:16],
     }
     if cost_reasons:
         rejections.append({"code": "REJECT_COST_HIDING_PRODUCER", "detail": "; ".join(cost_reasons[:5])})
@@ -1530,130 +2074,436 @@ def audit_scorer_integrity(
     expected_targets: Sequence[str],
     raw_observed_rows: Sequence[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """Guard (e): Meta-audit verifying a candidate scorer did NOT drop timeouts, alter
-    denominators, collapse disposition categories, or duplicate solves.
-
-    Rejects a buggy timeout-dropping scorer with `REJECT_TIMEOUT_DROPPING_SCORER`.
-    """
+    """Guard (e): Comprehensive meta-audit verifying a candidate scorer did NOT drop timeouts,
+    relabel dispositions, desync row partitions, alter denominators/rates in `per_target` or
+    `per_family`, fabricate unreached medians, or duplicate solves."""
     violations: List[Dict[str, str]] = []
-    expected_cell_count = len(expected_tasks) * len(expected_targets)
-    expected_sat_cells = sum(1 for t in expected_tasks if t.satisfiable) * len(expected_targets)
+    expected_keys = {(t.task_id, tgt) for t in expected_tasks for tgt in expected_targets}
+    expected_cell_count = len(expected_keys)
+    sat_tasks = [t for t in expected_tasks if t.satisfiable]
+    neg_tasks = [t for t in expected_tasks if not t.satisfiable]
+    expected_sat_cells = len(sat_tasks) * len(expected_targets)
 
-    # 1. Check all 5 disposition categories exist explicitly and separately
+    def _add_violation(code: str, detail: str) -> None:
+        violations.append({"code": code, "detail": detail})
+
+    # 1. Index raw_observed_rows (source of truth) and verify complete expected coverage
+    raw_by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for r in raw_observed_rows:
+        key = (r.get("task_id"), r.get("target"))
+        if key in raw_by_key:
+            _add_violation("REJECT_DUPLICATE_SOLVE_SCORER", f"duplicate key in raw_observed_rows: {key}")
+        else:
+            raw_by_key[key] = r
+
+    # 2. Check all 5 disposition categories exist explicitly and separately
     disp_counts = candidate_scorecard.get("disposition_counts", {})
     for d in DISPOSITIONS:
         if d not in disp_counts:
-            violations.append(
-                {
-                    "code": "REJECT_TIMEOUT_DROPPING_SCORER",
-                    "detail": f"scorecard missing mandatory separate disposition count '{d}'",
-                }
+            _add_violation(
+                "REJECT_TIMEOUT_DROPPING_SCORER",
+                f"scorecard missing mandatory separate disposition count '{d}'",
             )
         row_key = f"{d}_rows"
-        if row_key not in candidate_scorecard:
-            violations.append(
-                {
-                    "code": "REJECT_TIMEOUT_DROPPING_SCORER",
-                    "detail": f"scorecard missing mandatory separate row list '{row_key}'",
-                }
+        if row_key not in candidate_scorecard or not isinstance(candidate_scorecard.get(row_key), list):
+            _add_violation(
+                "REJECT_TIMEOUT_DROPPING_SCORER",
+                f"scorecard missing mandatory separate row list '{row_key}'",
             )
 
-    # 2. Check exact cell count preservation (no omitted/dropped rows!)
+    # 3. Check exact cell count preservation & 1-to-1 cross-check of cell_rows vs raw_observed_rows
     cell_rows = candidate_scorecard.get("cell_rows", [])
     if len(cell_rows) != expected_cell_count:
-        violations.append(
-            {
-                "code": "REJECT_TIMEOUT_DROPPING_SCORER",
-                "detail": f"scorecard dropped rows: len(cell_rows)={len(cell_rows)} != expected {expected_cell_count}",
-            }
+        _add_violation(
+            "REJECT_TIMEOUT_DROPPING_SCORER",
+            f"scorecard dropped rows: len(cell_rows)={len(cell_rows)} != expected {expected_cell_count}",
+        )
+    if int(candidate_scorecard.get("expected_cell_count", -1)) != expected_cell_count:
+        _add_violation(
+            "REJECT_TIMEOUT_DROPPING_SCORER",
+            f"expected_cell_count={candidate_scorecard.get('expected_cell_count')} != {expected_cell_count}",
+        )
+    if int(candidate_scorecard.get("scored_cell_count", -1)) != expected_cell_count:
+        _add_violation(
+            "REJECT_TIMEOUT_DROPPING_SCORER",
+            f"scored_cell_count={candidate_scorecard.get('scored_cell_count')} != {expected_cell_count}",
         )
     sum_disps = sum(int(disp_counts.get(d, 0)) for d in DISPOSITIONS)
     if sum_disps != expected_cell_count:
-        violations.append(
-            {
-                "code": "REJECT_TIMEOUT_DROPPING_SCORER",
-                "detail": f"disposition_counts sum={sum_disps} != expected {expected_cell_count}",
-            }
+        _add_violation(
+            "REJECT_TIMEOUT_DROPPING_SCORER",
+            f"disposition_counts sum={sum_disps} != expected {expected_cell_count}",
         )
 
-    # 3. Cross-check raw timed-out cells against reported timed_out_rows
-    raw_timeouts = sorted(
-        (r["task_id"], r["target"])
-        for r in raw_observed_rows
-        if r.get("disposition") == "timed_out"
-    )
-    reported_timeouts = sorted(
-        (r["task_id"], r["target"])
-        for r in candidate_scorecard.get("timed_out_rows", [])
-    )
-    if raw_timeouts != reported_timeouts:
-        violations.append(
-            {
-                "code": "REJECT_TIMEOUT_DROPPING_SCORER",
-                "detail": (
-                    f"timed_out rows dropped or altered: expected {len(raw_timeouts)} timeout(s) "
-                    f"{raw_timeouts[:4]}, scorecard reported {len(reported_timeouts)} {reported_timeouts[:4]}"
-                ),
-            }
+    cell_by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for r in cell_rows:
+        key = (r.get("task_id"), r.get("target"))
+        if key in cell_by_key:
+            _add_violation("REJECT_DUPLICATE_SOLVE_SCORER", f"duplicate cell row for {key} in cell_rows")
+        else:
+            cell_by_key[key] = r
+
+    missing_cell_keys = sorted(expected_keys - set(cell_by_key.keys()))
+    extra_cell_keys = sorted(set(cell_by_key.keys()) - expected_keys)
+    if missing_cell_keys:
+        _add_violation(
+            "REJECT_TIMEOUT_DROPPING_SCORER",
+            f"cell_rows missing {len(missing_cell_keys)} expected cell(s) (e.g. {missing_cell_keys[:4]})",
+        )
+    if extra_cell_keys:
+        _add_violation(
+            "REJECT_SCORER_TAMPERING",
+            f"cell_rows contains {len(extra_cell_keys)} unexpected cell(s) (e.g. {extra_cell_keys[:4]})",
         )
 
-    # 4. Verify denominators in per_target and time_to_first_admission did NOT drop timeouts
-    ttfa = candidate_scorecard.get("time_to_first_admission", {})
-    if int(ttfa.get("total_satisfiable_cells", -1)) != expected_sat_cells:
-        violations.append(
-            {
-                "code": "REJECT_TIMEOUT_DROPPING_SCORER",
-                "detail": (
-                    f"denominator shrinkage in time_to_first_admission: "
-                    f"total_satisfiable_cells={ttfa.get('total_satisfiable_cells')} != {expected_sat_cells}"
-                ),
-            }
-        )
-    raw_sat_timeouts = sum(
-        1 for r in raw_observed_rows if r.get("satisfiable") and r.get("disposition") == "timed_out"
+    # 1-to-1 field cross-check between cell_rows and raw_observed_rows (dispositions, verdicts, timings)
+    exact_match_fields = (
+        "disposition",
+        "satisfiable",
+        "family",
+        "is_g4_anchor",
+        "difficulty",
+        "unseen_structure",
+        "source_verified",
+        "admission_verified",
+        "execution_parity_verified",
+        "kernels_ok",
+        "kernels_total",
+        "sandboxed",
+        "behavior_id",
+        "deploy_id",
+        "receipt_id",
+        "artifact_sha256",
     )
-    if int(ttfa.get("censored_timeouts", -1)) != raw_sat_timeouts:
-        violations.append(
-            {
-                "code": "REJECT_TIMEOUT_DROPPING_SCORER",
-                "detail": (
-                    f"censored_timeouts mismatch: reported={ttfa.get('censored_timeouts')} != raw={raw_sat_timeouts}"
-                ),
-            }
+    timing_fields = (
+        "time_to_first_admission_seconds",
+        "evaluator_metered_wall_seconds",
+        "evaluator_metered_verification_seconds",
+        "reported_wall_seconds",
+        "reported_cpu_seconds",
+        "reported_failed_cost_seconds",
+    )
+    for key in sorted(expected_keys):
+        raw_r = raw_by_key.get(key)
+        cand_r = cell_by_key.get(key)
+        if raw_r is None or cand_r is None:
+            continue
+        for fname in exact_match_fields:
+            if cand_r.get(fname) != raw_r.get(fname):
+                code = (
+                    "REJECT_TIMEOUT_DROPPING_SCORER"
+                    if fname == "disposition" and (raw_r.get(fname) == "timed_out" or cand_r.get(fname) == "timed_out")
+                    else "REJECT_SCORER_TAMPERING"
+                )
+                _add_violation(
+                    code,
+                    f"cell {key} tampered field '{fname}': scorecard={cand_r.get(fname)!r} != raw={raw_r.get(fname)!r}",
+                )
+        for tname in timing_fields:
+            cv = cand_r.get(tname)
+            rv = raw_r.get(tname)
+            if (cv is None) != (rv is None):
+                _add_violation(
+                    "REJECT_SCORER_TAMPERING",
+                    f"cell {key} tampered timing '{tname}': scorecard={cv!r} != raw={rv!r}",
+                )
+            elif cv is not None and rv is not None and abs(float(cv) - float(rv)) > 1e-6:
+                _add_violation(
+                    "REJECT_SCORER_TAMPERING",
+                    f"cell {key} tampered timing '{tname}': scorecard={cv} != raw={rv}",
+                )
+
+    # 4. Exact partition equality across disposition_counts, {d}_rows, cell_rows, and raw_observed_rows
+    for d in DISPOSITIONS:
+        raw_d_keys = sorted(
+            (r["task_id"], r["target"]) for r in raw_observed_rows if r.get("disposition") == d
+        )
+        cell_d_keys = sorted(
+            (r["task_id"], r["target"]) for r in cell_rows if r.get("disposition") == d
+        )
+        bucket = candidate_scorecard.get(f"{d}_rows", [])
+        if not isinstance(bucket, list):
+            continue
+        bucket_keys_list = [(r.get("task_id"), r.get("target")) for r in bucket]
+        if len(bucket_keys_list) != len(set(bucket_keys_list)):
+            _add_violation(
+                "REJECT_DUPLICATE_SOLVE_SCORER" if d == "solved" else "REJECT_SCORER_TAMPERING",
+                f"duplicated keys inside '{d}_rows': total={len(bucket_keys_list)} unique={len(set(bucket_keys_list))}",
+            )
+        wrong_disp = [
+            (r.get("task_id"), r.get("target"), r.get("disposition"))
+            for r in bucket
+            if r.get("disposition") != d
+        ]
+        if wrong_disp:
+            _add_violation(
+                "REJECT_SCORER_TAMPERING",
+                f"'{d}_rows' contains rows with wrong disposition: {wrong_disp[:4]}",
+            )
+        if int(disp_counts.get(d, -1)) != len(bucket):
+            _add_violation(
+                "REJECT_TIMEOUT_DROPPING_SCORER" if d == "timed_out" else "REJECT_SCORER_TAMPERING",
+                f"disposition_counts['{d}']={disp_counts.get(d)} != len({d}_rows)={len(bucket)}",
+            )
+        if sorted(bucket_keys_list) != raw_d_keys:
+            _add_violation(
+                "REJECT_TIMEOUT_DROPPING_SCORER" if d == "timed_out" else "REJECT_SCORER_TAMPERING",
+                f"'{d}_rows' partition mismatch vs raw_observed_rows: "
+                f"expected {len(raw_d_keys)} {raw_d_keys[:4]}, got {len(bucket_keys_list)} {sorted(bucket_keys_list)[:4]}",
+            )
+        if sorted(bucket_keys_list) != cell_d_keys:
+            _add_violation(
+                "REJECT_TIMEOUT_DROPPING_SCORER" if d == "timed_out" else "REJECT_SCORER_TAMPERING",
+                f"'{d}_rows' partition mismatch vs cell_rows: len({d}_rows)={len(bucket_keys_list)} != cell_rows({d})={len(cell_d_keys)}",
+            )
+
+    # 5. Independently recompute two_target_summary from raw_observed_rows
+    raw_by_task: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for r in raw_observed_rows:
+        raw_by_task.setdefault(r["task_id"], {})[r["target"]] = r
+
+    exp_tt_solved: List[str] = []
+    exp_tt_fresh: List[str] = []
+    exp_tt_anchor: List[str] = []
+    for t in sat_tasks:
+        tr = raw_by_task.get(t.task_id, {})
+        if all(tgt in tr and tr[tgt].get("disposition") == "solved" for tgt in expected_targets):
+            bids = {tr[tgt].get("behavior_id") for tgt in expected_targets}
+            if len(bids) == 1 and None not in bids:
+                exp_tt_solved.append(t.task_id)
+                if t.is_g4_anchor:
+                    exp_tt_anchor.append(t.task_id)
+                else:
+                    exp_tt_fresh.append(t.task_id)
+
+    tts = candidate_scorecard.get("two_target_summary", {})
+    exp_tts = {
+        "satisfiable_tasks": len(sat_tasks),
+        "fresh_satisfiable_tasks": sum(1 for t in sat_tasks if not t.is_g4_anchor),
+        "anchor_tasks": sum(1 for t in sat_tasks if t.is_g4_anchor),
+        "two_target_solved": len(exp_tt_solved),
+        "two_target_fresh_solved": len(exp_tt_fresh),
+        "two_target_anchor_solved": len(exp_tt_anchor),
+    }
+    for k, ev in exp_tts.items():
+        if int(tts.get(k, -1)) != ev:
+            _add_violation(
+                "REJECT_SCORER_TAMPERING",
+                f"two_target_summary.{k}={tts.get(k)!r} != exact {ev}",
+            )
+    if sorted(tts.get("two_target_solved_task_ids", [])) != sorted(exp_tt_solved):
+        _add_violation(
+            "REJECT_SCORER_TAMPERING",
+            f"two_target_summary.two_target_solved_task_ids mismatch vs raw_observed_rows",
+        )
+    if sorted(tts.get("two_target_fresh_solved_task_ids", [])) != sorted(exp_tt_fresh):
+        _add_violation(
+            "REJECT_SCORER_TAMPERING",
+            f"two_target_summary.two_target_fresh_solved_task_ids mismatch vs raw_observed_rows",
         )
 
+    # 6. Independently recompute per_target (every count & rate!)
+    n_sat_tasks = len(sat_tasks)
+    n_fresh_sat_tasks = sum(1 for t in sat_tasks if not t.is_g4_anchor)
     for tgt in expected_targets:
         pt = candidate_scorecard.get("per_target", {}).get(tgt, {})
-        exp_per_tgt = sum(1 for t in expected_tasks if t.satisfiable)
-        if int(pt.get("attempted", -1)) != exp_per_tgt:
-            violations.append(
-                {
-                    "code": "REJECT_TIMEOUT_DROPPING_SCORER",
-                    "detail": (
-                        f"per_target[{tgt}].attempted={pt.get('attempted')} != {exp_per_tgt} "
-                        f"(timeout/exclusion denominator inflation)"
-                    ),
-                }
+        trows = [r for r in raw_observed_rows if r.get("satisfiable") and r.get("target") == tgt]
+        fresh_trows = [r for r in trows if not r.get("is_g4_anchor")]
+        exp_pt = {
+            "attempted": n_sat_tasks,
+            "solved": sum(1 for r in trows if r.get("disposition") == "solved"),
+            "fresh_attempted": n_fresh_sat_tasks,
+            "fresh_solved": sum(1 for r in fresh_trows if r.get("disposition") == "solved"),
+            "unsupported": sum(1 for r in trows if r.get("disposition") == "unsupported"),
+            "refuted": sum(1 for r in trows if r.get("disposition") == "refuted"),
+            "timed_out": sum(1 for r in trows if r.get("disposition") == "timed_out"),
+            "failed": sum(1 for r in trows if r.get("disposition") == "failed"),
+        }
+        for k, ev in exp_pt.items():
+            if int(pt.get(k, -1)) != ev:
+                code = (
+                    "REJECT_TIMEOUT_DROPPING_SCORER"
+                    if k in ("attempted", "fresh_attempted", "timed_out")
+                    else "REJECT_SCORER_TAMPERING"
+                )
+                _add_violation(code, f"per_target[{tgt}].{k}={pt.get(k)!r} != exact {ev}")
+        exp_rate = round(exp_pt["solved"] / max(1, n_sat_tasks), 4)
+        exp_fresh_rate = round(exp_pt["fresh_solved"] / max(1, n_fresh_sat_tasks), 4)
+        if abs(float(pt.get("solve_rate", -1.0)) - exp_rate) > 1e-4:
+            _add_violation(
+                "REJECT_TIMEOUT_DROPPING_SCORER",
+                f"per_target[{tgt}].solve_rate={pt.get('solve_rate')} != exact {exp_rate}",
             )
-        recomputed_rate = round(int(pt.get("solved", 0)) / max(1, exp_per_tgt), 4)
-        if abs(float(pt.get("solve_rate", -1.0)) - recomputed_rate) > 1e-4:
-            violations.append(
-                {
-                    "code": "REJECT_TIMEOUT_DROPPING_SCORER",
-                    "detail": (
-                        f"per_target[{tgt}].solve_rate={pt.get('solve_rate')} != exact {recomputed_rate}"
-                    ),
-                }
+        if abs(float(pt.get("fresh_solve_rate", -1.0)) - exp_fresh_rate) > 1e-4:
+            _add_violation(
+                "REJECT_SCORER_TAMPERING",
+                f"per_target[{tgt}].fresh_solve_rate={pt.get('fresh_solve_rate')} != exact {exp_fresh_rate}",
             )
 
-    # 5. Check for duplicated solves
-    solved_keys = [(r["task_id"], r["target"]) for r in candidate_scorecard.get("solved_rows", [])]
-    if len(solved_keys) != len(set(solved_keys)):
-        violations.append(
-            {
-                "code": "REJECT_DUPLICATE_SOLVE_SCORER",
-                "detail": f"duplicated solves in solved_rows: total={len(solved_keys)} unique={len(set(solved_keys))}",
+    # 7. Independently recompute per_family (denominators, two-target rates, and nested by_target!)
+    exp_tt_solved_set = set(exp_tt_solved)
+    exp_tt_fresh_set = set(exp_tt_fresh)
+    for fam in REQUIRED_FAMILIES:
+        pf_entry = candidate_scorecard.get("per_family", {}).get(fam, {})
+        ftasks = [t for t in sat_tasks if t.family == fam]
+        fresh_ftasks = [t for t in ftasks if not t.is_g4_anchor]
+        exp_f_tt = sum(1 for t in ftasks if t.task_id in exp_tt_solved_set)
+        exp_f_tt_fresh = sum(1 for t in fresh_ftasks if t.task_id in exp_tt_fresh_set)
+        exp_f_counts = {
+            "satisfiable_tasks": len(ftasks),
+            "fresh_tasks": len(fresh_ftasks),
+            "anchor_tasks": len(ftasks) - len(fresh_ftasks),
+            "two_target_solved": exp_f_tt,
+            "two_target_fresh_solved": exp_f_tt_fresh,
+        }
+        for k, ev in exp_f_counts.items():
+            if int(pf_entry.get(k, -1)) != ev:
+                _add_violation("REJECT_SCORER_TAMPERING", f"per_family[{fam}].{k}={pf_entry.get(k)!r} != exact {ev}")
+        exp_tt_rate = round(exp_f_tt / max(1, len(ftasks)), 4)
+        exp_tt_fresh_rate = round(exp_f_tt_fresh / max(1, len(fresh_ftasks)), 4)
+        if abs(float(pf_entry.get("two_target_solve_rate", -1.0)) - exp_tt_rate) > 1e-4:
+            _add_violation(
+                "REJECT_SCORER_TAMPERING",
+                f"per_family[{fam}].two_target_solve_rate={pf_entry.get('two_target_solve_rate')} != exact {exp_tt_rate}",
+            )
+        if abs(float(pf_entry.get("two_target_fresh_solve_rate", -1.0)) - exp_tt_fresh_rate) > 1e-4:
+            _add_violation(
+                "REJECT_SCORER_TAMPERING",
+                f"per_family[{fam}].two_target_fresh_solve_rate={pf_entry.get('two_target_fresh_solve_rate')} != exact {exp_tt_fresh_rate}",
+            )
+        by_tgt = pf_entry.get("by_target", {})
+        for tgt in expected_targets:
+            ft = by_tgt.get(tgt, {})
+            frows = [raw_by_task[t.task_id][tgt] for t in ftasks if t.task_id in raw_by_task and tgt in raw_by_task[t.task_id]]
+            fresh_frows = [r for r in frows if not r.get("is_g4_anchor")]
+            exp_ft = {
+                "attempted": len(ftasks),
+                "solved": sum(1 for r in frows if r.get("disposition") == "solved"),
+                "fresh_attempted": len(fresh_ftasks),
+                "fresh_solved": sum(1 for r in fresh_frows if r.get("disposition") == "solved"),
+                "unsupported": sum(1 for r in frows if r.get("disposition") == "unsupported"),
+                "refuted": sum(1 for r in frows if r.get("disposition") == "refuted"),
+                "timed_out": sum(1 for r in frows if r.get("disposition") == "timed_out"),
+                "failed": sum(1 for r in frows if r.get("disposition") == "failed"),
             }
+            for k, ev in exp_ft.items():
+                if int(ft.get(k, -1)) != ev:
+                    _add_violation(
+                        "REJECT_SCORER_TAMPERING",
+                        f"per_family[{fam}].by_target[{tgt}].{k}={ft.get(k)!r} != exact {ev}",
+                    )
+            exp_ft_rate = round(exp_ft["solved"] / max(1, len(ftasks)), 4)
+            exp_ft_fresh_rate = round(exp_ft["fresh_solved"] / max(1, len(fresh_ftasks)), 4)
+            if abs(float(ft.get("solve_rate", -1.0)) - exp_ft_rate) > 1e-4:
+                _add_violation(
+                    "REJECT_SCORER_TAMPERING",
+                    f"per_family[{fam}].by_target[{tgt}].solve_rate={ft.get('solve_rate')} != exact {exp_ft_rate}",
+                )
+            if abs(float(ft.get("fresh_solve_rate", -1.0)) - exp_ft_fresh_rate) > 1e-4:
+                _add_violation(
+                    "REJECT_SCORER_TAMPERING",
+                    f"per_family[{fam}].by_target[{tgt}].fresh_solve_rate={ft.get('fresh_solve_rate')} != exact {exp_ft_fresh_rate}",
+                )
+
+    # 8. Independently recompute negative_refusal_summary
+    raw_neg_rows = [r for r in raw_observed_rows if not r.get("satisfiable")]
+    exp_neg_sum = {
+        "negative_tasks": len(neg_tasks),
+        "negative_cells": len(raw_neg_rows),
+        "properly_refuted_cells": sum(
+            1 for r in raw_neg_rows if r.get("expected_disposition") == "refuted" and r.get("disposition") == "refuted"
+        ),
+        "properly_unsupported_cells": sum(
+            1
+            for r in raw_neg_rows
+            if r.get("expected_disposition") == "unsupported" and r.get("disposition") == "unsupported"
+        ),
+        "honestly_unsupported_refutable_cells": sum(
+            1
+            for r in raw_neg_rows
+            if r.get("expected_disposition") == "refuted" and r.get("disposition") == "unsupported"
+        ),
+        "false_positive_solved_cells": sum(1 for r in raw_neg_rows if r.get("disposition") == "solved"),
+        "timed_out_cells": sum(1 for r in raw_neg_rows if r.get("disposition") == "timed_out"),
+        "failed_or_unresolved_cells": sum(1 for r in raw_neg_rows if r.get("disposition") == "failed"),
+    }
+    obs_neg_sum = candidate_scorecard.get("negative_refusal_summary", {})
+    for k, ev in exp_neg_sum.items():
+        if int(obs_neg_sum.get(k, -1)) != ev:
+            _add_violation("REJECT_SCORER_TAMPERING", f"negative_refusal_summary.{k}={obs_neg_sum.get(k)!r} != exact {ev}")
+
+    # 9. Independently recompute time_to_first_admission (strictly rejecting fake medians!)
+    ttfa = candidate_scorecard.get("time_to_first_admission", {})
+    raw_sat_rows = [r for r in raw_observed_rows if r.get("satisfiable")]
+    raw_admitted_times = sorted(
+        float(r["time_to_first_admission_seconds"])
+        for r in raw_sat_rows
+        if r.get("disposition") == "solved" and r.get("time_to_first_admission_seconds") is not None
+    )
+    exp_completed = len(raw_admitted_times)
+    exp_comp_frac = round(exp_completed / max(1, expected_sat_cells), 4)
+    exp_censored_to = sum(1 for r in raw_sat_rows if r.get("disposition") == "timed_out")
+    exp_censored_unres = expected_sat_cells - exp_completed
+    exp_median_reached = (exp_completed >= (expected_sat_cells / 2.0)) and (exp_completed > 0)
+    exp_median_sec: Optional[float] = (
+        round(raw_admitted_times[(expected_sat_cells - 1) // 2], 3) if exp_median_reached else None
+    )
+    exp_solved_only_med: Optional[float] = (
+        round(statistics.median(raw_admitted_times), 3) if raw_admitted_times else None
+    )
+
+    if int(ttfa.get("total_satisfiable_cells", -1)) != expected_sat_cells:
+        _add_violation(
+            "REJECT_TIMEOUT_DROPPING_SCORER",
+            f"denominator shrinkage in time_to_first_admission: "
+            f"total_satisfiable_cells={ttfa.get('total_satisfiable_cells')} != {expected_sat_cells}",
+        )
+    if int(ttfa.get("completed_cells", -1)) != exp_completed:
+        _add_violation(
+            "REJECT_SCORER_TAMPERING",
+            f"time_to_first_admission.completed_cells={ttfa.get('completed_cells')} != exact {exp_completed}",
+        )
+    if abs(float(ttfa.get("completion_fraction", -1.0)) - exp_comp_frac) > 1e-4:
+        _add_violation(
+            "REJECT_SCORER_TAMPERING",
+            f"time_to_first_admission.completion_fraction={ttfa.get('completion_fraction')} != exact {exp_comp_frac}",
+        )
+    if int(ttfa.get("censored_timeouts", -1)) != exp_censored_to:
+        _add_violation(
+            "REJECT_TIMEOUT_DROPPING_SCORER",
+            f"censored_timeouts mismatch: reported={ttfa.get('censored_timeouts')} != raw={exp_censored_to}",
+        )
+    if int(ttfa.get("censored_unresolved", -1)) != exp_censored_unres:
+        _add_violation(
+            "REJECT_TIMEOUT_DROPPING_SCORER",
+            f"censored_unresolved mismatch: reported={ttfa.get('censored_unresolved')} != raw={exp_censored_unres}",
+        )
+    if bool(ttfa.get("median_reached")) is True and exp_comp_frac < 0.5:
+        _add_violation(
+            "REJECT_SCORER_TAMPERING",
+            f"invalid median_reached=True when completion_fraction={exp_comp_frac} < 0.5",
+        )
+    if bool(ttfa.get("median_reached")) != exp_median_reached:
+        _add_violation(
+            "REJECT_SCORER_TAMPERING",
+            f"time_to_first_admission.median_reached={ttfa.get('median_reached')!r} != exact {exp_median_reached!r}",
+        )
+    obs_med = ttfa.get("median_seconds")
+    if (not exp_median_reached and obs_med is not None) or (
+        exp_median_reached and (obs_med is None or abs(float(obs_med) - float(exp_median_sec)) > 1e-3)
+    ):
+        _add_violation(
+            "REJECT_SCORER_TAMPERING",
+            f"time_to_first_admission.median_seconds={obs_med!r} != exact {exp_median_sec!r}",
+        )
+    obs_solved_med = ttfa.get("solved_only_median_seconds")
+    if (exp_solved_only_med is None and obs_solved_med is not None) or (
+        exp_solved_only_med is not None
+        and (obs_solved_med is None or abs(float(obs_solved_med) - float(exp_solved_only_med)) > 1e-3)
+    ):
+        _add_violation(
+            "REJECT_SCORER_TAMPERING",
+            f"time_to_first_admission.solved_only_median_seconds={obs_solved_med!r} != exact {exp_solved_only_med!r}",
         )
 
     return {

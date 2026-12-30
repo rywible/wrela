@@ -1,6 +1,3 @@
-# Canonical unsigned 64-bit argmin over a bounded non-empty array.
-# Public calibration anchor 1 (selection_with_ties).
-
 canonical
 pure search_argmin(xs : Seq<U64>[1..1024]) -> U64 {
   dom true;

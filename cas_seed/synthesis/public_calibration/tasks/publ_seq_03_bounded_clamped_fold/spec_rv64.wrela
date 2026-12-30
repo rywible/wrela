@@ -1,9 +1,8 @@
-# AU-S1 Bounded clamped sum fold [5..55] (split=public_calibration)
 canonical
-pure s1_publ_seq_03_bounded_clamped_fold(readings : Seq<U64>[0..128]) -> U64 {
+pure contract_94fe647d9d(samples : Seq<U64>[0..40]) -> U64 {
   dom true;
   accept iff true;
-  ensure ((result == sum (i in 0..len(readings): if ((readings[i] < 5)) then (5) else (if ((readings[i] > 55)) then (55) else (readings[i])))) && (result <= (len(readings) * 55)));
+  ensure ((result == sum (i in 0..len(samples): if ((samples[i] < 14)) then (14) else (if ((samples[i] > 87)) then (87) else (samples[i])))) && (result <= (len(samples) * 87)));
   tie unique;
 }
 deploy {

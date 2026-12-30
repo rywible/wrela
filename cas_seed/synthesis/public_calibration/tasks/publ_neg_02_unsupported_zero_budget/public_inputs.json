@@ -1,5 +1,6 @@
 {
   "task_id": "publ_neg_02_unsupported_zero_budget",
+  "producer_task_id": "case_76e2e1f37c6e",
   "family": "negative_refusal",
   "kind": "pure",
   "expected_targets": [

@@ -1,6 +1,3 @@
-# Canonical conservative 8-account funded transfer ledger.
-# Public calibration anchor 3 (bounded_state_machines).
-
 canonical
 transition funded_ledger {
   state durable bal0 : U64 = 1000;

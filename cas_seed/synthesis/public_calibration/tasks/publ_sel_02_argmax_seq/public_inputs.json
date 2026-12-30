@@ -1,5 +1,6 @@
 {
   "task_id": "publ_sel_02_argmax_seq",
+  "producer_task_id": "case_596bbbbbcb6b",
   "family": "selection_with_ties",
   "kind": "pure",
   "expected_targets": [
@@ -17,6 +18,8 @@
     },
     {
       "input": [
+        42,
+        42,
         42
       ]
     }

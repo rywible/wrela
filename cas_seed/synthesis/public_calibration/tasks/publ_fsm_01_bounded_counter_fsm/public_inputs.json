@@ -1,5 +1,6 @@
 {
   "task_id": "publ_fsm_01_bounded_counter_fsm",
+  "producer_task_id": "case_4cc3b7023936",
   "family": "bounded_state_machines",
   "kind": "transition",
   "expected_targets": [
@@ -10,7 +11,7 @@
     {
       "state": [
         0,
-        500
+        267
       ],
       "cmd": "inc",
       "args": [
@@ -19,8 +20,8 @@
     },
     {
       "state": [
-        500,
-        500
+        267,
+        267
       ],
       "cmd": "inc",
       "args": [

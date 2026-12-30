@@ -1,5 +1,6 @@
 {
   "task_id": "publ_seq_01_keyed_running_sum_fold",
+  "producer_task_id": "case_a6cc9e53e909",
   "family": "stable_sequence_transforms",
   "kind": "pure",
   "expected_targets": [

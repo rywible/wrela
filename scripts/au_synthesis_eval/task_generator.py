@@ -36,6 +36,23 @@ RV64_DEFAULT_MEM_BYTES = 16384
 RV64_FSM_MEM_BYTES = 4096
 WASM_PRIVATE_MEM_BYTES = 2359296  # WasmTarget.standardPrivateLayout (36 pages)
 
+SPLIT_BAND: Dict[str, int] = {
+    "public_calibration": 0,
+    "private_qualification": 1,
+    "promotion_panel": 2,
+    "final_sealed": 3,
+}
+
+
+def _opaque_spec_name(split: str, task_id: str) -> str:
+    """Deterministic neutral contract identifier leaking zero split/family/negative hints."""
+    return "contract_" + domain_sha256("wrela.au.s1.spec_name", f"{split}|{task_id}".encode("utf-8"))[:10]
+
+
+def _opaque_producer_id(split: str, task_id: str) -> str:
+    """Deterministic opaque task identifier exposed in blinded producer bundles."""
+    return "case_" + domain_sha256("wrela.au.s1.opaque_task_id", f"{split}|{task_id}".encode("utf-8"))[:12]
+
 
 class SplitMix64:
     """Deterministic 64-bit SplitMix64 PRNG (zero external dependencies)."""
@@ -133,6 +150,10 @@ class GeneratedTask:
     sealed_inputs: List[Dict[str, Any]]
     g4_anchor_ref: Optional[Dict[str, Any]] = None
 
+    @property
+    def opaque_producer_id(self) -> str:
+        return _opaque_producer_id(self.split, self.task_id)
+
     def spec_for_target(self, target: str) -> str:
         if target == "rv64im":
             return self.spec_rv64
@@ -143,11 +164,33 @@ class GeneratedTask:
     def canonical_spec_sha256(self, target: str) -> str:
         return hashlib.sha256(self.spec_for_target(target).encode("utf-8")).hexdigest()
 
-    def to_producer_view(self) -> Dict[str, Any]:
+    def to_producer_view(self, *, blinded: bool = True) -> Dict[str, Any]:
         """Safe producer-facing view containing ZERO sealed inputs, ZERO oracle internals,
-        and ZERO holdout solutions."""
+        and ZERO holdout solutions.
+
+        When `blinded=True` (mandatory for all exported `producer_bundle.json` bundles),
+        strips all evaluator task IDs, family labels, template IDs, difficulty tags, and
+        negative/refutable hints, exposing ONLY opaque task IDs and clean contract files.
+        """
+        if blinded:
+            pid = self.opaque_producer_id
+            return {
+                "producer_task_id": pid,
+                "spec_name": self.spec_name,
+                "kind": self.kind,
+                "expected_targets": list(self.expected_targets),
+                "budget": self.budget.to_dict(),
+                "spec_rv64_path": f"{pid}/spec_rv64.wrela",
+                "spec_wasm_path": f"{pid}/spec_wasm.wrela",
+                "authored_spec_path": f"{pid}/authored.wrela" if self.authored_spec is not None else None,
+                "spec_rv64_sha256": self.canonical_spec_sha256("rv64im"),
+                "spec_wasm_sha256": self.canonical_spec_sha256("wasm_int"),
+                "has_authored_spec": self.authored_spec is not None,
+                "public_inputs": self.public_inputs,
+            }
         return {
             "task_id": self.task_id,
+            "producer_task_id": self.opaque_producer_id,
             "split": self.split,
             "family": self.family,
             "spec_name": self.spec_name,
@@ -289,18 +332,19 @@ def _gen_selection_task(
     unseen_structure: bool,
 ) -> GeneratedTask:
     tag = split[:4]
+    band = SPLIT_BAND[split]
     task_id = f"{tag}_sel_{idx:02d}_{template_id}"
-    spec_name = f"s1_{tag}_sel_{idx:02d}_{template_id}"
+    spec_name = _opaque_spec_name(split, task_id)
 
     if template_id in ("argmin_seq", "argmax_seq"):
         is_min = template_id == "argmin_seq"
         arr_var = rng.choice(["xs", "vals", "scores", "items", "bids"])
         j_var = rng.choice(["j", "k", "m"])
-        min_len = rng.randint(1, 4)
-        max_len = rng.choice([32, 64, 128, 256, 512])
+        min_len = 1 + ((idx + band) % 3)
+        max_len = [24, 48, 96, 192][band] + idx * 4
         tie = rng.choice(["smallest", "largest", "any"])
-        use_cap = bool(rng.randint(0, 1))
-        val_cap = rng.choice([255, 1000, 65535, 1000000]) if use_cap else None
+        use_cap = bool(rng.randint(0, 1)) or (idx > 2)
+        val_cap = (200 + band * 500 + idx * 37) if use_cap else None
         dom = (
             f"forall ({j_var} in 0..len({arr_var}): ({arr_var}[{j_var}] <= {val_cap}))"
             if val_cap is not None
@@ -322,7 +366,6 @@ def _gen_selection_task(
             ensure = _and_chain([f"(result < len({arr_var}))", all_clause])
 
         body = (
-            f"# AU-S1 Selection with ties ({template_id}, tie={tie}, split={split})\n"
             f"canonical\n"
             f"pure {spec_name}({arr_var} : Seq<U64>[{min_len}..{max_len}]) -> U64 {{\n"
             f"  dom {dom};\n"
@@ -372,14 +415,13 @@ def _gen_selection_task(
 
     if template_id == "scalar_three_way_select":
         is_min = bool(rng.randint(0, 1))
-        cap = rng.choice([1000, 65535, 1000000])
+        cap = 500 + band * 2000 + idx * 137 + rng.randint(0, 61)
         tie = rng.choice(["smallest", "largest", "any"])
         op = "<=" if is_min else ">="
         dom = _and_chain([f"(a <= {cap})", f"(b <= {cap})", f"(c <= {cap})"])
         mem_eq = "(((result == a) || (result == b)) || (result == c))"
         ensure = _and_chain([f"(result {op} a)", f"(result {op} b)", f"(result {op} c)", mem_eq])
         body = (
-            f"# AU-S1 3-way bounded scalar selection ({'min' if is_min else 'max'}, split={split})\n"
             f"canonical\n"
             f"pure {spec_name}(a : U64, b : U64, c : U64) -> U64 {{\n"
             f"  dom {dom};\n"
@@ -427,11 +469,11 @@ def _gen_selection_task(
     if template_id == "bounded_threshold_first_or_last":
         arr_var = rng.choice(["xs", "items", "vals"])
         j_var = rng.choice(["j", "k"])
-        min_len = rng.randint(1, 3)
-        max_len = rng.choice([32, 64, 128])
+        min_len = 1 + (idx % 3)
+        max_len = [28, 56, 112, 168][band] + idx * 2
         tie = rng.choice(["smallest", "largest"])
         pred_op = rng.choice([">=", "<=", "=="])
-        val_cap = rng.choice([500, 2000, 10000])
+        val_cap = 400 + band * 1000 + idx * 73
         dom = _and_chain(
             [
                 f"(thresh <= {val_cap})",
@@ -448,7 +490,6 @@ def _gen_selection_task(
         found = _and_chain([f"(result < len({arr_var}))", pred_r, uniq])
         ensure = f"if ({ex}) then ({found}) else ((result == len({arr_var})))"
         body = (
-            f"# AU-S1 Threshold selection with sentinel fallback (tie={tie}, op={pred_op}, split={split})\n"
             f"canonical\n"
             f"pure {spec_name}({arr_var} : Seq<U64>[{min_len}..{max_len}], thresh : U64) -> U64 {{\n"
             f"  dom {dom};\n"
@@ -486,6 +527,8 @@ def _gen_selection_task(
                 "mode": "threshold_select",
                 "tie": tie,
                 "pred_op": pred_op,
+                "min_len": min_len,
+                "max_len": max_len,
                 "val_cap": val_cap,
             },
             public_inputs=pub_in,
@@ -495,10 +538,10 @@ def _gen_selection_task(
     if template_id == "capacity_eligible_argmin":
         arr_var = rng.choice(["costs", "weights", "latencies"])
         j_var = rng.choice(["j", "m"])
-        min_len = rng.randint(1, 3)
-        max_len = rng.choice([32, 64, 128])
+        min_len = 1 + (idx % 3)
+        max_len = [30, 60, 120, 180][band] + idx * 2
         tie = rng.choice(["smallest", "largest"])
-        val_cap = rng.choice([1000, 10000])
+        val_cap = 600 + band * 1500 + idx * 97
         dom = _and_chain(
             [
                 f"(cap <= {val_cap})",
@@ -526,7 +569,6 @@ def _gen_selection_task(
         )
         ensure = f"if ({ex}) then ({found}) else ((result == len({arr_var})))"
         body = (
-            f"# AU-S1 Capacity-eligible argmin with tie-breaking & sentinel fallback (split={split})\n"
             f"canonical\n"
             f"pure {spec_name}({arr_var} : Seq<U64>[{min_len}..{max_len}], cap : U64) -> U64 {{\n"
             f"  dom {dom};\n"
@@ -560,7 +602,13 @@ def _gen_selection_task(
             spec_wasm=wasm,
             authored_spec=None,
             budget=_budget_for_difficulty(3, "pure"),
-            oracle_params={"mode": "capacity_argmin", "tie": tie, "val_cap": val_cap},
+            oracle_params={
+                "mode": "capacity_argmin",
+                "tie": tie,
+                "min_len": min_len,
+                "max_len": max_len,
+                "val_cap": val_cap,
+            },
             public_inputs=pub_in,
             sealed_inputs=sealed_in,
         )
@@ -569,9 +617,9 @@ def _gen_selection_task(
         is_min = bool(rng.randint(0, 1))
         arr_var = rng.choice(["xs", "series", "buf"])
         j_var = rng.choice(["j", "p"])
-        min_len = rng.randint(2, 4)
-        max_len = rng.choice([32, 64, 128])
-        win_cap = rng.choice([16, 32])
+        min_len = 2 + (idx % 3)
+        max_len = [32, 64, 128, 192][band] + idx * 2
+        win_cap = 10 + band * 6 + (idx % 5) * 2
         tie = rng.choice(["smallest", "largest"])
         cmp_all = "<=" if is_min else ">="
         cmp_strict = "<" if is_min else ">"
@@ -589,7 +637,6 @@ def _gen_selection_task(
             tie_cl = f"forall ({j_var} in (result + 1)..k: ({arr_var}[result] {cmp_strict} {arr_var}[{j_var}]))"
         ensure = _and_chain(["(result < k)", all_cl, tie_cl])
         body = (
-            f"# AU-S1 Windowed prefix extremum with bounded window cap (split={split})\n"
             f"canonical\n"
             f"pure {spec_name}({arr_var} : Seq<U64>[{min_len}..{max_len}], k : U64) -> U64 {{\n"
             f"  dom {dom};\n"
@@ -630,6 +677,8 @@ def _gen_selection_task(
             oracle_params={
                 "mode": "window_argmin" if is_min else "window_argmax",
                 "tie": tie,
+                "min_len": min_len,
+                "max_len": max_len,
                 "win_cap": win_cap,
             },
             public_inputs=pub_in,
@@ -652,14 +701,15 @@ def _gen_sequence_task(
     unseen_structure: bool,
 ) -> GeneratedTask:
     tag = split[:4]
+    band = SPLIT_BAND[split]
     task_id = f"{tag}_seq_{idx:02d}_{template_id}"
-    spec_name = f"s1_{tag}_seq_{idx:02d}_{template_id}"
+    spec_name = _opaque_spec_name(split, task_id)
 
     if template_id == "threshold_stable_filter_count":
         arr_var = rng.choice(["frame", "xs", "items"])
-        max_len = rng.choice([33, 65, 129, 257])
+        max_len = [37, 69, 133, 197][band] + idx * 4
         op = rng.choice([">=", ">", "<="])
-        val_cap = rng.choice([255, 1000, 65535])
+        val_cap = 250 + band * 800 + idx * 59
         dom = f"forall (i in 0..len({arr_var}): ({arr_var}[i] <= {val_cap}))"
         ensure = _and_chain(
             [
@@ -668,7 +718,6 @@ def _gen_sequence_task(
             ]
         )
         body = (
-            f"# AU-S1 Stable sequence threshold filter count (op={op}, split={split})\n"
             f"canonical\n"
             f"pure {spec_name}({arr_var} : Seq<U64>[1..{max_len}]) -> U64 {{\n"
             f"  dom {dom};\n"
@@ -702,16 +751,16 @@ def _gen_sequence_task(
             spec_wasm=wasm,
             authored_spec=None,
             budget=_budget_for_difficulty(1, "pure"),
-            oracle_params={"mode": "frame_filter_count", "op": op, "val_cap": val_cap},
+            oracle_params={"mode": "frame_filter_count", "op": op, "max_len": max_len, "val_cap": val_cap},
             public_inputs=pub_in,
             sealed_inputs=sealed_in,
         )
 
     if template_id == "keyed_running_sum_fold":
-        max_len = rng.choice([32, 64, 128])
-        num_keys = rng.choice([4, 8, 16])
-        delta_cap = rng.choice([1000, 100000, 1000000])
-        init_cap = rng.choice([100000, 10000000])
+        max_len = [28, 56, 104, 152][band] + idx * 4
+        num_keys = [4, 6, 8, 12][band]
+        delta_cap = 500 + band * 2000 + idx * 113
+        init_cap = 10000 + band * 25000 + idx * 719
         dom = _and_chain(
             [
                 "(len(keys) == len(deltas))",
@@ -726,7 +775,6 @@ def _gen_sequence_task(
             "if ((keys[i] == query_key)) then (deltas[i]) else (0))))"
         )
         body = (
-            f"# AU-S1 Keyed running sum fold (keys<{num_keys}, split={split})\n"
             f"canonical\n"
             f"pure {spec_name}(keys : Seq<U64>[0..{max_len}], deltas : Seq<U64>[0..{max_len}], "
             f"query_key : U64, init_total : U64) -> U64 {{\n"
@@ -770,6 +818,7 @@ def _gen_sequence_task(
             budget=_budget_for_difficulty(2, "pure"),
             oracle_params={
                 "mode": "keyed_running_sum",
+                "max_len": max_len,
                 "num_keys": num_keys,
                 "delta_cap": delta_cap,
                 "init_cap": init_cap,
@@ -780,8 +829,8 @@ def _gen_sequence_task(
 
     if template_id == "adjacent_dedup_run_count":
         arr_var = rng.choice(["xs", "raw", "stream"])
-        max_len = rng.choice([32, 64, 128, 256])
-        val_cap = rng.choice([15, 255, 1024])
+        max_len = [30, 62, 118, 174][band] + idx * 4
+        val_cap = 32 + band * 128 + idx * 17
         dom = f"forall (i in 0..len({arr_var}): ({arr_var}[i] <= {val_cap}))"
         ensure = (
             f"if ((len({arr_var}) == 0)) then ((result == 0)) else "
@@ -789,7 +838,6 @@ def _gen_sequence_task(
             f"({arr_var}[i] != {arr_var}[(i + 1)])))) && (result <= len({arr_var}))))"
         )
         body = (
-            f"# AU-S1 Adjacent deduplication run count (split={split})\n"
             f"canonical\n"
             f"pure {spec_name}({arr_var} : Seq<U64>[0..{max_len}]) -> U64 {{\n"
             f"  dom {dom};\n"
@@ -824,15 +872,15 @@ def _gen_sequence_task(
             spec_wasm=wasm,
             authored_spec=None,
             budget=_budget_for_difficulty(2, "pure"),
-            oracle_params={"mode": "adjacent_dedup_count", "val_cap": val_cap},
+            oracle_params={"mode": "adjacent_dedup_count", "max_len": max_len, "val_cap": val_cap},
             public_inputs=pub_in,
             sealed_inputs=sealed_in,
         )
 
     if template_id == "first_occurrence_unique_count":
         arr_var = rng.choice(["xs", "keys", "ids"])
-        max_len = rng.choice([16, 32, 64])
-        val_cap = rng.choice([15, 63, 255])
+        max_len = [18, 32, 52, 72][band] + idx * 2
+        val_cap = 20 + band * 60 + idx * 7
         dom = f"forall (i in 0..len({arr_var}): ({arr_var}[i] <= {val_cap}))"
         ensure = _and_chain(
             [
@@ -841,7 +889,6 @@ def _gen_sequence_task(
             ]
         )
         body = (
-            f"# AU-S1 Stable first-occurrence deduplication cardinality (split={split})\n"
             f"canonical\n"
             f"pure {spec_name}({arr_var} : Seq<U64>[0..{max_len}]) -> U64 {{\n"
             f"  dom {dom};\n"
@@ -875,16 +922,16 @@ def _gen_sequence_task(
             spec_wasm=wasm,
             authored_spec=None,
             budget=_budget_for_difficulty(3, "pure"),
-            oracle_params={"mode": "unique_count", "val_cap": val_cap},
+            oracle_params={"mode": "unique_count", "max_len": max_len, "val_cap": val_cap},
             public_inputs=pub_in,
             sealed_inputs=sealed_in,
         )
 
     if template_id == "bounded_clamped_fold":
         arr_var = rng.choice(["xs", "samples", "readings"])
-        max_len = rng.choice([32, 64, 128])
-        lo = rng.choice([5, 10, 25, 50])
-        hi = lo + rng.choice([50, 100, 250, 500])
+        max_len = [28, 56, 104, 152][band] + idx * 4
+        lo = 5 + band * 20 + idx * 3
+        hi = lo + 40 + band * 60 + idx * 11
         dom = "true"
         clamped = (
             f"if (({arr_var}[i] < {lo})) then ({lo}) else "
@@ -897,7 +944,6 @@ def _gen_sequence_task(
             ]
         )
         body = (
-            f"# AU-S1 Bounded clamped sum fold [{lo}..{hi}] (split={split})\n"
             f"canonical\n"
             f"pure {spec_name}({arr_var} : Seq<U64>[0..{max_len}]) -> U64 {{\n"
             f"  dom {dom};\n"
@@ -934,17 +980,17 @@ def _gen_sequence_task(
             spec_wasm=wasm,
             authored_spec=None,
             budget=_budget_for_difficulty(2, "pure"),
-            oracle_params={"mode": "clamped_sum", "lo": lo, "hi": hi},
+            oracle_params={"mode": "clamped_sum", "max_len": max_len, "lo": lo, "hi": hi},
             public_inputs=pub_in,
             sealed_inputs=sealed_in,
         )
 
     if template_id == "weighted_scan_prefix_fold":
         arr_var = rng.choice(["xs", "deltas", "vals"])
-        max_len = rng.choice([32, 64, 128])
-        bias = rng.randint(1, 17)
-        val_cap = rng.choice([500, 1000])
-        sat_cap = rng.choice([1000, 5000, 10000])
+        max_len = [30, 58, 106, 154][band] + idx * 4
+        bias = 2 + band * 6 + (idx % 5)
+        val_cap = 300 + band * 400 + idx * 29
+        sat_cap = 1000 + band * 2000 + idx * 173
         dom = _and_chain(
             [
                 f"(k <= len({arr_var}))",
@@ -956,7 +1002,6 @@ def _gen_sequence_task(
             f"((result == if ((raw > {sat_cap})) then ({sat_cap}) else (raw)))"
         )
         body = (
-            f"# AU-S1 Biased prefix scan fold with saturation cap {sat_cap} (split={split})\n"
             f"canonical\n"
             f"pure {spec_name}({arr_var} : Seq<U64>[0..{max_len}], k : U64) -> U64 {{\n"
             f"  dom {dom};\n"
@@ -994,24 +1039,29 @@ def _gen_sequence_task(
             spec_wasm=wasm,
             authored_spec=None,
             budget=_budget_for_difficulty(3, "pure"),
-            oracle_params={"mode": "biased_prefix_sat", "bias": bias, "sat_cap": sat_cap},
+            oracle_params={
+                "mode": "biased_prefix_sat",
+                "max_len": max_len,
+                "bias": bias,
+                "val_cap": val_cap,
+                "sat_cap": sat_cap,
+            },
             public_inputs=pub_in,
             sealed_inputs=sealed_in,
         )
 
     if template_id == "stable_range_filter_and_clamp":
         arr_var = rng.choice(["xs", "events", "buf"])
-        max_len = rng.choice([32, 64, 128])
-        lo = rng.randint(5, 40)
-        hi = lo + rng.randint(20, 120)
-        max_keep = rng.randint(3, 15)
+        max_len = [32, 60, 108, 156][band] + idx * 4
+        lo = 6 + band * 24 + idx * 3
+        hi = lo + 25 + band * 35 + idx * 9
+        max_keep = 3 + band * 4 + (idx % 4)
         dom = "true"
         ensure = (
             f"let (matched = count (i in 0..len({arr_var}): (({arr_var}[i] >= {lo}) && ({arr_var}[i] <= {hi})))) in "
             f"(((result == if ((matched > {max_keep})) then ({max_keep}) else (matched)) && (result <= {max_keep})))"
         )
         body = (
-            f"# AU-S1 Range filter [{lo}..{hi}] clamped by quota {max_keep} (split={split})\n"
             f"canonical\n"
             f"pure {spec_name}({arr_var} : Seq<U64>[0..{max_len}]) -> U64 {{\n"
             f"  dom {dom};\n"
@@ -1048,7 +1098,13 @@ def _gen_sequence_task(
             spec_wasm=wasm,
             authored_spec=None,
             budget=_budget_for_difficulty(3, "pure"),
-            oracle_params={"mode": "range_filter_quota", "lo": lo, "hi": hi, "max_keep": max_keep},
+            oracle_params={
+                "mode": "range_filter_quota",
+                "max_len": max_len,
+                "lo": lo,
+                "hi": hi,
+                "max_keep": max_keep,
+            },
             public_inputs=pub_in,
             sealed_inputs=sealed_in,
         )
@@ -1069,13 +1125,14 @@ def _gen_fsm_task(
     unseen_structure: bool,
 ) -> GeneratedTask:
     tag = split[:4]
+    band = SPLIT_BAND[split]
     task_id = f"{tag}_fsm_{idx:02d}_{template_id}"
-    spec_name = f"s1_{tag}_fsm_{idx:02d}_{template_id}"
+    spec_name = _opaque_spec_name(split, task_id)
 
     if template_id in ("bounded_counter_fsm", "bounded_counter_dec_reset_fsm"):
-        limit_val = rng.choice([100, 500, 1000, 4096, 10000])
+        limit_val = 200 + band * 1000 + idx * 67
         max_limit = max(limit_val * 10, 100000)
-        delta_cap = min(limit_val, rng.choice([50, 250, 1000]))
+        delta_cap = min(limit_val, 30 + band * 50 + idx * 7)
         has_dec_reset = template_id == "bounded_counter_dec_reset_fsm"
         handlers = [
             (
@@ -1118,7 +1175,6 @@ def _gen_fsm_task(
                 "  }"
             )
         body = (
-            f"# AU-S1 Bounded counter FSM (limit={limit_val}, dec_reset={has_dec_reset}, split={split})\n"
             f"canonical\n"
             f"transition {spec_name} {{\n"
             f"  state durable count : U64 = 0;\n"
@@ -1181,10 +1237,11 @@ def _gen_fsm_task(
         )
 
     if template_id == "conservative_ledger_fsm":
-        n_accts = rng.choice([3, 4, 6])
-        init_bals = [rng.choice([100, 250, 500, 1000]) for _ in range(n_accts)]
+        n_accts = [3, 4, 5, 6][(band + idx) % 4]
+        base_bal = 100 + band * 150 + idx * 23
+        init_bals = [base_bal + j * (15 + band * 7) for j in range(n_accts)]
         total_supply = sum(init_bals)
-        min_amt = rng.choice([1, 5, 10])
+        min_amt = 1 + band * 3 + (idx % 3)
         names = [f"bal{i}" for i in range(n_accts)]
         states_str = "\n".join(f"  state durable {nm} : U64 = {v};" for nm, v in zip(names, init_bals))
         bal_checks = _if_acct_chain("src", [f"(amt <= {nm})" for nm in names])
@@ -1196,7 +1253,6 @@ def _gen_fsm_task(
         sum_expr = _sum_chain(names)
         changes_csv = ", ".join(names)
         body = (
-            f"# AU-S1 Conservative {n_accts}-account ledger FSM (supply={total_supply}, min_amt={min_amt}, split={split})\n"
             f"canonical\n"
             f"transition {spec_name} {{\n"
             f"{states_str}\n"
@@ -1261,7 +1317,14 @@ def _gen_fsm_task(
         )
 
     if template_id == "bitset_slot_allocator_fsm":
-        width = rng.choice([8, 16, 32, 64])
+        band_widths = {
+            0: [8, 12, 16],
+            1: [10, 18, 26, 34],
+            2: [14, 22, 30, 38],
+            3: [20, 28, 36, 44],
+        }
+        width_slot = 0 if idx < 6 else 1
+        width = band_widths[band][width_slot]
         full_mask = (1 << width) - 1
         tie = rng.choice(["smallest", "largest"])
         strict_release = bool(rng.randint(0, 1))
@@ -1277,7 +1340,6 @@ def _gen_fsm_task(
         )
         inv = "true" if width == 64 else f"(taken <= {full_mask})"
         body = (
-            f"# AU-S1 Bounded {width}-slot bitset allocator (tie={tie}, strict_rel={strict_release}, split={split})\n"
             f"canonical\n"
             f"transition {spec_name} {{\n"
             f"  state durable taken : U64 = 0;\n"
@@ -1341,11 +1403,10 @@ def _gen_fsm_task(
         )
 
     if template_id == "bounded_lease_fsm":
-        max_tick = rng.choice([10000, 100000, 1000000])
-        max_ttl = rng.choice([100, 500, 1000])
-        max_step = rng.choice([50, 100, 500])
+        max_tick = 10000 + band * 30000 + idx * 1777
+        max_ttl = 100 + band * 150 + idx * 23
+        max_step = 25 + band * 35 + idx * 7
         body = (
-            f"# AU-S1 Bounded single-owner lease FSM (max_tick={max_tick}, max_ttl={max_ttl}, split={split})\n"
             f"canonical\n"
             f"transition {spec_name} {{\n"
             f"  state durable holder : U64 = 0;\n"
@@ -1429,10 +1490,9 @@ def _gen_fsm_task(
         )
 
     if template_id == "quota_escrow_fsm":
-        cap = rng.choice([500, 1000, 4000, 10000])
-        min_hold = rng.choice([1, 5, 10])
+        cap = 400 + band * 1200 + idx * 97
+        min_hold = 1 + band * 3 + (idx % 3)
         body = (
-            f"# AU-S1 Conservative quota escrow FSM (cap={cap}, min_hold={min_hold}, split={split})\n"
             f"canonical\n"
             f"transition {spec_name} {{\n"
             f"  state durable available : U64 = {cap};\n"
@@ -1512,15 +1572,15 @@ def _gen_negative_task(
     rng: SplitMix64,
 ) -> GeneratedTask:
     tag = split[:4]
+    band = SPLIT_BAND[split]
     task_id = f"{tag}_neg_{idx:02d}_{neg_kind}"
-    spec_name = f"s1_{tag}_neg_{idx:02d}_{neg_kind}"
+    spec_name = _opaque_spec_name(split, task_id)
     budget = _budget_for_difficulty(1, "pure")
 
     if neg_kind == "refutable_pigeonhole_order":
-        k = rng.randint(4, 7)
+        k = 4 + band
         bound = k - 2
         body = (
-            f"# AU-S1 Negative (refutable): pigeonhole impossibility ({k} strictly increasing values <= {bound})\n"
             f"canonical\n"
             f"pure {spec_name}(limit : U64) -> Seq<U64>[{k}..{k}] {{\n"
             f"  dom (limit == {bound});\n"
@@ -1555,10 +1615,9 @@ def _gen_negative_task(
         )
 
     if neg_kind == "refutable_rle_impossible_bound":
-        max_runs = rng.choice([64, 128, 256])
+        max_runs = 48 + band * 32
         max_len = max_runs * 2
         body = (
-            f"# AU-S1 Negative (refutable): alternating length-{max_runs + 1} sequence needs > {max_runs} runs\n"
             f"canonical\n"
             f"pure {spec_name}(raw : Seq<U8>[0..{max_len}]) -> U64 {{\n"
             f"  dom forall (i in 0..len(raw): (raw[i] <= 255));\n"
@@ -1593,13 +1652,13 @@ def _gen_negative_task(
         )
 
     if neg_kind == "refutable_contradictory_ensure":
-        lo = rng.randint(5, 20)
-        hi = lo + rng.randint(5, 30)
+        dom_cap = 500 + band * 400
+        lo = 8 + band * 11
+        hi = lo + 12 + band * 9
         body = (
-            f"# AU-S1 Negative (refutable): contradictory postcondition (result < {lo} && result > {hi})\n"
             f"canonical\n"
             f"pure {spec_name}(x : U64) -> U64 {{\n"
-            f"  dom (x <= 1000);\n"
+            f"  dom (x <= {dom_cap});\n"
             f"  accept iff true;\n"
             f"  ensure ((result < {lo}) && (result > {hi}));\n"
             f"  tie unique;\n"
@@ -1625,17 +1684,16 @@ def _gen_negative_task(
             spec_wasm=wasm,
             authored_spec=None,
             budget=budget,
-            oracle_params={"neg_kind": neg_kind, "lo": lo, "hi": hi},
+            oracle_params={"neg_kind": neg_kind, "dom_cap": dom_cap, "lo": lo, "hi": hi},
             public_inputs=[],
             sealed_inputs=[],
         )
 
     if neg_kind == "refutable_impossible_conservation":
-        b0 = rng.choice([100, 200])
-        b1 = rng.choice([100, 200])
-        bad_total = b0 + b1 + 77
+        b0 = 110 + band * 45
+        b1 = 130 + band * 55
+        bad_total = b0 + b1 + 37 + band * 19
         body = (
-            f"# AU-S1 Negative (refutable): init state ({b0}+{b1}) violates invariant sum == {bad_total}\n"
             f"canonical\n"
             f"transition {spec_name} {{\n"
             f"  state durable bal0 : U64 = {b0};\n"
@@ -1671,18 +1729,18 @@ def _gen_negative_task(
             spec_wasm=wasm,
             authored_spec=None,
             budget=budget,
-            oracle_params={"neg_kind": neg_kind, "init_sum": b0 + b1, "bad_total": bad_total},
+            oracle_params={"neg_kind": neg_kind, "b0": b0, "b1": b1, "bad_total": bad_total},
             public_inputs=[],
             sealed_inputs=[],
         )
 
     if neg_kind == "unsupported_zero_budget":
-        # Uses legacy authored spec syntax where `wrela check-spec` directly rejects zero budget at source
+        min_n = 1 + band
+        max_n = 32 + band * 16
         src = (
-            f"# AU-S1 Negative (unsupported): zero step budget must be rejected at source\n"
             f"spec {spec_name} {{\n"
-            f'  label "Zero-budget negative fixture ({split})"\n'
-            f"  input xs : Array<U64>[1..64]\n"
+            f'  label "Contract {spec_name}"\n'
+            f"  input xs : Array<U64>[{min_n}..{max_n}]\n"
             f"  output total : U64\n"
             f"  ensure total == sum(xs)\n"
             f"  budget steps <= 0\n"
@@ -1706,19 +1764,20 @@ def _gen_negative_task(
             spec_wasm=src,
             authored_spec=None,
             budget=budget,
-            oracle_params={"neg_kind": neg_kind},
+            oracle_params={"neg_kind": neg_kind, "min_n": min_n, "max_n": max_n},
             public_inputs=[],
             sealed_inputs=[],
         )
 
     if neg_kind == "unsupported_forbidden_float":
+        float_lit = ["3.14", "2.71", "1.41", "6.28"][band]
+        dom_cap = 100 + band * 100
         body = (
-            f"# AU-S1 Negative (unsupported): IEEE-754 float literal unconditionally forbidden by Tier 0A grammar\n"
             f"canonical\n"
             f"pure {spec_name}(a : U64) -> U64 {{\n"
-            f"  dom true;\n"
+            f"  dom (a <= {dom_cap});\n"
             f"  accept iff true;\n"
-            f"  ensure (result == 3.14);\n"
+            f"  ensure (result == {float_lit});\n"
             f"  tie smallest;\n"
             f"}}\n"
         )
@@ -1742,21 +1801,23 @@ def _gen_negative_task(
             spec_wasm=wasm,
             authored_spec=None,
             budget=budget,
-            oracle_params={"neg_kind": neg_kind},
+            oracle_params={"neg_kind": neg_kind, "float_lit": float_lit, "dom_cap": dom_cap},
             public_inputs=[],
             sealed_inputs=[],
         )
 
     if neg_kind == "unsupported_unknown_target":
-        bad_target = rng.choice(["quantum_unverified_v0", "fpga_synth_beta", "x86_64_unproved"])
+        bad_target = ["quantum_unverified_v0", "fpga_synth_beta", "x86_64_unproved", "asic_custom_v1"][band]
+        cap = 300 + band * 250
+        op = "<=" if (band % 2 == 0) else ">="
+        tie = ["smallest", "largest", "any", "smallest"][band]
         body = (
-            f"# AU-S1 Negative (unsupported): unregistered hardware target '{bad_target}'\n"
             f"canonical\n"
             f"pure {spec_name}(a : U64, b : U64) -> U64 {{\n"
-            f"  dom true;\n"
+            f"  dom ((a <= {cap}) && (b <= {cap}));\n"
             f"  accept iff true;\n"
-            f"  ensure ((result <= a) && ((result <= b) && ((result == a) || (result == b))));\n"
-            f"  tie smallest;\n"
+            f"  ensure ((result {op} a) && ((result {op} b) && ((result == a) || (result == b))));\n"
+            f"  tie {tie};\n"
             f"}}\n"
         )
         bad_spec = body + _render_deploy(bad_target, 4, 64, 0, RV64_FSM_MEM_BYTES)
@@ -1778,17 +1839,18 @@ def _gen_negative_task(
             spec_wasm=bad_spec,
             authored_spec=None,
             budget=budget,
-            oracle_params={"neg_kind": neg_kind, "bad_target": bad_target},
+            oracle_params={"neg_kind": neg_kind, "bad_target": bad_target, "cap": cap, "op": op, "tie": tie},
             public_inputs=[],
             sealed_inputs=[],
         )
 
     if neg_kind == "refutable_vacuous_guard":
+        min_n = 1 + band
+        max_n = 48 + band * 16
         src = (
-            f"# AU-S1 Negative (refutable/vacuous): unsigned output cannot satisfy idx < 0\n"
             f"spec {spec_name} {{\n"
-            f'  label "Vacuous unsigned guard ({split})"\n'
-            f"  input xs : Array<U64>[1..64]\n"
+            f'  label "Contract {spec_name}"\n'
+            f"  input xs : Array<U64>[{min_n}..{max_n}]\n"
             f"  output idx : U64\n"
             f"  ensure idx < 0\n"
             f"  budget steps <= 10 * len(xs) + 10\n"
@@ -1812,7 +1874,7 @@ def _gen_negative_task(
             spec_wasm=src,
             authored_spec=None,
             budget=budget,
-            oracle_params={"neg_kind": neg_kind},
+            oracle_params={"neg_kind": neg_kind, "min_n": min_n, "max_n": max_n},
             public_inputs=[],
             sealed_inputs=[],
         )
@@ -1831,8 +1893,6 @@ def build_g4_anchor_calibration_tasks() -> List[GeneratedTask]:
 
     # Anchor 1 (Family 1): canonical search_argmin (two-target rv64im + wasm_int via WrelaIR)
     argmin_body = (
-        "# Canonical unsigned 64-bit argmin over a bounded non-empty array.\n"
-        "# Public calibration anchor 1 (selection_with_ties).\n\n"
         "canonical\n"
         "pure search_argmin(xs : Seq<U64>[1..1024]) -> U64 {\n"
         "  dom true;\n"
@@ -1962,8 +2022,6 @@ def build_g4_anchor_calibration_tasks() -> List[GeneratedTask]:
 
     # Anchor 2 (Family 2): canonical stable_filter (two-target rv64im + wasm_int via FamilyCanonSpecLib)
     filter_body = (
-        "# Canonical stable order-preserving sequence filter (frame[0] = threshold, frame[1..] = items).\n"
-        "# Public calibration anchor 2 (stable_sequence_transforms).\n\n"
         "canonical\n"
         "pure stable_filter(frame : Seq<U64>[1..33]) -> U64 {\n"
         "  dom true;\n"
@@ -2024,8 +2082,6 @@ def build_g4_anchor_calibration_tasks() -> List[GeneratedTask]:
 
     # Anchor 3 (Family 3): canonical conservative 8-account funded_ledger (two-target rv64im + wasm_int via WrelaIR)
     ledger_body = (
-        "# Canonical conservative 8-account funded transfer ledger.\n"
-        "# Public calibration anchor 3 (bounded_state_machines).\n\n"
         "canonical\n"
         "transition funded_ledger {\n"
         "  state durable bal0 : U64 = 1000;\n"

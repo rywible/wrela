@@ -1,5 +1,6 @@
 {
   "task_id": "publ_seq_00_anchor_stable_filter",
+  "producer_task_id": "case_5c127534bc96",
   "family": "stable_sequence_transforms",
   "kind": "pure",
   "expected_targets": [

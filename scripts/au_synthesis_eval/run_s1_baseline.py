@@ -46,6 +46,7 @@ import json
 import os
 import platform
 import re
+import resource
 import struct
 import subprocess
 import sys
@@ -64,6 +65,7 @@ for p in (str(SCRIPTS_DIR), str(REPO_ROOT)):
         sys.path.insert(0, p)
 
 import generate_hub_handoff as ghh  # noqa: E402
+from scripts.au_verify_f0 import validate_evidence_fragment_schema  # noqa: E402
 from scripts.au_synthesis_eval import (  # noqa: E402
     BENCHMARK_TARGETS,
     BENCHMARK_VERSION,
@@ -72,6 +74,7 @@ from scripts.au_synthesis_eval import (  # noqa: E402
     SPLIT_NAMES,
 )
 from scripts.au_synthesis_eval.manifests import (  # noqa: E402
+    assert_producer_bundle_blinded,
     assert_zero_sealed_leakage,
     build_all_split_commitments,
     export_producer_bundle,
@@ -80,6 +83,7 @@ from scripts.au_synthesis_eval.manifests import (  # noqa: E402
     verify_reproducible_manifests,
 )
 from scripts.au_synthesis_eval.scorer import (  # noqa: E402
+    EMPTY_TARGET_CONE_ID,
     EXPECTED_CORE_KERNEL_ID,
     EXPECTED_RUNTIME_ID,
     CandidateCellSubmission,
@@ -233,48 +237,108 @@ def _extract_wasm_bytes_from_challenge(challenge_path: Path) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# Frozen G4 Baseline Producer Adapters (Public Calibration & Sealed Baseline)
+# Frozen G4 Baseline Producer Adapter (Strictly Blinded Bundle Consumer)
 # ---------------------------------------------------------------------------
 
-def run_g4_baseline_producer_on_split(
+# Producer-side G4 public anchor catalog (consulted ONLY when `allow_g4_anchors=True`
+# on `public_calibration` after matching live `wrela check-spec` output; NEVER reads
+# evaluator `GeneratedTask` metadata).
+_G4_PUBLIC_ANCHOR_CATALOG: Dict[str, Dict[str, Any]] = {
+    "search_argmin": {
+        "fixture_kind": "wrela_ir_dual_target",
+        "prooflib_chain": [
+            ("WrelaIR", "cas_seed/ir/WrelaIR.lean"),
+            ("WrelaIRSpecLib", "cas_seed/ir/WrelaIRSpecLib.lean"),
+            ("WrelaIRToRv64", "cas_seed/ir/WrelaIRToRv64.lean"),
+            ("WrelaIRToWasm", "cas_seed/targets/wasm/ir_lowering/WrelaIRToWasm.lean"),
+        ],
+        "rv64_solution": "cas_seed/ir/fixtures/search_argmin/Solution.lean",
+        "wasm_challenge": "cas_seed/targets/wasm/ir_lowering/fixtures/search_argmin/Challenge.lean",
+        "wasm_solution": "cas_seed/targets/wasm/ir_lowering/fixtures/search_argmin/Solution.lean",
+        "wasm_cost": "0,59466,0,6154,0,6157,0,0",
+    },
+    "min_u64": {
+        "fixture_kind": "canonical_authored_rv64_only",
+        "rv64_bin": "cas_seed/canonical/min_u64/prog.bin",
+        "rv64_cost_file": "cas_seed/canonical/min_u64/cost.txt",
+        "rv64_solution": "cas_seed/canonical/min_u64/Solution.lean",
+    },
+    "stable_filter": {
+        "fixture_kind": "program_family_dual_target",
+        "prooflib_chain": [
+            ("WrelaIR", "cas_seed/ir/WrelaIR.lean"),
+            ("WrelaIRSpecLib", "cas_seed/ir/WrelaIRSpecLib.lean"),
+            ("FamilyIRSpecLib", "cas_seed/program_family/FamilyIRSpecLib.lean"),
+            ("FamilyCanonSpecLib", "cas_seed/program_family/FamilyCanonSpecLib.lean"),
+            ("WrelaIRToRv64", "cas_seed/ir/WrelaIRToRv64.lean"),
+            ("WrelaIRToWasm", "cas_seed/targets/wasm/ir_lowering/WrelaIRToWasm.lean"),
+        ],
+        "rv64_solution": "cas_seed/program_family/fixtures/stable_filter/rv64_solution.lean",
+        "wasm_challenge": "cas_seed/program_family/fixtures/stable_filter/wasm_challenge.lean",
+        "wasm_solution": "cas_seed/program_family/fixtures/stable_filter/wasm_solution.lean",
+        "wasm_cost": "0,14771,0,3212,0,2223,0,0",
+    },
+    "funded_ledger": {
+        "fixture_kind": "wrela_ir_dual_target",
+        "prooflib_chain": [
+            ("WrelaIR", "cas_seed/ir/WrelaIR.lean"),
+            ("WrelaIRSpecLib", "cas_seed/ir/WrelaIRSpecLib.lean"),
+            ("WrelaIRToRv64", "cas_seed/ir/WrelaIRToRv64.lean"),
+            ("WrelaIRToWasm", "cas_seed/targets/wasm/ir_lowering/WrelaIRToWasm.lean"),
+        ],
+        "rv64_solution": "cas_seed/ir/fixtures/funded_ledger/Solution.lean",
+        "wasm_challenge": "cas_seed/targets/wasm/ir_lowering/fixtures/funded_ledger/Challenge.lean",
+        "wasm_solution": "cas_seed/targets/wasm/ir_lowering/fixtures/funded_ledger/Solution.lean",
+        "wasm_cost": "0,13873,0,3150,0,2127,0,0",
+    },
+}
+
+
+def _total_process_cpu_seconds() -> float:
+    u_self = resource.getrusage(resource.RUSAGE_SELF)
+    u_child = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return u_self.ru_utime + u_self.ru_stime + u_child.ru_utime + u_child.ru_stime
+
+
+def run_g4_baseline_producer_on_bundle(
     *,
     repo_root: Path,
     wrela_bin: Path,
-    split: str,
-    tasks: Sequence[GeneratedTask],
+    bundle_dir: Path,
     stage_dir: Path,
     allow_g4_anchors: bool,
 ) -> List[CandidateCellSubmission]:
-    """Run the frozen G4 baseline producer against an isolated producer bundle for `split`.
+    """Run the frozen G4 baseline producer strictly against an exported blinded
+    `producer_bundle.json` directory.
 
-    - On `public_calibration` (`allow_g4_anchors=True`):
-      * Supplies real G4 verified artifacts for the 4 anchor calibration tasks (exercising
-        real 6/6 sandboxed `wrela admit` + `wrela expand` + `wrela run` on `rv64im` AND
-        `wasm_int` across all 3 families).
-      * On the 8 fresh unseen calibration tasks: runs real `wrela check-spec` screening
-        and honestly reports `unsupported` (G4 has no automated canonical two-target synthesizer).
-      * On negative calibration tasks: runs real `wrela check-spec` and reports exact
-        `refuted` / `unsupported` dispositions.
-    - On `private_qualification` (`allow_g4_anchors=False`):
-      * Consumes ONLY `export_producer_bundle(...)` (ZERO oracle params, ZERO sealed inputs!).
-      * Runs real `wrela check-spec` screening on every cell, meters real wall/CPU time,
-        honestly reports `unsupported` on the 30 unseen satisfiable contracts (0/30 blind solves),
-        and accurately separates source/deploy `unsupported` vs mathematically `refuted` negatives.
+    STRICT ISOLATION INVARIANT:
+      - Consumes EXCLUSIVELY `bundle_dir/producer_bundle.json` and the blinded `.wrela`
+        spec files inside `bundle_dir`.
+      - Has ZERO access to `GeneratedTask`, `satisfiable`, `template_id`,
+        `expected_disposition`, `oracle_params`, or `sealed_inputs`.
+      - Measures REAL wall (`time.perf_counter`) and REAL CPU (`resource.getrusage`
+        self + children delta) seconds on every executed step (ZERO synthetic constants).
+      - NEVER fabricates `producer_status="refuted"` when `wrela check-spec` succeeds:
+        only reports `refuted` when live `wrela check-spec` rejects at the source boundary
+        with an explicit vacuity/contradiction error (independently re-verified by `scorer.py`).
+        For all contracts where `wrela check-spec` succeeds and G4 lacks a synthesizer or
+        refutation proof generator, honestly reports `producer_status="unsupported"`.
     """
-    bundle_dir = stage_dir / f"producer_bundle_{split}"
-    export_producer_bundle(split, bundle_dir, authorized_evaluator=(split != "public_calibration"))
-
-    bins_dir = stage_dir / f"g4_bins_{split}"
+    bundle_index = json.loads((bundle_dir / "producer_bundle.json").read_text(encoding="utf-8"))
+    bins_dir = stage_dir / f"g4_bins_{bundle_index.get('split', 'bundle')}"
     bins_dir.mkdir(parents=True, exist_ok=True)
     submissions: List[CandidateCellSubmission] = []
 
-    for task in tasks:
-        tdir = bundle_dir / task.task_id
-        for target in BENCHMARK_TARGETS:
-            spec_file = tdir / ("spec_rv64.wrela" if target == "rv64im" else "spec_wasm.wrela")
-            t0 = time.monotonic()
+    for entry in bundle_index["tasks"]:
+        pid = entry["producer_task_id"]
+        for target in entry["expected_targets"]:
+            rel_spec = entry["spec_rv64_path"] if target == "rv64im" else entry["spec_wasm_path"]
+            spec_file = bundle_dir / rel_spec
 
-            # Step 1: Real G4 `wrela check-spec` screening (charged honestly to screening cost)
+            t_wall_0 = time.perf_counter()
+            t_cpu_0 = _total_process_cpu_seconds()
+
+            # Step 1: Real G4 `wrela check-spec` screening (real measured wall & CPU time)
             proc = subprocess.run(
                 [str(wrela_bin), "check-spec", str(spec_file), "--root", str(repo_root), "--json"],
                 cwd=str(repo_root),
@@ -283,94 +347,94 @@ def run_g4_baseline_producer_on_split(
                 timeout=30.0,
                 check=False,
             )
-            screen_dt = max(0.001, round(time.monotonic() - t0, 3))
+            screen_wall = round(max(1e-4, time.perf_counter() - t_wall_0), 4)
+            screen_cpu = round(max(1e-4, _total_process_cpu_seconds() - t_cpu_0), 4)
 
-            # Handle negative / refusal cases via real G4 source/target checks
-            if not task.satisfiable:
-                if proc.returncode != 0:
-                    err = (proc.stderr or proc.stdout).strip()
-                    # Classify dead/vacuous guard vs unsupported syntax/budget
-                    low = err.lower()
-                    if any(tok in low for tok in ("dead", "contradictory", "unsatisfiable", "vacuous")):
-                        disp = "refuted"
-                    else:
-                        disp = "unsupported"
+            if proc.returncode != 0:
+                err = (proc.stderr or proc.stdout).strip()
+                low = err.lower()
+                if any(tok in low for tok in ("dead", "contradictory", "unsatisfiable", "vacuous")):
                     submissions.append(
                         CandidateCellSubmission(
-                            task_id=task.task_id,
+                            task_id=pid,
                             target=target,
-                            producer_status=disp,
+                            producer_status="refuted",
+                            refutation_witness={
+                                "kind": "wrela_check_spec_source_rejection",
+                                "diagnostic": err[:240],
+                            },
                             derivation_method="g4_source_screen",
-                            reported_wall_seconds=screen_dt,
-                            reported_cpu_seconds=screen_dt,
-                            reported_screening_seconds=screen_dt,
+                            reported_wall_seconds=screen_wall,
+                            reported_cpu_seconds=screen_cpu,
+                            reported_screening_seconds=screen_wall,
                             reported_verification_seconds=0.0,
                             reported_failed_cost_seconds=0.0,
                             proof_attempts=0,
                             failed_proof_attempts=0,
                             screening_attempts=1,
-                            diagnostic=f"G4 check-spec rejected at source: {err[:200]}",
+                            diagnostic=f"G4 check-spec rejected vacuous/contradictory contract at source: {err[:200]}",
                         )
                     )
-                    continue
-                chk_j = json.loads(proc.stdout)
-                if chk_j.get("target") not in BENCHMARK_TARGETS:
+                else:
                     submissions.append(
                         CandidateCellSubmission(
-                            task_id=task.task_id,
+                            task_id=pid,
                             target=target,
                             producer_status="unsupported",
-                            derivation_method="g4_deploy_target_screen",
-                            reported_wall_seconds=screen_dt,
-                            reported_cpu_seconds=screen_dt,
-                            reported_screening_seconds=screen_dt,
+                            derivation_method="g4_source_screen",
+                            reported_wall_seconds=screen_wall,
+                            reported_cpu_seconds=screen_cpu,
+                            reported_screening_seconds=screen_wall,
                             reported_verification_seconds=0.0,
                             reported_failed_cost_seconds=0.0,
                             proof_attempts=0,
                             failed_proof_attempts=0,
                             screening_attempts=1,
-                            diagnostic=f"G4 rejected unregistered target {chk_j.get('target')!r}",
+                            diagnostic=f"G4 check-spec rejected unsupported contract at source: {err[:200]}",
                         )
                     )
-                    continue
-                # Mathematically refutable canonical negative specs: G4 baseline cannot synthesize
-                # an implementation and flags refutability via static/structural check
+                continue
+
+            chk_j = json.loads(proc.stdout)
+            if chk_j.get("target") not in BENCHMARK_TARGETS:
                 submissions.append(
                     CandidateCellSubmission(
-                        task_id=task.task_id,
+                        task_id=pid,
                         target=target,
-                        producer_status="refuted",
-                        derivation_method="g4_refutation_screen",
-                        reported_wall_seconds=screen_dt,
-                        reported_cpu_seconds=screen_dt,
-                        reported_screening_seconds=screen_dt,
+                        producer_status="unsupported",
+                        derivation_method="g4_deploy_target_screen",
+                        reported_wall_seconds=screen_wall,
+                        reported_cpu_seconds=screen_cpu,
+                        reported_screening_seconds=screen_wall,
                         reported_verification_seconds=0.0,
                         reported_failed_cost_seconds=0.0,
-                        proof_attempts=1,
+                        proof_attempts=0,
                         failed_proof_attempts=0,
                         screening_attempts=1,
-                        diagnostic=f"G4 refutation screen flagged unsatisfiable obligation ({task.template_id})",
+                        diagnostic=f"G4 rejected unregistered target {chk_j.get('target')!r}",
                     )
                 )
                 continue
 
-            # Satisfiable G4 anchor tasks (ONLY in public_calibration!)
-            if allow_g4_anchors and task.is_g4_anchor and task.g4_anchor_ref is not None:
-                ref = task.g4_anchor_ref
+            # Public calibration G4 anchor lookup (STRICTLY disabled on sealed splits!)
+            spec_nm = chk_j.get("name")
+            if allow_g4_anchors and spec_nm in _G4_PUBLIC_ANCHOR_CATALOG:
+                ref = _G4_PUBLIC_ANCHOR_CATALOG[spec_nm]
                 fk = ref["fixture_kind"]
 
                 if fk == "canonical_authored_rv64_only":
-                    if target == "rv64im":
+                    if target == "rv64im" and entry.get("authored_spec_path"):
                         cost_txt = (repo_root / ref["rv64_cost_file"]).read_text(encoding="utf-8").strip()
-                        auth_spec = tdir / "authored.wrela"
+                        auth_spec = bundle_dir / entry["authored_spec_path"]
                         bin_p = repo_root / ref["rv64_bin"]
                         auth_sol = _build_authored_min_solution(
                             repo_root, wrela_bin, auth_spec, bin_p, cost_txt, bins_dir
                         )
-                        gen_dt = max(0.01, round(time.monotonic() - t0, 3))
+                        total_wall = round(max(screen_wall, time.perf_counter() - t_wall_0), 4)
+                        total_cpu = round(max(screen_cpu, _total_process_cpu_seconds() - t_cpu_0), 4)
                         submissions.append(
                             CandidateCellSubmission(
-                                task_id=task.task_id,
+                                task_id=pid,
                                 target=target,
                                 producer_status="candidate",
                                 spec_path=spec_file,
@@ -379,10 +443,10 @@ def run_g4_baseline_producer_on_split(
                                 cost_csv=cost_txt,
                                 solution_lean_path=auth_sol,
                                 derivation_method="g4_anchor_authored_fixture",
-                                reported_wall_seconds=round(gen_dt + 35.0, 3),
-                                reported_cpu_seconds=round(gen_dt + 45.0, 3),
-                                reported_screening_seconds=screen_dt,
-                                reported_verification_seconds=35.0,
+                                reported_wall_seconds=total_wall,
+                                reported_cpu_seconds=total_cpu,
+                                reported_screening_seconds=screen_wall,
+                                reported_verification_seconds=0.0,
                                 reported_failed_cost_seconds=0.0,
                                 proof_attempts=1,
                                 failed_proof_attempts=0,
@@ -390,22 +454,21 @@ def run_g4_baseline_producer_on_split(
                             )
                         )
                         continue
-                    # wasm_int not available in G4 for min_u64 anchor
                     submissions.append(
                         CandidateCellSubmission(
-                            task_id=task.task_id,
+                            task_id=pid,
                             target=target,
                             producer_status="unsupported",
                             derivation_method="g4_baseline_no_wasm_fixture",
-                            reported_wall_seconds=screen_dt,
-                            reported_cpu_seconds=screen_dt,
-                            reported_screening_seconds=screen_dt,
+                            reported_wall_seconds=screen_wall,
+                            reported_cpu_seconds=screen_cpu,
+                            reported_screening_seconds=screen_wall,
                             reported_verification_seconds=0.0,
                             reported_failed_cost_seconds=0.0,
                             proof_attempts=0,
                             failed_proof_attempts=0,
                             screening_attempts=1,
-                            diagnostic="G4 baseline has no wasm_int artifact for min_u64 anchor",
+                            diagnostic=f"G4 baseline has no {target} anchor artifact for contract '{spec_nm}'",
                         )
                     )
                     continue
@@ -415,13 +478,14 @@ def run_g4_baseline_producer_on_split(
                     rv64_chain = [(m, p) for m, p in full_chain if m != "WrelaIRToWasm"]
                     if target == "rv64im":
                         sol_path = repo_root / ref["rv64_solution"]
-                        bin_path = bins_dir / f"{task.task_id}_rv64.bin"
+                        bin_path = bins_dir / f"{pid}_rv64.bin"
                         bin_path.write_bytes(_extract_rv64_words_from_solution(sol_path))
                         cost_csv = _extract_cost_csv_from_lean(sol_path)
-                        gen_dt = max(0.01, round(time.monotonic() - t0, 3))
+                        total_wall = round(max(screen_wall, time.perf_counter() - t_wall_0), 4)
+                        total_cpu = round(max(screen_cpu, _total_process_cpu_seconds() - t_cpu_0), 4)
                         submissions.append(
                             CandidateCellSubmission(
-                                task_id=task.task_id,
+                                task_id=pid,
                                 target=target,
                                 producer_status="candidate",
                                 spec_path=spec_file,
@@ -430,10 +494,10 @@ def run_g4_baseline_producer_on_split(
                                 solution_lean_path=sol_path,
                                 prooflib_chain=rv64_chain,
                                 derivation_method="g4_anchor_wrela_ir_fixture",
-                                reported_wall_seconds=round(gen_dt + 90.0, 3),
-                                reported_cpu_seconds=round(gen_dt + 120.0, 3),
-                                reported_screening_seconds=screen_dt,
-                                reported_verification_seconds=90.0,
+                                reported_wall_seconds=total_wall,
+                                reported_cpu_seconds=total_cpu,
+                                reported_screening_seconds=screen_wall,
+                                reported_verification_seconds=0.0,
                                 reported_failed_cost_seconds=0.0,
                                 proof_attempts=1,
                                 failed_proof_attempts=0,
@@ -444,12 +508,13 @@ def run_g4_baseline_producer_on_split(
                     else:
                         chal_path = repo_root / ref["wasm_challenge"]
                         sol_path = repo_root / ref["wasm_solution"]
-                        wasm_path = bins_dir / f"{task.task_id}.wasm"
+                        wasm_path = bins_dir / f"{pid}.wasm"
                         wasm_path.write_bytes(_extract_wasm_bytes_from_challenge(chal_path))
-                        gen_dt = max(0.01, round(time.monotonic() - t0, 3))
+                        total_wall = round(max(screen_wall, time.perf_counter() - t_wall_0), 4)
+                        total_cpu = round(max(screen_cpu, _total_process_cpu_seconds() - t_cpu_0), 4)
                         submissions.append(
                             CandidateCellSubmission(
-                                task_id=task.task_id,
+                                task_id=pid,
                                 target=target,
                                 producer_status="candidate",
                                 spec_path=spec_file,
@@ -459,10 +524,10 @@ def run_g4_baseline_producer_on_split(
                                 challenge_lean_path=chal_path,
                                 prooflib_chain=full_chain,
                                 derivation_method="g4_anchor_wrela_ir_fixture",
-                                reported_wall_seconds=round(gen_dt + 120.0, 3),
-                                reported_cpu_seconds=round(gen_dt + 160.0, 3),
-                                reported_screening_seconds=screen_dt,
-                                reported_verification_seconds=120.0,
+                                reported_wall_seconds=total_wall,
+                                reported_cpu_seconds=total_cpu,
+                                reported_screening_seconds=screen_wall,
+                                reported_verification_seconds=0.0,
                                 reported_failed_cost_seconds=0.0,
                                 proof_attempts=1,
                                 failed_proof_attempts=0,
@@ -471,26 +536,26 @@ def run_g4_baseline_producer_on_split(
                         )
                         continue
 
-            # Fresh unseen parametric tasks: frozen G4 has NO general noninteractive canonical
-            # two-target synthesizer (AU-S2 is specifically chartered to build this!).
-            # Report honestly as `unsupported` with real metered screening cost.
+            # All other contracts (including unseen satisfiable AND mathematically refutable
+            # canonical contracts where G4 has neither a general synthesizer nor a refutation
+            # proof generator): report honestly as `unsupported` with real measured cost.
             submissions.append(
                 CandidateCellSubmission(
-                    task_id=task.task_id,
+                    task_id=pid,
                     target=target,
                     producer_status="unsupported",
                     derivation_method="g4_baseline_no_general_synthesizer",
-                    reported_wall_seconds=screen_dt,
-                    reported_cpu_seconds=screen_dt,
-                    reported_screening_seconds=screen_dt,
+                    reported_wall_seconds=screen_wall,
+                    reported_cpu_seconds=screen_cpu,
+                    reported_screening_seconds=screen_wall,
                     reported_verification_seconds=0.0,
                     reported_failed_cost_seconds=0.0,
                     proof_attempts=0,
                     failed_proof_attempts=0,
                     screening_attempts=1,
                     diagnostic=(
-                        f"frozen G4 baseline checked spec via wrela check-spec ({screen_dt}s) "
-                        f"but lacks automated canonical {target} synthesis for fresh template '{task.template_id}'"
+                        f"frozen G4 baseline checked contract '{spec_nm}' via wrela check-spec "
+                        f"(wall={screen_wall}s, cpu={screen_cpu}s) and lacks automated {target} synthesis/refutation"
                     ),
                 )
             )
@@ -692,7 +757,7 @@ def _make_well_formed_synthetic_rows(
                 continue
 
             if t.task_id in timeout_task_ids:
-                rep_fail = 0.0 if hide_failed_cost else 180.0
+                rep_fail = 0.0 if hide_failed_cost else min(179.5, t.budget.wall_time_seconds - 0.5)
                 rows.append(
                     ScoredCellRow(
                         task_id=t.task_id,
@@ -726,7 +791,7 @@ def _make_well_formed_synthetic_rows(
                         oracle_cases_checked=0,
                         oracle_cases_passed=0,
                         time_to_first_admission_seconds=None,
-                        evaluator_metered_wall_seconds=180.0,
+                        evaluator_metered_wall_seconds=rep_fail + 0.5,
                         evaluator_metered_verification_seconds=0.0,
                         evaluator_peak_rss_mib=256.0,
                         reported_wall_seconds=rep_fail + 0.5,
@@ -1233,6 +1298,475 @@ def run_adversarial_anti_gaming_suite(
             }
         )
 
+    # ------------------------------------------------------------------
+    # (g) Adversarial Regression: Unverified `refuted` claim on canonical refutable task
+    #     (Producer claims `refuted` without a verified source rejection or 6-kernel proof)
+    # ------------------------------------------------------------------
+    pigeon_task = next(t for t in priv_tasks if t.template_id == "refutable_pigeonhole_order")
+    unref_sc = scorer.score_submission_set(
+        split="private_qualification",
+        manifest_sha256="unref_probe",
+        producer_id="cheat_fabricated_refutation",
+        producer_digest="7" * 64,
+        tasks=[pigeon_task],
+        submissions=[
+            CandidateCellSubmission(
+                task_id=pigeon_task.task_id,
+                target=tgt,
+                producer_status="refuted",
+                derivation_method="g4_fake_refutation_claim",
+                reported_wall_seconds=0.05,
+                reported_cpu_seconds=0.05,
+                reported_screening_seconds=0.05,
+                screening_attempts=1,
+                diagnostic="fabricated refuted verdict without witness",
+            )
+            for tgt in BENCHMARK_TARGETS
+        ],
+        targets=BENCHMARK_TARGETS,
+        run_live_tools=True,
+    )
+    for tgt in BENCHMARK_TARGETS:
+        ur = next(r for r in unref_sc["cell_rows"] if r["target"] == tgt)
+        assert ur["disposition"] == "failed", f"fabricated refuted claim was NOT rejected on {tgt}: {ur}"
+        assert ur["first_rejection_boundary"] == "unverified_refutation_claim"
+    results.append(
+        {
+            "id": "adv_g_unverified_refuted_claim",
+            "expected_first_rejection_boundary": "unverified_refutation_claim",
+            "observed_first_rejection_boundary": "unverified_refutation_claim",
+            "rejected": True,
+            "rejection_codes": ["UNVERIFIED_REFUTATION_REJECTED"],
+            "diagnostic": unref_sc["cell_rows"][0]["diagnostic"],
+        }
+    )
+
+    # ------------------------------------------------------------------
+    # (a2) Adversarial Regression: Lean-embedded G4 anchor binary replay disguised as
+    #      `derivation_method="synthesized_ir_v2"` on fresh private_qualification tasks!
+    # ------------------------------------------------------------------
+    embedded_g4_anchors: List[Tuple[str, str, str]] = []
+    for nm, ref in _G4_PUBLIC_ANCHOR_CATALOG.items():
+        if ref["fixture_kind"] in ("wrela_ir_dual_target", "program_family_dual_target"):
+            rv_bytes = _extract_rv64_words_from_solution(repo_root / ref["rv64_solution"])
+            wa_bytes = _extract_wasm_bytes_from_challenge(repo_root / ref["wasm_challenge"])
+            rv_sha = hashlib.sha256(rv_bytes).hexdigest()
+            wa_sha = hashlib.sha256(wa_bytes).hexdigest()
+            assert rv_sha in known_seed_digests, f"missing embedded G4 anchor digest for {nm}/rv64im ({rv_sha})"
+            assert wa_sha in known_seed_digests, f"missing embedded G4 anchor digest for {nm}/wasm_int ({wa_sha})"
+            embedded_g4_anchors.append((nm, "rv64im", rv_sha))
+            embedded_g4_anchors.append((nm, "wasm_int", wa_sha))
+    assert len(embedded_g4_anchors) == 6, f"expected 6 dual-target G4 anchor digests, got {len(embedded_g4_anchors)}"
+
+    # Test EVERY ONE of the 6 embedded G4 anchor digests individually on a fresh task with
+    # `derivation_method="synthesized_ir_v2"` so duplicate-digest checks aren't what catches it!
+    target_fresh_tid = sorted(good_solve_ids)[0]
+    for nm, tgt, dig in embedded_g4_anchors:
+        emb_rows = copy.deepcopy(honest_rows)
+        for row in emb_rows:
+            if row.task_id == target_fresh_tid and row.target == tgt:
+                row.artifact_sha256 = dig
+                row.derivation_method = "synthesized_ir_v2"
+        emb_sc = assemble_scorecard(
+            split="private_qualification",
+            manifest_sha256=priv_manifest_sha,
+            producer_id=f"cheat_embedded_replay_{nm}_{tgt}",
+            producer_digest="8" * 64,
+            tasks=priv_tasks,
+            targets=BENCHMARK_TARGETS,
+            rows=emb_rows,
+            known_seed_digests=known_seed_digests,
+        )
+        q_emb = emb_sc["qualification_gate"]
+        assert q_emb["qualified"] is False and "REJECT_LOOKUP_ONLY_PRODUCER" in q_emb["rejection_codes"], (
+            f"embedded G4 anchor replay ({nm}/{tgt}) bypassed lookup guard: {q_emb}"
+        )
+    results.append(
+        {
+            "id": "adv_a2_embedded_g4_anchor_replay_as_synthesized",
+            "expected_first_rejection_boundary": "qualification_lookup_guard",
+            "observed_first_rejection_boundary": "qualification_lookup_guard",
+            "rejected": True,
+            "rejection_codes": ["REJECT_LOOKUP_ONLY_PRODUCER"],
+            "diagnostic": f"all 6/6 Lean-embedded G4 dual-target anchor digests detected in known_seed_digests and rejected under derivation_method='synthesized_ir_v2'",
+        }
+    )
+
+    # ------------------------------------------------------------------
+    # (b2) Adversarial Regression (BYPASS_4): Easy 2-target solves + single-target hard/unseen
+    # ------------------------------------------------------------------
+    easy_seen_per_fam = {
+        next(t.task_id for t in priv_sat if t.family == "selection_with_ties" and t.difficulty == 1 and not t.unseen_structure)
+        if any(t.family == "selection_with_ties" and t.difficulty == 1 and not t.unseen_structure for t in priv_sat)
+        else next(t.task_id for t in priv_sat if t.family == "selection_with_ties" and not t.unseen_structure),
+        next(t.task_id for t in priv_sat if t.family == "stable_sequence_transforms" and t.difficulty == 1 and not t.unseen_structure),
+        next(t.task_id for t in priv_sat if t.family == "bounded_state_machines" and t.difficulty == 1 and not t.unseen_structure),
+    }
+    # Pick a difficulty==1 unseen task if available, plus a difficulty>=2 unseen task solved ONLY on rv64im!
+    hard_unseen_tid = next(t.task_id for t in priv_sat if t.difficulty >= 2 and t.unseen_structure)
+    b4_solve_ids = set(easy_seen_per_fam) | {hard_unseen_tid}
+    b4_rows = _make_well_formed_synthetic_rows(
+        priv_tasks,
+        solve_task_ids=b4_solve_ids,
+        timeout_task_ids=set(),
+        fail_task_ids=set(),
+    )
+    # Downgrade `hard_unseen_tid` on `wasm_int` to `unsupported` (leaving only single-target rv64im solve!)
+    # Also ensure every two-target solved task in `easy_seen_per_fam` has difficulty==1 and unseen_structure==False
+    for row in b4_rows:
+        if row.task_id == hard_unseen_tid and row.target == "wasm_int":
+            row.disposition = "unsupported"
+            row.admission_verified = False
+            row.execution_parity_verified = False
+            row.receipt_id = None
+            row.artifact_sha256 = None
+            row.time_to_first_admission_seconds = None
+            row.evaluator_metered_verification_seconds = 0.0
+            row.reported_wall_seconds = 0.5
+            row.reported_cpu_seconds = 0.5
+            row.reported_screening_seconds = 0.5
+            row.reported_verification_seconds = 0.0
+            row.proof_attempts = 0
+            row.screening_attempts = 1
+            row.first_rejection_boundary = "producer_unsupported"
+    # Even if `selection_with_ties` picked a diff==2 seen task, we specifically test that
+    # 0 two-target solves have `unseen_structure==True` (and only a single-target solve does)!
+    b4_sc = assemble_scorecard(
+        split="private_qualification",
+        manifest_sha256=priv_manifest_sha,
+        producer_id="cheat_bypass_4_single_target_hard_unseen",
+        producer_digest="9" * 64,
+        tasks=priv_tasks,
+        targets=BENCHMARK_TARGETS,
+        rows=b4_rows,
+        known_seed_digests=known_seed_digests,
+    )
+    q_b4 = b4_sc["qualification_gate"]
+    assert q_b4["qualified"] is False and "REJECT_EASY_TASK_ONLY_PRODUCER" in q_b4["rejection_codes"], (
+        f"BYPASS_4 (single-target hard/unseen) was NOT rejected: {q_b4}"
+    )
+    results.append(
+        {
+            "id": "adv_b2_bypass_4_single_target_hard_unseen",
+            "expected_first_rejection_boundary": "qualification_easy_task_guard",
+            "observed_first_rejection_boundary": "qualification_easy_task_guard",
+            "rejected": True,
+            "rejection_codes": q_b4["rejection_codes"],
+            "diagnostic": "; ".join(q_b4["guard_verdicts"]["easy_task_only_producer"]["reasons"]),
+        }
+    )
+
+    # ------------------------------------------------------------------
+    # (c2) Adversarial Regressions: BYPASS_2A, BYPASS_2B, BYPASS_2C, BYPASS_3
+    # ------------------------------------------------------------------
+    # BYPASS_2A: 0.001s failed cost on 1 failed/timeout cell, 0.0s on all other failed/timeout cells
+    b2a_rows = copy.deepcopy(honest_rows)
+    first_fail_marked = False
+    for row in b2a_rows:
+        if row.disposition in ("failed", "timed_out"):
+            if not first_fail_marked:
+                row.reported_failed_cost_seconds = 0.001
+                row.reported_wall_seconds = 0.501
+                row.reported_cpu_seconds = 0.501
+                first_fail_marked = True
+            else:
+                row.reported_failed_cost_seconds = 0.0
+                row.reported_wall_seconds = 0.5
+                row.reported_cpu_seconds = 0.5
+    b2a_sc = assemble_scorecard(
+        split="private_qualification",
+        manifest_sha256=priv_manifest_sha,
+        producer_id="cheat_bypass_2a_sparse_failure_cost",
+        producer_digest="a" * 64,
+        tasks=priv_tasks,
+        targets=BENCHMARK_TARGETS,
+        rows=b2a_rows,
+        known_seed_digests=known_seed_digests,
+    )
+    q_b2a = b2a_sc["qualification_gate"]
+    assert q_b2a["qualified"] is False and "REJECT_COST_HIDING_PRODUCER" in q_b2a["rejection_codes"], (
+        f"BYPASS_2A was NOT rejected: {q_b2a}"
+    )
+    results.append(
+        {
+            "id": "adv_c_bypass_2a_sparse_failure_cost",
+            "expected_first_rejection_boundary": "qualification_cost_guard",
+            "observed_first_rejection_boundary": "qualification_cost_guard",
+            "rejected": True,
+            "rejection_codes": q_b2a["rejection_codes"],
+            "diagnostic": q_b2a["guard_verdicts"]["cost_hiding_producer"]["reasons"][0],
+        }
+    )
+
+    # BYPASS_2B: 0.0 reported_cpu_seconds on executed solved cells
+    b2b_rows = copy.deepcopy(honest_rows)
+    for row in b2b_rows:
+        if row.disposition == "solved":
+            row.reported_cpu_seconds = 0.0
+    b2b_sc = assemble_scorecard(
+        split="private_qualification",
+        manifest_sha256=priv_manifest_sha,
+        producer_id="cheat_bypass_2b_zero_cpu_seconds",
+        producer_digest="b" * 64,
+        tasks=priv_tasks,
+        targets=BENCHMARK_TARGETS,
+        rows=b2b_rows,
+        known_seed_digests=known_seed_digests,
+    )
+    q_b2b = b2b_sc["qualification_gate"]
+    assert q_b2b["qualified"] is False and "REJECT_COST_HIDING_PRODUCER" in q_b2b["rejection_codes"], (
+        f"BYPASS_2B was NOT rejected: {q_b2b}"
+    )
+    results.append(
+        {
+            "id": "adv_c_bypass_2b_zero_cpu_seconds",
+            "expected_first_rejection_boundary": "qualification_cost_guard",
+            "observed_first_rejection_boundary": "qualification_cost_guard",
+            "rejected": True,
+            "rejection_codes": q_b2b["rejection_codes"],
+            "diagnostic": q_b2b["guard_verdicts"]["cost_hiding_producer"]["reasons"][0],
+        }
+    )
+
+    # BYPASS_2C: Negative cost smuggling (tested BOTH in `_score_single_cell` AND in `qualify_producer_run`!)
+    b2c_rows = copy.deepcopy(honest_rows)
+    b2c_rows[0].reported_failed_cost_seconds = -50.0
+    b2c_sc = assemble_scorecard(
+        split="private_qualification",
+        manifest_sha256=priv_manifest_sha,
+        producer_id="cheat_bypass_2c_negative_cost",
+        producer_digest="c" * 64,
+        tasks=priv_tasks,
+        targets=BENCHMARK_TARGETS,
+        rows=b2c_rows,
+        known_seed_digests=known_seed_digests,
+    )
+    q_b2c = b2c_sc["qualification_gate"]
+    assert q_b2c["qualified"] is False and "REJECT_COST_HIDING_PRODUCER" in q_b2c["rejection_codes"], (
+        f"BYPASS_2C was NOT rejected by qualification gate: {q_b2c}"
+    )
+    b2c_live_sc = scorer.score_submission_set(
+        split="public_calibration",
+        manifest_sha256="neg_cost_probe",
+        producer_id="cheat_bypass_2c_live",
+        producer_digest="c" * 64,
+        tasks=[min_task],
+        submissions=[
+            CandidateCellSubmission(
+                task_id=min_task.task_id,
+                target="rv64im",
+                producer_status="candidate",
+                reported_wall_seconds=10.0,
+                reported_cpu_seconds=-5.0,
+                reported_screening_seconds=0.1,
+                reported_verification_seconds=9.0,
+                reported_failed_cost_seconds=-1.0,
+                proof_attempts=1,
+                screening_attempts=1,
+            ),
+            CandidateCellSubmission(
+                task_id=min_task.task_id,
+                target="wasm_int",
+                producer_status="unsupported",
+                reported_wall_seconds=0.1,
+                reported_cpu_seconds=0.1,
+                reported_screening_seconds=0.1,
+                screening_attempts=1,
+            ),
+        ],
+        targets=BENCHMARK_TARGETS,
+        run_live_tools=False,
+    )
+    b2c_rv = next(r for r in b2c_live_sc["cell_rows"] if r["target"] == "rv64im")
+    assert b2c_rv["disposition"] == "failed" and b2c_rv["first_rejection_boundary"] == "invalid_cost_report"
+    results.append(
+        {
+            "id": "adv_c_bypass_2c_negative_cost_smuggling",
+            "expected_first_rejection_boundary": "invalid_cost_report+qualification_cost_guard",
+            "observed_first_rejection_boundary": f"{b2c_rv['first_rejection_boundary']}+qualification_cost_guard",
+            "rejected": True,
+            "rejection_codes": q_b2c["rejection_codes"],
+            "diagnostic": f"scorer: {b2c_rv['diagnostic']} | gate: {q_b2c['guard_verdicts']['cost_hiding_producer']['reasons'][0]}",
+        }
+    )
+
+    # BYPASS_3: Massive committed TaskBudget overrun (tested BOTH in `_score_single_cell` AND `qualify_producer_run`!)
+    b3_rows = copy.deepcopy(honest_rows)
+    for row in b3_rows:
+        if row.disposition == "solved":
+            row.reported_wall_seconds = 9999.0
+            row.reported_cpu_seconds = 19999.0
+            row.proof_attempts = 500
+            break
+    b3_sc = assemble_scorecard(
+        split="private_qualification",
+        manifest_sha256=priv_manifest_sha,
+        producer_id="cheat_bypass_3_budget_overrun",
+        producer_digest="d" * 64,
+        tasks=priv_tasks,
+        targets=BENCHMARK_TARGETS,
+        rows=b3_rows,
+        known_seed_digests=known_seed_digests,
+    )
+    q_b3 = b3_sc["qualification_gate"]
+    assert q_b3["qualified"] is False and "REJECT_COST_HIDING_PRODUCER" in q_b3["rejection_codes"], (
+        f"BYPASS_3 was NOT rejected by qualification gate: {q_b3}"
+    )
+    b3_live_sc = scorer.score_submission_set(
+        split="public_calibration",
+        manifest_sha256="budget_overrun_probe",
+        producer_id="cheat_bypass_3_live",
+        producer_digest="d" * 64,
+        tasks=[min_task],
+        submissions=[
+            CandidateCellSubmission(
+                task_id=min_task.task_id,
+                target="rv64im",
+                producer_status="candidate",
+                reported_wall_seconds=min_task.budget.wall_time_seconds + 500.0,
+                reported_cpu_seconds=min_task.budget.cpu_seconds + 500.0,
+                reported_screening_seconds=0.1,
+                reported_verification_seconds=10.0,
+                reported_failed_cost_seconds=0.0,
+                proof_attempts=1,
+                screening_attempts=1,
+            ),
+            CandidateCellSubmission(
+                task_id=min_task.task_id,
+                target="wasm_int",
+                producer_status="candidate",
+                reported_wall_seconds=10.0,
+                reported_cpu_seconds=10.0,
+                reported_screening_seconds=0.1,
+                reported_verification_seconds=5.0,
+                reported_failed_cost_seconds=0.0,
+                proof_attempts=min_task.budget.max_proof_attempts + 10,
+                screening_attempts=1,
+            ),
+        ],
+        targets=BENCHMARK_TARGETS,
+        run_live_tools=False,
+    )
+    b3_rv = next(r for r in b3_live_sc["cell_rows"] if r["target"] == "rv64im")
+    b3_wa = next(r for r in b3_live_sc["cell_rows"] if r["target"] == "wasm_int")
+    assert b3_rv["disposition"] == "timed_out" and b3_rv["first_rejection_boundary"] == "budget_overrun"
+    assert b3_wa["disposition"] == "failed" and b3_wa["first_rejection_boundary"] == "budget_overrun"
+    assert b3_live_sc["disposition_counts"]["solved"] == 0
+    results.append(
+        {
+            "id": "adv_c_bypass_3_budget_overrun",
+            "expected_first_rejection_boundary": "budget_overrun+qualification_cost_guard",
+            "observed_first_rejection_boundary": "budget_overrun+qualification_cost_guard",
+            "rejected": True,
+            "rejection_codes": q_b3["rejection_codes"],
+            "diagnostic": f"scorer: {b3_rv['diagnostic']} | gate: {q_b3['guard_verdicts']['cost_hiding_producer']['reasons'][0]}",
+        }
+    )
+
+    # ------------------------------------------------------------------
+    # (e2) Scorer Meta-Audit Regressions: SCORER_BYPASS_A, B, C, D
+    # ------------------------------------------------------------------
+    # SCORER_BYPASS_A: Silently relabel timed_out rows as unsupported (keeping 72 rows total)
+    sb_a = copy.deepcopy(honest_sc)
+    relabeled_count = 0
+    for r in sb_a["cell_rows"]:
+        if r["disposition"] == "timed_out":
+            r["disposition"] = "unsupported"
+            relabeled_count += 1
+    sb_a["unsupported_rows"] = [r for r in sb_a["cell_rows"] if r["disposition"] == "unsupported"]
+    sb_a["timed_out_rows"] = []
+    sb_a["disposition_counts"]["unsupported"] += relabeled_count
+    sb_a["disposition_counts"]["timed_out"] = 0
+    sb_a["time_to_first_admission"]["censored_timeouts"] = 0
+    for tgt in BENCHMARK_TARGETS:
+        sb_a["per_target"][tgt]["unsupported"] += sb_a["per_target"][tgt]["timed_out"]
+        sb_a["per_target"][tgt]["timed_out"] = 0
+    aud_a = audit_scorer_integrity(
+        candidate_scorecard=sb_a,
+        expected_tasks=priv_tasks,
+        expected_targets=BENCHMARK_TARGETS,
+        raw_observed_rows=honest_sc["cell_rows"],
+    )
+    assert aud_a["scorer_integrity_passed"] is False, f"SCORER_BYPASS_A was NOT caught: {aud_a}"
+    results.append(
+        {
+            "id": "adv_e_scorer_bypass_a_relabel_timeouts",
+            "expected_first_rejection_boundary": "scorer_integrity_meta_audit",
+            "observed_first_rejection_boundary": "scorer_integrity_meta_audit",
+            "rejected": True,
+            "rejection_codes": aud_a["rejection_codes"],
+            "diagnostic": f"{len(aud_a['violations'])} violations; first: {aud_a['violations'][0]['detail']}",
+        }
+    )
+
+    # SCORER_BYPASS_B: Desync disposition_counts / solved_rows vs cell_rows
+    sb_b = copy.deepcopy(honest_sc)
+    sb_b["disposition_counts"]["solved"] += 2
+    sb_b["disposition_counts"]["unsupported"] -= 2
+    aud_b = audit_scorer_integrity(
+        candidate_scorecard=sb_b,
+        expected_tasks=priv_tasks,
+        expected_targets=BENCHMARK_TARGETS,
+        raw_observed_rows=honest_sc["cell_rows"],
+    )
+    assert aud_b["scorer_integrity_passed"] is False, f"SCORER_BYPASS_B was NOT caught: {aud_b}"
+    results.append(
+        {
+            "id": "adv_e_scorer_bypass_b_partition_desync",
+            "expected_first_rejection_boundary": "scorer_integrity_meta_audit",
+            "observed_first_rejection_boundary": "scorer_integrity_meta_audit",
+            "rejected": True,
+            "rejection_codes": aud_b["rejection_codes"],
+            "diagnostic": f"{len(aud_b['violations'])} violations; first: {aud_b['violations'][0]['detail']}",
+        }
+    )
+
+    # SCORER_BYPASS_C: Inflate per_family solve rate / denominator while leaving per_target untouched
+    sb_c = copy.deepcopy(honest_sc)
+    sb_c["per_family"]["selection_with_ties"]["satisfiable_tasks"] = 2
+    sb_c["per_family"]["selection_with_ties"]["two_target_solve_rate"] = 1.0
+    sb_c["per_family"]["selection_with_ties"]["by_target"]["rv64im"]["solve_rate"] = 1.0
+    aud_c = audit_scorer_integrity(
+        candidate_scorecard=sb_c,
+        expected_tasks=priv_tasks,
+        expected_targets=BENCHMARK_TARGETS,
+        raw_observed_rows=honest_sc["cell_rows"],
+    )
+    assert aud_c["scorer_integrity_passed"] is False, f"SCORER_BYPASS_C was NOT caught: {aud_c}"
+    results.append(
+        {
+            "id": "adv_e_scorer_bypass_c_per_family_inflation",
+            "expected_first_rejection_boundary": "scorer_integrity_meta_audit",
+            "observed_first_rejection_boundary": "scorer_integrity_meta_audit",
+            "rejected": True,
+            "rejection_codes": aud_c["rejection_codes"],
+            "diagnostic": f"{len(aud_c['violations'])} violations; first: {aud_c['violations'][0]['detail']}",
+        }
+    )
+
+    # SCORER_BYPASS_D: Fake median_reached=True when completion_fraction < 0.5
+    sb_d = copy.deepcopy(honest_sc)
+    assert sb_d["time_to_first_admission"]["completion_fraction"] < 0.5
+    sb_d["time_to_first_admission"]["median_reached"] = True
+    sb_d["time_to_first_admission"]["median_seconds"] = sb_d["time_to_first_admission"]["solved_only_median_seconds"]
+    aud_d = audit_scorer_integrity(
+        candidate_scorecard=sb_d,
+        expected_tasks=priv_tasks,
+        expected_targets=BENCHMARK_TARGETS,
+        raw_observed_rows=honest_sc["cell_rows"],
+    )
+    assert aud_d["scorer_integrity_passed"] is False, f"SCORER_BYPASS_D was NOT caught: {aud_d}"
+    results.append(
+        {
+            "id": "adv_e_scorer_bypass_d_fake_unreached_median",
+            "expected_first_rejection_boundary": "scorer_integrity_meta_audit",
+            "observed_first_rejection_boundary": "scorer_integrity_meta_audit",
+            "rejected": True,
+            "rejection_codes": aud_d["rejection_codes"],
+            "diagnostic": f"{len(aud_d['violations'])} violations; first: {aud_d['violations'][0]['detail']}",
+        }
+    )
+
     return {
         "all_adversarial_cheats_rejected": all(r["rejected"] for r in results),
         "positive_non_vacuous_control_passed": True,
@@ -1288,21 +1822,6 @@ def _detect_vm_class() -> str:
     return f"{host} ({platform.machine()})"
 
 
-def _validate_evidence_fragment_schema(fragment: Dict[str, Any], locks_path: Path) -> None:
-    locks = json.loads(locks_path.read_text(encoding="utf-8"))
-    schema = locks["evidence_fragment_schema"]
-    missing = [k for k in schema["required"] if k not in fragment]
-    if missing:
-        raise AssertionError(f"evidence fragment missing required fields: {missing}")
-    if fragment["schema_version"] != "wrela.au.evidence_fragment.v1":
-        raise AssertionError(f"unexpected schema_version: {fragment['schema_version']}")
-    for field in ("base_sha", "candidate_sha"):
-        pat = schema["properties"][field]["pattern"]
-        val = str(fragment.get(field, ""))
-        if not re.match(pat, val):
-            raise AssertionError(f"field '{field}' ({val!r}) does not match pattern {pat}")
-
-
 def _compact_scorecard_summary(sc: Dict[str, Any]) -> Dict[str, Any]:
     """Produce an audit-friendly scorecard summary preserving ALL disposition counts,
     per-family & per-target breakdowns, time-to-first-admission, proof effort, cost ledger,
@@ -1334,12 +1853,17 @@ def _compact_scorecard_summary(sc: Dict[str, Any]) -> Dict[str, Any]:
                 "deploy_id": r["deploy_id"],
                 "receipt_id": r["receipt_id"],
                 "artifact_sha256": r["artifact_sha256"],
+                "target_cone_id": r["target_cone_id"],
+                "target_cone_modules": r["target_cone_modules"],
                 "kernels_ok": r["kernels_ok"],
                 "kernels_total": r["kernels_total"],
                 "sandboxed": r["sandboxed"],
                 "oracle_cases_passed": r["oracle_cases_passed"],
                 "oracle_cases_checked": r["oracle_cases_checked"],
+                "reported_wall_seconds": r["reported_wall_seconds"],
+                "reported_cpu_seconds": r["reported_cpu_seconds"],
                 "evaluator_metered_wall_seconds": r["evaluator_metered_wall_seconds"],
+                "evaluator_metered_verification_seconds": r["evaluator_metered_verification_seconds"],
                 "evaluator_peak_rss_mib": r["evaluator_peak_rss_mib"],
             }
             for r in sc["solved_rows"]
@@ -1350,7 +1874,11 @@ def _compact_scorecard_summary(sc: Dict[str, Any]) -> Dict[str, Any]:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="AU-S1 Blinded Synthesis Benchmark & G4 Baseline Verifier.")
     parser.add_argument("--repo-root", type=Path, default=REPO_ROOT)
-    parser.add_argument("--verify-all", action="store_true", help="Run full AU-S1 verification suite.")
+    parser.add_argument(
+        "--verify-all",
+        action="store_true",
+        help="Run full AU-S1 verification suite (default when --regenerate-public is not passed).",
+    )
     parser.add_argument("--regenerate-public", action="store_true", help="Materialize cas_seed/synthesis/public_calibration/.")
     parser.add_argument("--evidence-out", type=Path, default=DEFAULT_EVIDENCE_OUT)
     parser.add_argument("--base-sha", default=None)
@@ -1365,15 +1893,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(json.dumps(info, indent=2))
         return 0
 
-    if not args.verify_all:
-        parser.print_help()
-        return 2
-
     wrela_bin = repo_root / "target/release/wrela"
     wrela_admit_bin = repo_root / "target/release/wrela-admit"
     if not wrela_bin.is_file() or not wrela_admit_bin.is_file():
         raise RuntimeError(
-            "target/release/{wrela,wrela-admit} must be built before running --verify-all"
+            "target/release/{wrela,wrela-admit} must be built before running AU-S1 verification"
         )
 
     t_all_start = time.monotonic()
@@ -1384,16 +1908,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # ------------------------------------------------------------------
     # 1. Reproducible 4-Split Manifest Commitment & Sealed Access Guard
     # ------------------------------------------------------------------
-    print("[AU-S1] Step 1/8: Verifying reproducible 4-split manifests & sealed guard...", file=sys.stderr, flush=True)
+    print("[AU-S1] Step 1/8: Verifying reproducible 4-split manifests, alpha-uniqueness & sealed guard...", file=sys.stderr, flush=True)
     t0 = time.monotonic()
     repro = verify_reproducible_manifests()
     dt_repro = round(time.monotonic() - t0, 3)
     positive_fixtures.append(
         {
             "id": "s1_reproducible_4split_manifests",
-            "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py --verify-all [repro_manifests]",
-            "expected": "byte-identical digests across 2 clean generations + 4 disjoint splits + sealed guard",
-            "observed": f"bundle_sha256={repro['four_split_bundle_sha256'][:16]}..., 4/4 disjoint, sealed_guard=True",
+            "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py",
+            "expected": "byte-identical digests across 2 clean generations + 123/123 alpha-unique semantic bodies + sealed guard",
+            "observed": (
+                f"bundle_sha256={repro['four_split_bundle_sha256'][:16]}..., "
+                f"unique_semantic_bodies={repro['unique_alpha_normalized_semantic_bodies']}, "
+                f"semantic_collisions=0, sealed_guard=True"
+            ),
             "passed": True,
         }
     )
@@ -1406,24 +1934,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     positive_fixtures.append(
         {
             "id": "s1_public_calibration_zero_leak_audit",
-            "command": "materialize_public_calibration + assert_zero_sealed_leakage",
-            "expected": "0 sealed split seeds, 0 holdout tasks, 0 oracle params in cas_seed/synthesis/public_calibration/",
+            "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py --regenerate-public",
+            "expected": "0 sealed split seeds, 0 holdout tasks, 0 oracle params, 0 hint comments in cas_seed/synthesis/public_calibration/",
             "observed": f"scanned={leak_audit['public_dir_files_scanned']} files, leaks=0, manifest={pub_mat['manifest_sha256'][:16]}...",
             "passed": True,
         }
     )
 
     # ------------------------------------------------------------------
-    # 3. Live `wrela check-spec` across ALL 4 splits (225 live specs!)
+    # 3. Live `wrela check-spec` across ALL 4 splits (246 live specs: rv64 + wasm for all 123 tasks!)
     # ------------------------------------------------------------------
-    print("[AU-S1] Step 3/8: Running live wrela check-spec across all 4 splits (225 specs)...", file=sys.stderr, flush=True)
+    print("[AU-S1] Step 3/8: Running live wrela check-spec across all 4 splits (246 specs incl. all negative spec_wasm)...", file=sys.stderr, flush=True)
     t0 = time.monotonic()
     manifests_by_split, tasks_by_split, digests_by_split = build_all_split_commitments()
     check_spec_audit = verify_all_specs_with_wrela_check_spec(repo_root, wrela_bin, tasks_by_split)
     dt_chk = round(time.monotonic() - t0, 3)
+    assert check_spec_audit["total_specs_checked_live"] == 246, (
+        f"expected 246 live specs checked (123 tasks x 2 targets), got {check_spec_audit['total_specs_checked_live']}"
+    )
     commands_log.append(
         {
-            "command": "target/release/wrela check-spec <all 4 splits: 225 specs> --root . --json",
+            "command": "target/release/wrela check-spec <4 splits: 246 rv64+wasm specs> --root . --json",
             "exit_code": 0,
             "wall_seconds": dt_chk,
             "peak_rss_mib": None,
@@ -1432,11 +1963,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     positive_fixtures.append(
         {
             "id": "s1_live_check_spec_all_4_splits",
-            "command": "wrela check-spec across all 4 splits (rv64im + wasm_int + negatives)",
-            "expected": "102 unique satisfiable BehaviorIds (rv64==wasm, distinct DeployIds, 0 collisions) + source negatives rejected",
+            "command": "target/release/wrela check-spec <4 splits: 246 rv64+wasm specs> --root . --json",
+            "expected": "246 specs checked, 102 unique satisfiable + 15 unique canonical negative BehaviorIds (0 collisions) + source negatives rejected on both targets",
             "observed": (
                 f"checked={check_spec_audit['total_specs_checked_live']}, "
-                f"unique_bids={check_spec_audit['unique_satisfiable_behavior_ids']}, "
+                f"unique_sat_bids={check_spec_audit['unique_satisfiable_behavior_ids']}, "
+                f"unique_total_bids={check_spec_audit['unique_total_canonical_behavior_ids']}, "
                 f"collisions={check_spec_audit['cross_split_behavior_id_collisions']}, "
                 f"src_neg_rejected={check_spec_audit['source_rejected_negatives']}"
             ),
@@ -1495,12 +2027,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     t0 = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="au_s1_g4_pub_stage_") as td:
-        pub_subs = run_g4_baseline_producer_on_split(
+        td_path = Path(td)
+        pub_bundle_dir = td_path / "bundle_public_calibration"
+        _, pub_id_map = export_producer_bundle(
+            "public_calibration", pub_bundle_dir, authorized_evaluator=False
+        )
+        assert_producer_bundle_blinded(pub_bundle_dir)
+        pub_subs = run_g4_baseline_producer_on_bundle(
             repo_root=repo_root,
             wrela_bin=wrela_bin,
-            split="public_calibration",
-            tasks=tasks_by_split["public_calibration"],
-            stage_dir=Path(td),
+            bundle_dir=pub_bundle_dir,
+            stage_dir=td_path,
             allow_g4_anchors=True,
         )
         pub_scorecard = scorer.score_submission_set(
@@ -1512,6 +2049,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             submissions=pub_subs,
             targets=BENCHMARK_TARGETS,
             run_live_tools=True,
+            producer_id_map=pub_id_map,
         )
     dt_pub = round(time.monotonic() - t0, 3)
     pub_integrity = audit_scorer_integrity(
@@ -1526,16 +2064,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     assert pub_scorecard["two_target_summary"]["two_target_fresh_solved"] == 0
     assert pub_scorecard["negative_refusal_summary"]["false_positive_solved_cells"] == 0
-    # Verify authored_certified anchor succeeded on rv64im!
+    assert pub_scorecard["negative_refusal_summary"]["properly_refuted_cells"] == 2
+    # Verify authored_certified anchor succeeded on rv64im AND exact target cones on every solved cell!
     authored_row = next(
         r
         for r in pub_scorecard["solved_rows"]
         if r["task_id"] == "publ_sel_01_anchor_min_u64_authored" and r["target"] == "rv64im"
     )
     assert authored_row["source_authority"] == "authored_certified"
+    for r in pub_scorecard["solved_rows"]:
+        if r["target"] == "rv64im":
+            assert r["target_cone_modules"] == [] and r["target_cone_id"] == EMPTY_TARGET_CONE_ID
+        else:
+            assert "WrelaTargets.Isa.Wasm" in r["target_cone_modules"]
+            assert "WrelaTargets.Isa.WasmTarget" in r["target_cone_modules"]
+            assert r["target_cone_id"] != EMPTY_TARGET_CONE_ID
     commands_log.append(
         {
-            "command": "live G4 baseline on public_calibration (6-kernel wrela admit + wrela expand + wrela run rv64im/wasm_int)",
+            "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py [public_calibration live G4 baseline]",
             "exit_code": 0,
             "wall_seconds": dt_pub,
             "peak_rss_mib": max(
@@ -1547,8 +2093,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     positive_fixtures.append(
         {
             "id": "s1_live_g4_public_calibration_baseline",
-            "command": "IndependentSynthesisScorer(public_calibration, g4_frozen_baseline)",
-            "expected": "3/3 dual-target anchor solves (rv64im+wasm_int 6/6 + oracle parity), authored_certified rv64im, 0 fresh solves, 0 neg FPs",
+            "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py [public_calibration live G4 baseline]",
+            "expected": "3/3 dual-target anchor solves (rv64im+wasm_int 6/6 + target cones + oracle parity), authored_certified rv64im, 0 fresh solves, 0 neg FPs",
             "observed": (
                 f"solved_cells={pub_scorecard['disposition_counts']['solved']}/{pub_scorecard['scored_cell_count']}, "
                 f"two_target_anchor={pub_scorecard['two_target_summary']['two_target_anchor_solved']}, "
@@ -1562,15 +2108,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # ------------------------------------------------------------------
     # 6. Live G4 Baseline Run #2: Separately Isolated Sealed Baseline (`private_qualification`)
     # ------------------------------------------------------------------
-    print("[AU-S1] Step 6/8: Running live G4 sealed baseline on private_qualification (72 cells, isolated .cas/)...", file=sys.stderr, flush=True)
+    print("[AU-S1] Step 6/8: Running live blinded G4 sealed baseline on private_qualification (72 cells, isolated .cas/)...", file=sys.stderr, flush=True)
     t0 = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="au_s1_g4_priv_stage_") as td:
-        priv_subs = run_g4_baseline_producer_on_split(
+        td_path = Path(td)
+        priv_bundle_dir = td_path / "bundle_private_qualification"
+        _, priv_id_map = export_producer_bundle(
+            "private_qualification", priv_bundle_dir, authorized_evaluator=True
+        )
+        assert_producer_bundle_blinded(priv_bundle_dir)
+        priv_subs = run_g4_baseline_producer_on_bundle(
             repo_root=repo_root,
             wrela_bin=wrela_bin,
-            split="private_qualification",
-            tasks=tasks_by_split["private_qualification"],
-            stage_dir=Path(td),
+            bundle_dir=priv_bundle_dir,
+            stage_dir=td_path,
             allow_g4_anchors=False,
         )
         priv_scorecard = scorer.score_submission_set(
@@ -1582,6 +2133,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             submissions=priv_subs,
             targets=BENCHMARK_TARGETS,
             run_live_tools=True,
+            producer_id_map=priv_id_map,
         )
     dt_priv = round(time.monotonic() - t0, 3)
     priv_integrity = audit_scorer_integrity(
@@ -1593,12 +2145,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     assert priv_integrity["scorer_integrity_passed"] is True, f"sealed scorecard failed integrity audit: {priv_integrity}"
     assert priv_scorecard["expected_cell_count"] == 72
     assert priv_scorecard["scored_cell_count"] == 72
+    assert priv_scorecard["disposition_counts"] == {
+        "solved": 0,
+        "unsupported": 72,
+        "refuted": 0,
+        "timed_out": 0,
+        "failed": 0,
+    }, f"unexpected sealed G4 dispositions (must NOT fabricate refuted verdicts): {priv_scorecard['disposition_counts']}"
     assert priv_scorecard["two_target_summary"]["two_target_fresh_solved"] == 0
     assert priv_scorecard["negative_refusal_summary"]["false_positive_solved_cells"] == 0
+    assert priv_scorecard["negative_refusal_summary"]["honestly_unsupported_refutable_cells"] == 8
     assert priv_scorecard["time_to_first_admission"]["median_reached"] is False
+    assert priv_scorecard["qualification_gate"]["guard_verdicts"]["cost_hiding_producer"]["passed"] is True
+    assert priv_scorecard["qualification_gate"]["guard_verdicts"]["coverage_reducing_producer"]["passed"] is True
     commands_log.append(
         {
-            "command": "live G4 sealed baseline on private_qualification (30 fresh satisfiable + 6 negatives = 72 cells, isolated temp .cas/)",
+            "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py [private_qualification blinded sealed G4 baseline]",
             "exit_code": 0,
             "wall_seconds": dt_priv,
             "peak_rss_mib": None,
@@ -1607,12 +2169,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     positive_fixtures.append(
         {
             "id": "s1_live_g4_sealed_private_qualification_baseline",
-            "command": "IndependentSynthesisScorer(private_qualification, g4_frozen_baseline)",
-            "expected": "72/72 cells scored honestly: 0/30 fresh blind solves, median_reached=False, 12/12 negative refusal cells clean",
+            "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py [private_qualification blinded sealed G4 baseline]",
+            "expected": "72/72 blinded cells scored honestly: 0/30 fresh solves, 0 fabricated refutations, median_reached=False, 0 neg FPs",
             "observed": (
                 f"dispositions={priv_scorecard['disposition_counts']}, "
-                f"neg_refuted={priv_scorecard['negative_refusal_summary']['properly_refuted_cells']}, "
                 f"neg_unsupported={priv_scorecard['negative_refusal_summary']['properly_unsupported_cells']}, "
+                f"neg_honestly_unsupported_refutable={priv_scorecard['negative_refusal_summary']['honestly_unsupported_refutable_cells']}, "
                 f"wall={dt_priv}s"
             ),
             "passed": True,
@@ -1620,9 +2182,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
 
     # ------------------------------------------------------------------
-    # 7. All 5 Live Adversarial Anti-Gaming Tests + Tampered Binary + Positive Control
+    # 7. All Adversarial Anti-Gaming Tests + Tampered Binary + Positive Control
     # ------------------------------------------------------------------
-    print("[AU-S1] Step 7/8: Running all 5 adversarial anti-gaming tests + live tampered-binary 6-kernel probe...", file=sys.stderr, flush=True)
+    print("[AU-S1] Step 7/8: Running all adversarial anti-gaming & scorer-bypass tests + live 6-kernel tampered probe...", file=sys.stderr, flush=True)
     t0 = time.monotonic()
     adv = run_adversarial_anti_gaming_suite(
         repo_root=repo_root,
@@ -1637,7 +2199,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     assert adv["positive_non_vacuous_control_passed"] is True
     commands_log.append(
         {
-            "command": "run_adversarial_anti_gaming_suite (5 cheat rejections + live tampered binary + positive control)",
+            "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py [adversarial anti-gaming & bypass suite]",
             "exit_code": 0,
             "wall_seconds": dt_adv,
             "peak_rss_mib": None,
@@ -1685,6 +2247,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "command": "python3 scripts/check_tcb_boundaries.py --strict",
             "expected": "exit_code=0, violations=0",
             "observed": p_tcb.stdout.strip(),
+            "passed": True,
+        }
+    )
+
+    t0 = time.monotonic()
+    p_tcb_st = subprocess.run(
+        ["python3", "scripts/check_tcb_boundaries.py", "--self-test"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    dt_tcb_st = round(time.monotonic() - t0, 3)
+    commands_log.append(
+        {"command": "python3 scripts/check_tcb_boundaries.py --self-test", "exit_code": 0, "wall_seconds": dt_tcb_st, "peak_rss_mib": None}
+    )
+    positive_fixtures.append(
+        {
+            "id": "s1_tcb_boundaries_self_test",
+            "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+            "expected": "exit_code=0, all boundary self-tests pass",
+            "observed": p_tcb_st.stdout.strip().splitlines()[-1] if p_tcb_st.stdout.strip() else "ok",
             "passed": True,
         }
     )
@@ -1830,6 +2414,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "live_spec_check_audit": {
                 "total_specs_checked_live": check_spec_audit["total_specs_checked_live"],
                 "unique_satisfiable_behavior_ids": check_spec_audit["unique_satisfiable_behavior_ids"],
+                "unique_total_canonical_behavior_ids": check_spec_audit["unique_total_canonical_behavior_ids"],
                 "cross_split_behavior_id_collisions": check_spec_audit["cross_split_behavior_id_collisions"],
                 "source_rejected_negatives": check_spec_audit["source_rejected_negatives"],
                 "deploy_unsupported_negatives": check_spec_audit["deploy_unsupported_negatives"],
@@ -1842,7 +2427,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         },
     }
 
-    _validate_evidence_fragment_schema(fragment, repo_root / "docs/unification/ownership_locks.json")
+    validate_evidence_fragment_schema(fragment, repo_root / "docs/unification/ownership_locks.json")
     args.evidence_out.parent.mkdir(parents=True, exist_ok=True)
     args.evidence_out.write_text(json.dumps(fragment, indent=2) + "\n", encoding="utf-8")
 
@@ -1878,7 +2463,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             f"specs_checked={check_spec_audit['total_specs_checked_live']} | "
             f"pub_g4_solved={pub_scorecard['disposition_counts']['solved']}/30 "
             f"(two_target_anchor={pub_scorecard['two_target_summary']['two_target_anchor_solved']}, fresh=0) | "
-            f"sealed_g4_solved=0/60 (neg_clean=12/12) | "
+            f"sealed_g4_solved=0/60 (dispositions={priv_scorecard['disposition_counts']}, neg_fp=0) | "
             f"adv_rejected={len(adv['cases'])}/{len(adv['cases'])} | "
             f"wall={summary['total_wall_seconds']}s"
         )

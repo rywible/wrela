@@ -1,10 +1,9 @@
-# AU-S1 Bounded counter FSM (limit=500, dec_reset=False, split=public_calibration)
 canonical
-transition s1_publ_fsm_01_bounded_counter_fsm {
+transition contract_95fa91ac21 {
   state durable count : U64 = 0;
-  state durable limit : U64 = 500;
+  state durable limit : U64 = 267;
   on inc(delta : U64) -> Result<U64, U64> {
-    dom (delta <= 500);
+    dom (delta <= 37);
     accept iff ((count + delta) <= limit);
     changes only count;
     emit ticked(next(count));
