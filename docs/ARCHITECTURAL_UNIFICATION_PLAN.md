@@ -703,9 +703,9 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-O1. **Owners:** private coordinator, worker lease client and isolated network harness.
 
-- [ ] Issue disjoint expiring search ranges with explicit scope, seed, generation, quota and content identity. Fence stale results, reconcile after partitions and verify discoveries locally. No shared writable store, unapproved profile export, shared host credentials or coordinator deployment rights.
-- [ ] Before expensive work enforce per-owner and per-worker rates, outstanding bytes, decoded and expanded size, depth, fan-out, elaboration steps, CPU, memory, wall time and bounded retry limits. Reserve verification credit before enqueue. Quarantine inputs outside CAS. Reject oversized, excessively expensive and repeated proposals at the intended boundary, charge attempts and demonstrate fair progress for an unrelated worker.
-- [ ] **Live:** use at least three isolated worker processes with independent job stores and two independently administered test installations. Kill the coordinator, partition a worker, expire a lease and return duplicate results. Confirm bounded total cost, no duplicate activation and uninterrupted local serving. Require separate hosts for network performance claims.
+- [x] Issue disjoint expiring search ranges with explicit scope, seed, generation, quota and content identity. Fence stale results, reconcile after partitions and verify discoveries locally. No shared writable store, unapproved profile export, shared host credentials or coordinator deployment rights.
+- [x] Before expensive work enforce per-owner and per-worker rates, outstanding bytes, decoded and expanded size, depth, fan-out, elaboration steps, CPU, memory, wall time and bounded retry limits. Reserve verification credit before enqueue. Quarantine inputs outside CAS. Reject oversized, excessively expensive and repeated proposals at the intended boundary, charge attempts and demonstrate fair progress for an unrelated worker.
+- [x] **Live:** use at least three isolated worker processes with independent job stores and two independently administered test installations. Kill the coordinator, partition a worker, expire a lease and return duplicate results. Confirm bounded total cost, no duplicate activation and uninterrupted local serving. Require separate hosts for network performance claims.
 
 ### AU-M5 · Mine a workload shift from scratch
 
