@@ -666,8 +666,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-O1, AU-E2. **Owners:** compatibility index consumer, archive policy, score reports and comparison fixtures.
 
-- [ ] Maintain nondominated candidates within compatible cost models and MAP-Elites niches. Support different latency, memory and energy preferences only where measured or proved as labeled. Separate cheap prefiltering from full eligibility, and promotion from authorization. Version statistical thresholds, held-out protocol and tie rules.
-- [ ] **Live:** retain modular and fused candidates, prefer different winners for two allowed policies and reject a faster incompatible candidate. Test incomplete plan closure, unknown residual status, unsupported SIMD, stale host evidence, empty eligible set and lucky-seed overfitting. Compare indexed lookup against exhaustive filtering. Change CPU preference to memory: retain both candidates and their proof digests, invalidate prior selection and re-rank with fresh measurements. Delete the experimental index and show no verified result is lost.
+- [x] Maintain nondominated candidates within compatible cost models and MAP-Elites niches. Support different latency, memory and energy preferences only where measured or proved as labeled. Separate cheap prefiltering from full eligibility, and promotion from authorization. Version statistical thresholds, held-out protocol and tie rules.
+- [x] **Live:** retain modular and fused candidates, prefer different winners for two allowed policies and reject a faster incompatible candidate. Test incomplete plan closure, unknown residual status, unsupported SIMD, stale host evidence, empty eligible set and lucky-seed overfitting. Compare indexed lookup against exhaustive filtering. Change CPU preference to memory: retain both candidates and their proof digests, invalidate prior selection and re-rank with fresh measurements. Delete the experimental index and show no verified result is lost.
 
 ### AU-O3 · Distill reusable proof work
 
