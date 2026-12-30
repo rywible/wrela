@@ -597,8 +597,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-I1. **Owners:** durable profile, WAL/commit adapter, G4 worker and ledger runtime fixtures.
 
-- [ ] Route the real G4 transaction through Observe/Transition/Commit/Interact without adding a second authority. Preserve commit ordering, private resident state and bounded deltas. Bind dispatch identity and deduplication assumptions. Demonstrate an internal synchronous ledger rejection with no external work.
-- [ ] **Live:** inject crash before commit, after commit before dispatch and after receiver action before ACK, duplicate delivery, partial WAL record and stalled adapter. Verify committed facts, ordered work and receiver behavior under the declared contract. Measure no full-state copy or mandatory sidecar wait.
+- [x] Route the real G4 transaction through Observe/Transition/Commit/Interact without adding a second authority. Preserve commit ordering, private resident state and bounded deltas. Bind dispatch identity and deduplication assumptions. Demonstrate an internal synchronous ledger rejection with no external work.
+- [x] **Live:** inject crash before commit, after commit before dispatch and after receiver action before ACK, duplicate delivery, partial WAL record and stalled adapter. Verify committed facts, ordered work and receiver behavior under the declared contract. Measure no full-state copy or mandatory sidecar wait.
 
 ### AU-I3 · Supersedable frames and best-effort observation
 
