@@ -11,23 +11,33 @@
      instantiation of `local_dominance_from_refinement`) and static payback (win,
      break-even tie, short-horizon loss, zero-horizon loss), confirming both carry
      `isGeneralSwitchTheorem = false`.
-  2. Part B general theorems (`ProvedSwitchTheorem`, `ProvedSwitchTheorem_exactRat`,
-     `checkSwitchPrecondition_complete`, `continueIncumbent_ge_idleBaseline`,
-     `lifetimeUtility_strict_iff`, `verifySwitchCertificate_sound`).
+  2. Part B general theorems (`modelWellFormedB_iff`, `ProvedSwitchTheorem`,
+     `ProvedSwitchTheorem_exactRat`, `checkSwitchPrecondition_complete`,
+     `checkSwitchPrecondition_malformed_false`, `continueIncumbent_ge_idleBaseline`,
+     `lifetimeUtility_strict_iff`, `verifySwitchCertificate_sound`,
+     `verifySwitchCertificate_issue_iff`).
   3. Part C all mandatory witnesses (1)-(6) including 2-step adaptive search greedy
-     counterexample (`obs=2, clueObserved, h=6`: `528.0 < 552.48` vs `idle = 480.0`)
-     and spoofed-scope certificate rejection for omitted verification cost, altered
-     reward function, and dishonest idle baseline.
+     counterexample (`obs=2, clueObserved, h=6`: `528.0 < 552.48` vs `idle = 480.0`),
+     spoofed-scope certificate rejection for omitted verification cost, altered reward
+     function, and dishonest idle baseline, plus malformed sub-stochastic (`0 ≠ 10`)
+     and super-stochastic (`20 ≠ 10`) model rejections.
   4. Exhaustive 100% state-space verification across ALL 1,344 `(state, h, cand)`
      triples of `canonicalSwitchModel` (`48 states × 7 horizons × 4 candidates`)
      using step-by-step kernel-certified DP tables `0..5`:
      - Exact cardinalities (`142 wins, 550 losses, 28 ties, 192 expired, 288 same_tool, 144 unavail`),
-     - Every win passes `verifySwitchCertificate` and strictly beats `utilityIdleBaseline`,
+     - Every win satisfies `checkSwitchPrecondition = true` (hence passes
+       `verifySwitchCertificate` universally by `verifySwitchCertificate_issue_iff`) and
+       strictly beats `utilityIdleBaseline`,
      - Every tie retains incumbent (`checkSwitchPrecondition = false`),
      - Every expired horizon (`h = 0`) is refused (`checkSwitchPrecondition = false`),
-     - Every false-accept triple from `omittedVerifyModel`, `alteredRewardModel`, and
-       `checkIdleBaselineSwitch` is rejected by `canonicalSwitchModel` and by
-       `verifySwitchCertificate canonicalSwitchModel` (even with spoofed `ModelScope`).
+     - Every false-accept triple from `omittedVerifyModel` (83), `alteredRewardModel` (66),
+       and `checkIdleBaselineSwitch` (118, including all 6 `clueObserved M0→M1`
+       counterexamples) is rejected by `checkSwitchPrecondition canonicalSwitchModel`.
+     - Flagship & spoofed-scope `verifySwitchCertificate` rejections are kernel-checked
+       in `SwitchUtility.lean` and this module; the exhaustive 1,344-triple (`2,688`-cert)
+       cross-model `verifySwitchCertificate` sweep and independent exact-rational Python
+       parity audit are executed by `cas_seed/recursion/l2_switch/LeanDumpOracle.lean`
+       and `cas_seed/recursion/l2_switch/enumerate_oracle.py`.
 -/
 import WrelaTargets.Domains.SwitchUtility
 
@@ -249,8 +259,7 @@ private def fastContinueVal (m : SwitchMdpModel) (c : CachedModelTables)
 
 private def fastCheck (m : SwitchMdpModel) (c : CachedModelTables)
     (s : SearchState) (h : Nat) (cand : ToolId) : Bool :=
-  (m.scope.claimKind == .provedFiniteHorizonSwitch) &&
-  m.scope.isGeneralSwitchTheorem &&
+  modelWellFormedB m &&
   stateInBounds m s h &&
   decide (h > 0) &&
   (cand != s.activeTool) &&
@@ -431,8 +440,28 @@ theorem pos_witness1_exact_rational :
         ← fastContinueVal_eq_of canonicalSwitchModel canonTables canonTables_eq s 3 (by decide)]
     decide
   exact ⟨rfl, hSw, hCo,
-    ProvedSwitchTheorem_exactRat canonicalSwitchModel_wellFormed hPre,
+    ProvedSwitchTheorem_exactRat hPre,
     provedSwitch_beats_idleBaseline hPre⟩
+
+/-- Direct exercise of strengthened `verifySwitchCertificate_sound` on Witness (1):
+    verifies `modelWellFormed`, exact verification & transition costs, denominator,
+    switch/continue numerators, strict inequality, and `exactRatGt` on certificate fields. -/
+theorem pos_verifySwitchCertificate_sound_fields :
+    let s : SearchState := { activeTool := .incumbentM0, obsBudget := 0, discoveryStage := .championReady }
+    let cert := issueSwitchCertificate canonicalSwitchModel s 3 .metaChampionM2
+    modelWellFormed canonicalSwitchModel ∧
+    cert.chargedVerifyCost = 40 ∧
+    cert.chargedTransitionCost = 16 ∧
+    cert.utilDen = 4000 ∧
+    cert.switchUtilNum = utilitySwitchNow canonicalSwitchModel s 3 .metaChampionM2 ∧
+    cert.continueUtilNum = utilityContinueIncumbent canonicalSwitchModel s 3 ∧
+    exactRatGt cert.switchUtilNum cert.utilDen cert.continueUtilNum cert.utilDen := by
+  let s : SearchState := { activeTool := .incumbentM0, obsBudget := 0, discoveryStage := .championReady }
+  let cert := issueSwitchCertificate canonicalSwitchModel s 3 .metaChampionM2
+  have hOk : verifySwitchCertificate canonicalSwitchModel cert = true := by decide
+  rcases verifySwitchCertificate_sound hOk with
+    ⟨hWf, _, _, hVer, hTrans, hDen, hSw, hCo, _, hRat⟩
+  exact ⟨hWf, hVer, hTrans, hDen, hSw, hCo, hRat⟩
 
 /-- Live-state dependence witness: once `obsBudget = 0` (`frontierCold, h=2`), `incumbentM0`
     cannot search further, so switching to `fastGreedyM1` genuinely WINS (`168 > 160`). -/
@@ -541,6 +570,33 @@ theorem neg_out_of_bounds_state_refused :
     checkSwitchPrecondition canonicalSwitchModel sOverObs 3 .metaChampionM2 = false ∧
     checkSwitchPrecondition canonicalSwitchModel sOk 7 .metaChampionM2 = false :=
   ⟨by decide, by decide⟩
+
+/-- Negative malformed-model rejections: sub-stochastic (`malformedEmptyDistModel`, `0 ≠ 10`),
+    super-stochastic (`malformedSuperStochasticModel`, `20 ≠ 10`), empty-task (`taskWeightSum = 0`),
+    and zero-denominator (`discWeightSum = 0`) models all fail closed in BOTH
+    `checkSwitchPrecondition` AND `verifySwitchCertificate`. -/
+theorem neg_malformed_models_rejected :
+    let sClue : SearchState := { activeTool := .incumbentM0, obsBudget := 1, discoveryStage := .clueObserved }
+    let sReady : SearchState := { activeTool := .incumbentM0, obsBudget := 0, discoveryStage := .championReady }
+    let zeroTaskModel : SwitchMdpModel := { canonicalSwitchModel with tasks := [] }
+    let zeroDiscModel : SwitchMdpModel := { canonicalSwitchModel with discWeightSum := 0 }
+    checkSwitchPrecondition malformedEmptyDistModel sClue 5 .fastGreedyM1 = false ∧
+    verifySwitchCertificate malformedEmptyDistModel
+      (issueSwitchCertificate malformedEmptyDistModel sClue 5 .fastGreedyM1) = false ∧
+    checkSwitchPrecondition malformedSuperStochasticModel sReady 3 .metaChampionM2 = false ∧
+    verifySwitchCertificate malformedSuperStochasticModel
+      (issueSwitchCertificate malformedSuperStochasticModel sReady 3 .metaChampionM2) = false ∧
+    checkSwitchPrecondition malformedSuperStochasticModel sClue 5 .fastGreedyM1 = false ∧
+    verifySwitchCertificate malformedSuperStochasticModel
+      (issueSwitchCertificate malformedSuperStochasticModel sClue 5 .fastGreedyM1) = false ∧
+    checkSwitchPrecondition zeroTaskModel sReady 3 .metaChampionM2 = false ∧
+    verifySwitchCertificate zeroTaskModel
+      (issueSwitchCertificate zeroTaskModel sReady 3 .metaChampionM2) = false ∧
+    checkSwitchPrecondition zeroDiscModel sReady 3 .metaChampionM2 = false ∧
+    verifySwitchCertificate zeroDiscModel
+      (issueSwitchCertificate zeroDiscModel sReady 3 .metaChampionM2) = false :=
+  ⟨by decide, by decide, by decide, by decide, by decide,
+   by decide, by decide, by decide, by decide, by decide⟩
 
 /-! ============================================================================
     4. Exhaustive 100% State-Space Kernel Checks across ALL 1,344 Triples

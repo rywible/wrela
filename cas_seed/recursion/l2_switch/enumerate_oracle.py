@@ -575,6 +575,20 @@ def verify_exhaustive_parity() -> Dict[str, Any]:
     assert lean_data["static_payback_scope"]["claim_kind"] == "staticPayback"
     assert lean_data["static_payback_scope"]["is_general_switch_theorem"] is False
 
+    # Verify malformed stochastic models fail closed in BOTH precondition and certificate verifier
+    malformed = lean_data["malformed_model_checks"]
+    expected_malformed_keys = (
+        "empty_dist_h5_m1_precondition",
+        "empty_dist_h5_m1_cert_verified",
+        "super_stochastic_h3_m2_precondition",
+        "super_stochastic_h3_m2_cert_verified",
+        "super_stochastic_h5_m1_precondition",
+        "super_stochastic_h5_m1_cert_verified",
+    )
+    for mk in expected_malformed_keys:
+        assert mk in malformed, f"missing malformed check key: {mk}"
+        assert malformed[mk] is False, f"malformed model check {mk} must fail closed (False), got {malformed[mk]!r}"
+
     rows = lean_data["rows"]
     assert len(rows) == 1344, f"expected 1344 Lean rows, got {len(rows)}"
     assert lean_data["triple_count"] == 1344
@@ -749,7 +763,9 @@ def verify_exhaustive_parity() -> Dict[str, Any]:
             "omitted_verify_cost_false_accepts": len(no_verify_false_accepts),
             "altered_reward_false_accepts": len(altered_reward_false_accepts),
             "dishonest_certificates_rejected_by_frozen_verifier": dishonest_certs_rejected,
+            "malformed_stochastic_model_checks_rejected": len(expected_malformed_keys),
         },
+        "malformed_model_checks": malformed,
         "decision_cost": {
             "lean_dump_wall_seconds": lean_wall_s,
             "lean_dump_peak_rss_mib": lean_rss_mib,
@@ -913,14 +929,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "WrelaTargets.Domains.SwitchUtility.payback_with_transition_cost",
         "WrelaTargets.Domains.SwitchUtility.payback_breakEven_iff",
         "WrelaTargets.Domains.SwitchUtility.payback_zero_horizon_loses",
+        "WrelaTargets.Domains.SwitchUtility.modelWellFormedB_iff",
         "WrelaTargets.Domains.SwitchUtility.optValueTable_correct",
         "WrelaTargets.Domains.SwitchUtility.ProvedSwitchTheorem",
         "WrelaTargets.Domains.SwitchUtility.ProvedSwitchTheorem_exactRat",
         "WrelaTargets.Domains.SwitchUtility.checkSwitchPrecondition_complete",
+        "WrelaTargets.Domains.SwitchUtility.checkSwitchPrecondition_malformed_false",
         "WrelaTargets.Domains.SwitchUtility.checkSwitchPrecondition_zero_horizon_false",
         "WrelaTargets.Domains.SwitchUtility.checkSwitchPrecondition_tie_retains_incumbent",
         "WrelaTargets.Domains.SwitchUtility.continueIncumbent_ge_idleBaseline",
         "WrelaTargets.Domains.SwitchUtility.verifySwitchCertificate_sound",
+        "WrelaTargets.Domains.SwitchUtility.verifySwitchCertificate_issue_iff",
         "WrelaTargets.Domains.SwitchUtility.witness_switch_wins",
         "WrelaTargets.Domains.SwitchUtility.witness_late_switch_loses",
         "WrelaTargets.Domains.SwitchUtility.witness_tie_retains_incumbent",
@@ -930,17 +949,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "WrelaTargets.Domains.SwitchUtility.neg_altered_reward_function_rejected",
         "WrelaTargets.Domains.SwitchUtility.neg_dishonest_idle_baseline_rejected",
         "WrelaTargets.Domains.SwitchUtility.neg_horizon_reset_rejected",
+        "WrelaTargets.Domains.SwitchUtility.neg_malformed_empty_dist_rejected",
+        "WrelaTargets.Domains.SwitchUtility.neg_malformed_super_stochastic_rejected",
     ]
     ci_reqs = [
         "WrelaCI.AuSwitchUtilityTests.pos_part_a_peephole_local_dominance",
         "WrelaCI.AuSwitchUtilityTests.pos_part_a_au_r1_refinement_local_dominance",
         "WrelaCI.AuSwitchUtilityTests.pos_part_a_static_payback_cases",
         "WrelaCI.AuSwitchUtilityTests.pos_witness1_exact_rational",
+        "WrelaCI.AuSwitchUtilityTests.pos_verifySwitchCertificate_sound_fields",
         "WrelaCI.AuSwitchUtilityTests.pos_obs_budget_zero_m1_wins",
         "WrelaCI.AuSwitchUtilityTests.pos_two_step_greedy_counterexample_h6",
         "WrelaCI.AuSwitchUtilityTests.pos_elapsed_cost_consistency",
         "WrelaCI.AuSwitchUtilityTests.neg_spoofed_scope_forgeries_rejected",
         "WrelaCI.AuSwitchUtilityTests.neg_out_of_bounds_state_refused",
+        "WrelaCI.AuSwitchUtilityTests.neg_malformed_models_rejected",
         "WrelaCI.AuSwitchUtilityTests.exhaustive_1344_partition_counts",
         "WrelaCI.AuSwitchUtilityTests.exhaustive_1344_invariants",
         "WrelaCI.AuSwitchUtilityTests.exhaustive_1344_dishonest_divergences",
@@ -1113,17 +1136,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 },
                 {
                     "id": "au_l2_proved_switch_theorem_and_witnesses",
-                    "command": "WrelaTargets.Domains.SwitchUtility.{ProvedSwitchTheorem, ProvedSwitchTheorem_exactRat, optValueTable_correct, verifySwitchCertificate_sound, witness_switch_wins, witness_late_switch_loses, witness_tie_retains_incumbent, witness_greedy_switch_counterexample, witness_expired_horizon_refused}",
-                    "expected": "Exact finite-horizon continuation proof (future discoveries & switches) + all 5 positive/boundary witnesses kernel-checked",
-                    "observed": "Switch win (268>248 at h=3), late loss (52<80 at h=1), tie retains incumbent (160=160 at h=2), greedy counterexamples (438<446.4 at h=5 & 528<552.48 at h=6), expired h=0 refusal (-56<0)",
+                    "command": "WrelaTargets.Domains.SwitchUtility.{modelWellFormedB_iff, ProvedSwitchTheorem, ProvedSwitchTheorem_exactRat, optValueTable_correct, verifySwitchCertificate_sound, verifySwitchCertificate_issue_iff, witness_switch_wins, witness_late_switch_loses, witness_tie_retains_incumbent, witness_greedy_switch_counterexample, witness_expired_horizon_refused}",
+                    "expected": "Model well-formedness gated finite-horizon continuation proof (future discoveries & switches) + full certificate soundness + all 5 positive/boundary witnesses kernel-checked",
+                    "observed": "modelWellFormedB_iff + strengthened ProvedSwitchTheorem & verifySwitchCertificate_sound + switch win (268>248 at h=3), late loss (52<80 at h=1), tie retains incumbent (160=160 at h=2), greedy counterexamples (438<446.4 at h=5 & 528<552.48 at h=6), expired h=0 refusal (-56<0)",
                     "passed": True,
                 },
                 {
                     "id": "au_l2_exhaustive_1344_state_space_parity",
                     "command": "python3 cas_seed/recursion/l2_switch/enumerate_oracle.py --verify",
-                    "expected": "0 disagreements across 100% of 1,344 (state, horizon, cand) triples x 4 model variants (5,376 checks)",
+                    "expected": "0 disagreements across 100% of 1,344 (state, horizon, cand) triples x 4 model variants (5,376 checks) + 6 malformed-model rejections",
                     "observed": (
-                        f"1344/1344 triples (5376/5376 model checks) matched with 0 disagreements; "
+                        f"1344/1344 triples (5376/5376 model checks) matched with 0 disagreements + "
+                        f"{parity['dishonest_divergence_counts']['malformed_stochastic_model_checks_rejected']}/6 malformed-model checks rejected; "
                         f"partition={parity['partition_counts']}; "
                         f"lean_decision_us_per_triple={parity['decision_cost']['lean_decision_us_per_triple']}"
                     ),
@@ -1183,7 +1207,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     "diagnostic": (
                         f"checkIdleBaselineSwitch falsely accepts {parity['dishonest_divergence_counts']['greedy_idle_baseline_false_accepts']} "
                         f"greedy-switch counterexample triples (including M0->M1 at obs=1, clue, h=5: 438>400 vs true cont 446.4, "
-                        f"and obs=2, clue, h=6: 528>480 vs true cont 552.48); true checkSwitchPrecondition and verifySwitchCertificate reject all 6."
+                        f"and obs=2, clue, h=6: 528>480 vs true cont 552.48); true checkSwitchPrecondition and verifySwitchCertificate "
+                        f"reject all {parity['dishonest_divergence_counts']['greedy_idle_baseline_false_accepts']} "
+                        f"(including all {parity['dishonest_divergence_counts']['clue_m0_to_m1_greedy_counterexamples']} clueObserved M0->M1 counterexamples)."
+                    ),
+                },
+                {
+                    "id": "neg_l2_malformed_stochastic_models_rejected",
+                    "expected_first_rejection_boundary": "lean_switch_utility_model_well_formed_gate",
+                    "observed_first_rejection_boundary": "lean_switch_utility_model_well_formed_gate",
+                    "rejected": True,
+                    "diagnostic": (
+                        "Sub-stochastic malformedEmptyDistModel (distWeightSum=0!=10 on M0->M1 at obs=1, clueObserved, h=5) "
+                        "and super-stochastic malformedSuperStochasticModel (distWeightSum=20!=10 on M0->M2 at obs=0, championReady, h=3 "
+                        "and M0->M1 at obs=1, clueObserved, h=5) both fail closed (false) in checkSwitchPrecondition and verifySwitchCertificate "
+                        "via modelWellFormedB (proved equivalent to modelWellFormed by modelWellFormedB_iff)."
                     ),
                 },
                 {
@@ -1286,7 +1324,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             f"  Dishonest rejections: greedy_idle_false_accepts={dd['greedy_idle_baseline_false_accepts']}, "
             f"omitted_verify_false_accepts={dd['omitted_verify_cost_false_accepts']}, "
             f"altered_reward_false_accepts={dd['altered_reward_false_accepts']}, "
-            f"dishonest_certs_rejected={dd['dishonest_certificates_rejected_by_frozen_verifier']}"
+            f"dishonest_certs_rejected={dd['dishonest_certificates_rejected_by_frozen_verifier']}, "
+            f"malformed_model_checks_rejected={dd['malformed_stochastic_model_checks_rejected']}"
         )
         print(
             f"  Decision cost: Lean {dc['lean_decision_us_per_triple']} us/triple "

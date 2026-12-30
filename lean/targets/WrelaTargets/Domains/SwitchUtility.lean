@@ -479,6 +479,59 @@ def modelWellFormed (m : SwitchMdpModel) : Prop :=
   m.discWeightSum > 0 ∧
   ∀ t st, distWeightSum (m.discoveryDist t st) = m.discWeightSum
 
+/-- Executable decidable well-formedness checker for `SwitchMdpModel`, gating
+    `checkSwitchPrecondition` and `verifySwitchCertificate` on valid scope, positive
+    denominators, and exact stochastic normalization (`distWeightSum = discWeightSum`)
+    across every `(tool, stage)` pair. -/
+def modelWellFormedB (m : SwitchMdpModel) : Bool :=
+  (m.scope.claimKind == .provedFiniteHorizonSwitch) &&
+  m.scope.isGeneralSwitchTheorem &&
+  decide (taskWeightSum m > 0) &&
+  decide (m.discWeightSum > 0) &&
+  allTools.all (fun t =>
+    allStages.all (fun st =>
+      distWeightSum (m.discoveryDist t st) == m.discWeightSum))
+
+/-- Exact soundness and completeness of `modelWellFormedB` (proved by finite case split,
+    zero `native_decide`). -/
+theorem modelWellFormedB_iff (m : SwitchMdpModel) :
+    modelWellFormedB m = true ↔ modelWellFormed m := by
+  unfold modelWellFormedB modelWellFormed allTools allStages
+  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, List.all_cons, List.all_nil,
+    Bool.and_true, and_assoc]
+  constructor
+  · intro ⟨hKind, hGen, hTw, hDw,
+      h00, h01, h02, h10, h11, h12, h20, h21, h22, h30, h31, h32⟩
+    refine ⟨hKind, hGen, hTw, hDw, ?_⟩
+    intro t st
+    cases t <;> cases st
+    · exact h00
+    · exact h01
+    · exact h02
+    · exact h10
+    · exact h11
+    · exact h12
+    · exact h20
+    · exact h21
+    · exact h22
+    · exact h30
+    · exact h31
+    · exact h32
+  · intro ⟨hKind, hGen, hTw, hDw, hDist⟩
+    exact ⟨hKind, hGen, hTw, hDw,
+      hDist .incumbentM0 .frontierCold,
+      hDist .incumbentM0 .clueObserved,
+      hDist .incumbentM0 .championReady,
+      hDist .fastGreedyM1 .frontierCold,
+      hDist .fastGreedyM1 .clueObserved,
+      hDist .fastGreedyM1 .championReady,
+      hDist .metaChampionM2 .frontierCold,
+      hDist .metaChampionM2 .clueObserved,
+      hDist .metaChampionM2 .championReady,
+      hDist .compactSteadyM3 .frontierCold,
+      hDist .compactSteadyM3 .clueObserved,
+      hDist .compactSteadyM3 .championReady⟩
+
 /-- Exact common rational denominator `W_task * D^h` at remaining horizon `h`. -/
 def scaleDen (m : SwitchMdpModel) (h : Nat) : Nat :=
   taskWeightSum m * (m.discWeightSum ^ h)
@@ -862,21 +915,25 @@ theorem utilityContinueIncumbentDP_eq (m : SwitchMdpModel) {s : SearchState}
     unfold utilityContinueIncumbentDP utilityContinueIncumbent
     exact continueFrom_congr (optValueTable_correct m h') h' hobs
 
-/-- Executable bounds & model-scope check for activation state `(s, h)`. -/
+/-- Executable activation-boundary guard checking that live state `(s, h)` lies
+    inside the frozen DP domain (`s.obsBudget ≤ m.maxObsBudget` and
+    `h ≤ m.scope.maxHorizon`, without resetting `h` or `obsBudget`). -/
 def stateInBounds (m : SwitchMdpModel) (s : SearchState) (h : Nat) : Bool :=
   decide (s.obsBudget ≤ m.maxObsBudget) && decide (h ≤ m.scope.maxHorizon)
 
-/-- Executable sound & complete switch decision procedure (`checkSwitchPrecondition`).
+/-- Executable sound & complete pairwise switch decision procedure (`checkSwitchPrecondition`).
     Enforces:
-    1. Model scope is `.provedFiniteHorizonSwitch` (`isGeneralSwitchTheorem = true`),
+    1. Full model well-formedness (`modelWellFormedB m`: `.provedFiniteHorizonSwitch` scope,
+       `isGeneralSwitchTheorem = true`, `taskWeightSum m > 0`, `m.discWeightSum > 0`, and
+       exact stochastic normalization `distWeightSum (m.discoveryDist t st) = m.discWeightSum`),
     2. Live state & horizon satisfy frozen bounds (`stateInBounds`),
     3. Remaining horizon is strictly positive (`h > 0`, never accepts expired horizon),
     4. Candidate is distinct from active tool and available at `s.discoveryStage`,
-    5. Exact DP switch utility strictly exceeds exact DP incumbent continuation utility
-       (strict `>`, so exact ties ALWAYS retain incumbent!). -/
+    5. Exact DP utility of switching now to `cand` strictly exceeds exact DP incumbent
+       continuation utility (pairwise vs full incumbent continuation, strict `>`, so
+       exact ties ALWAYS retain incumbent!). -/
 def checkSwitchPrecondition (m : SwitchMdpModel) (s : SearchState) (h : Nat) (cand : ToolId) : Bool :=
-  (m.scope.claimKind == .provedFiniteHorizonSwitch) &&
-  m.scope.isGeneralSwitchTheorem &&
+  modelWellFormedB m &&
   stateInBounds m s h &&
   decide (h > 0) &&
   (cand != s.activeTool) &&
@@ -885,11 +942,13 @@ def checkSwitchPrecondition (m : SwitchMdpModel) (s : SearchState) (h : Nat) (ca
 
 /-- **Flagship `ProvedSwitchTheorem` (`checkSwitchPrecondition_sound`):**
     Whenever the executable decision procedure `checkSwitchPrecondition m s h cand`
-    returns `true`, the activation state satisfies every model precondition AND
-    the true Bellman continuation comparison strictly holds:
+    returns `true`, the model satisfies `modelWellFormed m`, the activation state
+    satisfies every model precondition, AND the true Bellman continuation comparison
+    strictly holds:
       `utilitySwitchNow m s h cand > utilityContinueIncumbent m s h`. -/
 theorem ProvedSwitchTheorem {m : SwitchMdpModel} {s : SearchState} {h : Nat} {cand : ToolId}
     (hcheck : checkSwitchPrecondition m s h cand = true) :
+    modelWellFormed m ∧
     m.scope.claimKind = .provedFiniteHorizonSwitch ∧
     m.scope.isGeneralSwitchTheorem = true ∧
     s.obsBudget ≤ m.maxObsBudget ∧
@@ -899,19 +958,20 @@ theorem ProvedSwitchTheorem {m : SwitchMdpModel} {s : SearchState} {h : Nat} {ca
     m.isAvailable s.discoveryStage cand = true ∧
     utilitySwitchNow m s h cand > utilityContinueIncumbent m s h := by
   simp only [checkSwitchPrecondition, stateInBounds, Bool.and_eq_true, decide_eq_true_eq,
-    beq_iff_eq, bne_iff_ne] at hcheck
-  rcases hcheck with ⟨⟨⟨⟨⟨⟨hKind, hGen⟩, hObs, hHor⟩, hPos⟩, hNe⟩, hAvail⟩, hGtDP⟩
+    bne_iff_ne] at hcheck
+  rcases hcheck with ⟨⟨⟨⟨⟨hWfB, hObs, hHor⟩, hPos⟩, hNe⟩, hAvail⟩, hGtDP⟩
+  have hWf : modelWellFormed m := (modelWellFormedB_iff m).mp hWfB
   rw [utilitySwitchNowDP_eq m hObs h cand, utilityContinueIncumbentDP_eq m hObs h] at hGtDP
-  exact ⟨hKind, hGen, hObs, hHor, hPos, hNe, hAvail, hGtDP⟩
+  exact ⟨hWf, hWf.1, hWf.2.1, hObs, hHor, hPos, hNe, hAvail, hGtDP⟩
 
-/-- Exact rational corollary of `ProvedSwitchTheorem` aligned with `ProvedSwitchEvidence`. -/
+/-- Exact rational corollary of `ProvedSwitchTheorem` aligned with `ProvedSwitchEvidence`.
+    Derives `modelWellFormed m` (and thus `scaleDen m h > 0`) directly from `hcheck`. -/
 theorem ProvedSwitchTheorem_exactRat {m : SwitchMdpModel} {s : SearchState} {h : Nat}
-    {cand : ToolId} (hwf : modelWellFormed m)
-    (hcheck : checkSwitchPrecondition m s h cand = true) :
+    {cand : ToolId} (hcheck : checkSwitchPrecondition m s h cand = true) :
     exactRatGt (utilitySwitchNow m s h cand) (scaleDen m h)
                (utilityContinueIncumbent m s h) (scaleDen m h) := by
-  have hGt := (ProvedSwitchTheorem hcheck).2.2.2.2.2.2.2
-  exact (exactRatGt_same_den (scaleDen_pos hwf h)).mpr hGt
+  rcases ProvedSwitchTheorem hcheck with ⟨hWf, _, _, _, _, _, _, _, hGt⟩
+  exact (exactRatGt_same_den (scaleDen_pos hWf h)).mpr hGt
 
 /-- Completeness of `checkSwitchPrecondition` on in-bounds states under a well-formed model. -/
 theorem checkSwitchPrecondition_complete {m : SwitchMdpModel} {s : SearchState} {h : Nat}
@@ -922,9 +982,19 @@ theorem checkSwitchPrecondition_complete {m : SwitchMdpModel} {s : SearchState} 
     (hGt : utilitySwitchNow m s h cand > utilityContinueIncumbent m s h) :
     checkSwitchPrecondition m s h cand = true := by
   simp only [checkSwitchPrecondition, stateInBounds, Bool.and_eq_true, decide_eq_true_eq,
-    beq_iff_eq, bne_iff_ne]
+    bne_iff_ne]
   rw [utilitySwitchNowDP_eq m hObs h cand, utilityContinueIncumbentDP_eq m hObs h]
-  exact ⟨⟨⟨⟨⟨⟨hwf.1, hwf.2.1⟩, hObs, hHor⟩, hPos⟩, hNe⟩, hAvail⟩, hGt⟩
+  exact ⟨⟨⟨⟨⟨(modelWellFormedB_iff m).mpr hwf, hObs, hHor⟩, hPos⟩, hNe⟩, hAvail⟩, hGt⟩
+
+/-- Universal malformed-model refusal: any model violating `modelWellFormed` (e.g.
+    sub-stochastic or super-stochastic discovery weights, zero denominators, or non-switch
+    scope) is ALWAYS refused by `checkSwitchPrecondition`. -/
+theorem checkSwitchPrecondition_malformed_false {m : SwitchMdpModel}
+    (hBad : ¬ modelWellFormed m) (s : SearchState) (h : Nat) (cand : ToolId) :
+    checkSwitchPrecondition m s h cand = false := by
+  cases hwf : modelWellFormedB m with
+  | false => simp [checkSwitchPrecondition, hwf]
+  | true => exact False.elim (hBad ((modelWellFormedB_iff m).mp hwf))
 
 /-- Universal expired-horizon refusal: at `h = 0`, `checkSwitchPrecondition` is ALWAYS `false`. -/
 theorem checkSwitchPrecondition_zero_horizon_false (m : SwitchMdpModel) (s : SearchState)
@@ -940,7 +1010,7 @@ theorem checkSwitchPrecondition_tie_retains_incumbent {m : SwitchMdpModel} {s : 
   cases hc : checkSwitchPrecondition m s h cand with
   | false => rfl
   | true =>
-    have hGt := (ProvedSwitchTheorem hc).2.2.2.2.2.2.2
+    rcases ProvedSwitchTheorem hc with ⟨_, _, _, _, _, _, _, _, hGt⟩
     rw [hTie] at hGt
     exact False.elim (Int.lt_irrefl _ hGt)
 
@@ -958,9 +1028,9 @@ theorem checkSwitchPrecondition_unavail_false {m : SwitchMdpModel} {s : SearchSt
 /-- Any switch certified by `checkSwitchPrecondition` also strictly beats the idle baseline. -/
 theorem provedSwitch_beats_idleBaseline {m : SwitchMdpModel} {s : SearchState} {h : Nat}
     {cand : ToolId} (hcheck : checkSwitchPrecondition m s h cand = true) :
-    utilitySwitchNow m s h cand > utilityIdleBaseline m s h :=
-  Int.lt_of_le_of_lt (continueIncumbent_ge_idleBaseline m s h)
-    (ProvedSwitchTheorem hcheck).2.2.2.2.2.2.2
+    utilitySwitchNow m s h cand > utilityIdleBaseline m s h := by
+  rcases ProvedSwitchTheorem hcheck with ⟨_, _, _, _, _, _, _, _, hGt⟩
+  exact Int.lt_of_le_of_lt (continueIncumbent_ge_idleBaseline m s h) hGt
 
 /-- Structured switch certificate binding model scope, exact rational utility values,
     charged verification & transition costs, and activation state. -/
@@ -990,9 +1060,13 @@ def issueSwitchCertificate (m : SwitchMdpModel) (s : SearchState) (h : Nat)
   chargedTransitionCost := if cand == s.activeTool then 0 else (m.programOf cand).transitionCost
 
 /-- Independent fail-closed certificate validator against the pinned `frozen` model.
+    Gates on `modelWellFormedB frozen` first, then checks exact scope, verification cost,
+    transition cost, exact rational denominator/numerators, and `checkSwitchPrecondition`.
     Rejects any certificate minted under an omitted verification cost, altered reward
-    function, wrong model scope, stale horizon, or dishonest baseline. -/
+    function, malformed stochastic distribution, wrong model scope, stale horizon, or
+    dishonest baseline. -/
 def verifySwitchCertificate (frozen : SwitchMdpModel) (cert : SwitchCertificate) : Bool :=
+  modelWellFormedB frozen &&
   (cert.scope == frozen.scope) &&
   (cert.chargedVerifyCost == (frozen.programOf cert.candidate).verifyCost) &&
   (cert.chargedTransitionCost ==
@@ -1002,17 +1076,42 @@ def verifySwitchCertificate (frozen : SwitchMdpModel) (cert : SwitchCertificate)
   (cert.continueUtilNum == utilityContinueIncumbentDP frozen cert.state cert.remainingHorizon) &&
   checkSwitchPrecondition frozen cert.state cert.remainingHorizon cert.candidate
 
+/-- Soundness of `verifySwitchCertificate` mirroring every runtime check:
+    guarantees `modelWellFormed frozen`, exact scope/verification/transition/denominator/utility
+    equalities against the true Bellman continuation semantics, strict utility dominance,
+    and exact rational dominance on the certificate's own rational fields. -/
 theorem verifySwitchCertificate_sound {frozen : SwitchMdpModel} {cert : SwitchCertificate}
     (hok : verifySwitchCertificate frozen cert = true) :
+    modelWellFormed frozen ∧
     cert.scope = frozen.scope ∧
     cert.scope.claimKind = .provedFiniteHorizonSwitch ∧
     cert.chargedVerifyCost = (frozen.programOf cert.candidate).verifyCost ∧
+    cert.chargedTransitionCost = (frozen.programOf cert.candidate).transitionCost ∧
+    cert.utilDen = scaleDen frozen cert.remainingHorizon ∧
+    cert.switchUtilNum = utilitySwitchNow frozen cert.state cert.remainingHorizon cert.candidate ∧
+    cert.continueUtilNum = utilityContinueIncumbent frozen cert.state cert.remainingHorizon ∧
     utilitySwitchNow frozen cert.state cert.remainingHorizon cert.candidate >
-      utilityContinueIncumbent frozen cert.state cert.remainingHorizon := by
+      utilityContinueIncumbent frozen cert.state cert.remainingHorizon ∧
+    exactRatGt cert.switchUtilNum cert.utilDen cert.continueUtilNum cert.utilDen := by
   simp only [verifySwitchCertificate, Bool.and_eq_true, beq_iff_eq] at hok
-  rcases hok with ⟨⟨⟨⟨⟨⟨hScope, hVer⟩, _⟩, _⟩, _⟩, _⟩, hPre⟩
-  have hThm := ProvedSwitchTheorem hPre
-  exact ⟨hScope, hScope ▸ hThm.1, hVer, hThm.2.2.2.2.2.2.2⟩
+  rcases hok with ⟨⟨⟨⟨⟨⟨⟨_, hScope⟩, hVer⟩, hTrans⟩, hDen⟩, hSwDP⟩, hCoDP⟩, hPre⟩
+  rcases ProvedSwitchTheorem hPre with ⟨hWf, hKind, _, hObs, _, _, hNe, _, hGt⟩
+  simp [hNe] at hTrans
+  rw [utilitySwitchNowDP_eq frozen hObs cert.remainingHorizon cert.candidate] at hSwDP
+  rw [utilityContinueIncumbentDP_eq frozen hObs cert.remainingHorizon] at hCoDP
+  have hRat : exactRatGt cert.switchUtilNum cert.utilDen cert.continueUtilNum cert.utilDen := by
+    rw [hSwDP, hCoDP, hDen]
+    exact (exactRatGt_same_den (scaleDen_pos hWf cert.remainingHorizon)).mpr hGt
+  exact ⟨hWf, hScope, hScope ▸ hKind, hVer, hTrans, hDen, hSwDP, hCoDP, hGt, hRat⟩
+
+/-- Self-consistency: verifying a freshly issued certificate under the same frozen model
+    agrees identically with `checkSwitchPrecondition`. -/
+theorem verifySwitchCertificate_issue_iff (m : SwitchMdpModel) (s : SearchState) (h : Nat)
+    (cand : ToolId) :
+    verifySwitchCertificate m (issueSwitchCertificate m s h cand) =
+      checkSwitchPrecondition m s h cand := by
+  unfold verifySwitchCertificate issueSwitchCertificate checkSwitchPrecondition
+  cases modelWellFormedB m <;> simp
 
 /-! ============================================================================
     6. Part C: Frozen Canonical Finite State Space & Mandatory Witnesses / Counterexamples
@@ -1025,7 +1124,7 @@ def canonicalModelScope : ModelScope where
   costUnit               := ⟨"exact_utility_units"⟩
   maxHorizon             := 6
   isGeneralSwitchTheorem := true
-  scopeNote              := "Frozen 4-tool, 2-task-class, 3-stage, obsBudget<=3, horizon<=6 finite search MDP; proved strictly within this model."
+  scopeNote              := "Frozen 4-tool, 2-class, 3-stage MDP (stateInBounds: obs<=3, h<=6, no reset); pairwise switch-vs-continuation dominance (not argmax); model-scoped."
 
 /-- Bounded search-program catalog for `canonicalSwitchModel`. -/
 def canonicalProgramOf : ToolId → SearchProgramSpec
@@ -1143,8 +1242,11 @@ theorem witness_switch_wins :
   let s : SearchState := { activeTool := .incumbentM0, obsBudget := 0, discoveryStage := .championReady }
   have hPre : checkSwitchPrecondition canonicalSwitchModel s 3 .metaChampionM2 = true := by decide
   have hCert : verifySwitchCertificate canonicalSwitchModel
-      (issueSwitchCertificate canonicalSwitchModel s 3 .metaChampionM2) = true := by decide
-  exact ⟨hPre, (ProvedSwitchTheorem hPre).2.2.2.2.2.2.2, hCert⟩
+      (issueSwitchCertificate canonicalSwitchModel s 3 .metaChampionM2) = true := by
+    rw [verifySwitchCertificate_issue_iff]
+    exact hPre
+  rcases ProvedSwitchTheorem hPre with ⟨_, _, _, _, _, _, _, _, hGt⟩
+  exact ⟨hPre, hGt, hCert⟩
 
 /-- Witness (2): Late switching loses (`M0 → M2` at `obs=0, championReady, h=1`):
     horizon too short to amortize verification (40) + transition (16) = 56 against +28/step saving:
@@ -1262,5 +1364,60 @@ theorem neg_horizon_reset_rejected :
     utilitySwitchNow canonicalSwitchModel s 0 .metaChampionM2 < 0 ∧
     checkSwitchPrecondition canonicalSwitchModel s 0 .metaChampionM2 = false :=
   ⟨by decide, by decide, by decide⟩
+
+/-- Malformed Model (6e): sub-stochastic discovery distribution (`discoveryDist := fun _ _ => []`,
+    total weight `0 ≠ 10`), violating `modelWellFormed` even with a valid `ModelScope`. -/
+def malformedEmptyDistModel : SwitchMdpModel :=
+  { canonicalSwitchModel with
+    discoveryDist := fun _ _ => [] }
+
+/-- Malformed Model (6f): super-stochastic discovery distribution (`distWeightSum = 20 ≠ 10`),
+    violating `modelWellFormed` even with a valid `ModelScope`. -/
+def malformedSuperStochasticModel : SwitchMdpModel :=
+  { canonicalSwitchModel with
+    discoveryDist := fun t st =>
+      match t, st with
+      | .incumbentM0, .frontierCold  => [(.clueObserved, 12), (.frontierCold, 8)]
+      | .incumbentM0, .clueObserved  => [(.championReady, 16), (.clueObserved, 4)]
+      | .incumbentM0, .championReady => [(.championReady, 20)]
+      | _, s => [(s, 20)] }
+
+/-- Negative Rejection (6e): Sub-stochastic `malformedEmptyDistModel` (`distWeightSum = 0 ≠ 10`)
+    on `(M0 → M1, obs=1, clueObserved, h=5)` collapses incumbent continuation so raw DP
+    satisfies `switch > continue`, yet BOTH `checkSwitchPrecondition` AND
+    `verifySwitchCertificate` fail closed (`false`) via `modelWellFormedB`. -/
+theorem neg_malformed_empty_dist_rejected :
+    let s : SearchState := { activeTool := .incumbentM0, obsBudget := 1, discoveryStage := .clueObserved }
+    ¬ modelWellFormed malformedEmptyDistModel ∧
+    utilitySwitchNowDP malformedEmptyDistModel s 5 .fastGreedyM1 >
+      utilityContinueIncumbentDP malformedEmptyDistModel s 5 ∧
+    checkSwitchPrecondition malformedEmptyDistModel s 5 .fastGreedyM1 = false ∧
+    verifySwitchCertificate malformedEmptyDistModel
+      (issueSwitchCertificate malformedEmptyDistModel s 5 .fastGreedyM1) = false := by
+  let s : SearchState := { activeTool := .incumbentM0, obsBudget := 1, discoveryStage := .clueObserved }
+  refine ⟨?_, by decide, by decide, by decide⟩
+  intro hwf
+  have hZero : distWeightSum (malformedEmptyDistModel.discoveryDist .incumbentM0 .clueObserved) = 10 :=
+    hwf.2.2.2.2 .incumbentM0 .clueObserved
+  exact absurd hZero (by decide)
+
+/-- Negative Rejection (6f): Super-stochastic `malformedSuperStochasticModel`
+    (`distWeightSum = 20 ≠ 10`) fails closed in BOTH `checkSwitchPrecondition` AND
+    `verifySwitchCertificate` via `modelWellFormedB` (even on a state where raw DP
+    satisfies `switch > continue`). -/
+theorem neg_malformed_super_stochastic_rejected :
+    let s : SearchState := { activeTool := .incumbentM0, obsBudget := 0, discoveryStage := .championReady }
+    ¬ modelWellFormed malformedSuperStochasticModel ∧
+    utilitySwitchNowDP malformedSuperStochasticModel s 3 .metaChampionM2 >
+      utilityContinueIncumbentDP malformedSuperStochasticModel s 3 ∧
+    checkSwitchPrecondition malformedSuperStochasticModel s 3 .metaChampionM2 = false ∧
+    verifySwitchCertificate malformedSuperStochasticModel
+      (issueSwitchCertificate malformedSuperStochasticModel s 3 .metaChampionM2) = false := by
+  let s : SearchState := { activeTool := .incumbentM0, obsBudget := 0, discoveryStage := .championReady }
+  refine ⟨?_, by decide, by decide, by decide⟩
+  intro hwf
+  have hTwenty : distWeightSum (malformedSuperStochasticModel.discoveryDist .incumbentM0 .clueObserved) = 10 :=
+    hwf.2.2.2.2 .incumbentM0 .clueObserved
+  exact absurd hTwenty (by decide)
 
 end WrelaTargets.Domains.SwitchUtility

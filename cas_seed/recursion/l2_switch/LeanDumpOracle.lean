@@ -130,11 +130,32 @@ def main : IO Unit := do
   let d1 ← IO.monoNanosNow
   let decisionNs := d1 - d0
 
+  -- Live malformed-model fail-closed checks (sub-stochastic 0 != 10 and super-stochastic 20 != 10)
+  let sClue : SearchState := { activeTool := .incumbentM0, obsBudget := 1, discoveryStage := .clueObserved }
+  let sReady : SearchState := { activeTool := .incumbentM0, obsBudget := 0, discoveryStage := .championReady }
+  let emptyPre := checkSwitchPrecondition malformedEmptyDistModel sClue 5 .fastGreedyM1
+  let emptyCert := verifySwitchCertificate malformedEmptyDistModel
+    (issueSwitchCertificate malformedEmptyDistModel sClue 5 .fastGreedyM1)
+  let superReadyPre := checkSwitchPrecondition malformedSuperStochasticModel sReady 3 .metaChampionM2
+  let superReadyCert := verifySwitchCertificate malformedSuperStochasticModel
+    (issueSwitchCertificate malformedSuperStochasticModel sReady 3 .metaChampionM2)
+  let superCluePre := checkSwitchPrecondition malformedSuperStochasticModel sClue 5 .fastGreedyM1
+  let superClueCert := verifySwitchCertificate malformedSuperStochasticModel
+    (issueSwitchCertificate malformedSuperStochasticModel sClue 5 .fastGreedyM1)
+
   let paybackScope := staticPaybackScope ⟨"exact_utility_units"⟩ 5
   IO.println "{"
   IO.println s!"  \"model_scope\": {scopeJson canonicalModelScope},"
   IO.println s!"  \"local_dominance_scope\": {scopeJson peepholeLocalDominanceCert.scope},"
   IO.println s!"  \"static_payback_scope\": {scopeJson paybackScope},"
+  IO.println "  \"malformed_model_checks\": {"
+  IO.println s!"    \"empty_dist_h5_m1_precondition\": {boolJson emptyPre},"
+  IO.println s!"    \"empty_dist_h5_m1_cert_verified\": {boolJson emptyCert},"
+  IO.println s!"    \"super_stochastic_h3_m2_precondition\": {boolJson superReadyPre},"
+  IO.println s!"    \"super_stochastic_h3_m2_cert_verified\": {boolJson superReadyCert},"
+  IO.println s!"    \"super_stochastic_h5_m1_precondition\": {boolJson superCluePre},"
+  IO.println s!"    \"super_stochastic_h5_m1_cert_verified\": {boolJson superClueCert}"
+  IO.println "  },"
   IO.println s!"  \"state_count\": 48,"
   IO.println s!"  \"horizon_count\": 7,"
   IO.println s!"  \"candidate_count\": 4,"
