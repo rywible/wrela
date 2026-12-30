@@ -1,0 +1,15 @@
+canonical
+pure min_u64(a : U64, b : U64) -> U64 {
+  dom true;
+  accept iff true;
+  ensure ((result <= a) && ((result <= b) && ((result == a) || (result == b))));
+  tie smallest;
+}
+deploy {
+  checker_version 1;
+  target wasm_int;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 64;
+  max_effects <= 0;
+  max_mem_bytes <= 2359296;
+  memory_mode private;
+}

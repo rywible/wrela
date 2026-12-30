@@ -1,0 +1,28 @@
+canonical
+transition funded_ledger {
+  state durable bal0 : U64 = 1000;
+  state durable bal1 : U64 = 500;
+  state durable bal2 : U64 = 250;
+  state durable bal3 : U64 = 100;
+  state durable bal4 : U64 = 50;
+  state durable bal5 : U64 = 50;
+  state durable bal6 : U64 = 25;
+  state durable bal7 : U64 = 25;
+  on transfer(src : U64, dst : U64, amt : U64) -> Result<U64, U64> {
+    dom true;
+    accept iff ((src < 8) && ((dst < 8) && ((src != dst) && if ((src == 0)) then ((amt <= bal0)) else (if ((src == 1)) then ((amt <= bal1)) else (if ((src == 2)) then ((amt <= bal2)) else (if ((src == 3)) then ((amt <= bal3)) else (if ((src == 4)) then ((amt <= bal4)) else (if ((src == 5)) then ((amt <= bal5)) else (if ((src == 6)) then ((amt <= bal6)) else ((amt <= bal7)))))))))));
+    changes only bal0, bal1, bal2, bal3, bal4, bal5, bal6, bal7;
+    emit transferred(src, dst, amt);
+    ensure ((result == amt) && ((next(bal0) == ((old(bal0) - if ((src == 0)) then (amt) else (0)) + if ((dst == 0)) then (amt) else (0))) && ((next(bal1) == ((old(bal1) - if ((src == 1)) then (amt) else (0)) + if ((dst == 1)) then (amt) else (0))) && ((next(bal2) == ((old(bal2) - if ((src == 2)) then (amt) else (0)) + if ((dst == 2)) then (amt) else (0))) && ((next(bal3) == ((old(bal3) - if ((src == 3)) then (amt) else (0)) + if ((dst == 3)) then (amt) else (0))) && ((next(bal4) == ((old(bal4) - if ((src == 4)) then (amt) else (0)) + if ((dst == 4)) then (amt) else (0))) && ((next(bal5) == ((old(bal5) - if ((src == 5)) then (amt) else (0)) + if ((dst == 5)) then (amt) else (0))) && ((next(bal6) == ((old(bal6) - if ((src == 6)) then (amt) else (0)) + if ((dst == 6)) then (amt) else (0))) && (next(bal7) == ((old(bal7) - if ((src == 7)) then (amt) else (0)) + if ((dst == 7)) then (amt) else (0)))))))))));
+  }
+  invariant ((((((((bal0 + bal1) + bal2) + bal3) + bal4) + bal5) + bal6) + bal7) == 2000);
+  conserve (((((((bal0 + bal1) + bal2) + bal3) + bal4) + bal5) + bal6) + bal7);
+}
+deploy {
+  checker_version 1;
+  target wasm_int;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 32768;
+  max_effects <= 1;
+  max_mem_bytes <= 2359296;
+  memory_mode private;
+}

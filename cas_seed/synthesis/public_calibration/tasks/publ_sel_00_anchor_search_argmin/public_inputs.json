@@ -1,0 +1,35 @@
+{
+  "task_id": "publ_sel_00_anchor_search_argmin",
+  "producer_task_id": "case_61b37daacc20",
+  "family": "selection_with_ties",
+  "kind": "pure",
+  "expected_targets": [
+    "rv64im",
+    "wasm_int"
+  ],
+  "public_inputs": [
+    {
+      "input": [
+        9,
+        3,
+        7,
+        3,
+        5
+      ]
+    },
+    {
+      "input": [
+        42
+      ]
+    },
+    {
+      "input": [
+        100,
+        50,
+        25,
+        25,
+        25
+      ]
+    }
+  ]
+}

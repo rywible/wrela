@@ -1,0 +1,33 @@
+{
+  "task_id": "publ_sel_03_bounded_threshold_first_or_last",
+  "producer_task_id": "case_4e60b28ab787",
+  "family": "selection_with_ties",
+  "kind": "pure",
+  "expected_targets": [
+    "rv64im",
+    "wasm_int"
+  ],
+  "public_inputs": [
+    {
+      "input": [
+        5,
+        10,
+        10,
+        3
+      ],
+      "args": [
+        10
+      ]
+    },
+    {
+      "input": [
+        1,
+        2,
+        3
+      ],
+      "args": [
+        619
+      ]
+    }
+  ]
+}

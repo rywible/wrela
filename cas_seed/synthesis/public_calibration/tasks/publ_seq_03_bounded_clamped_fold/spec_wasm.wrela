@@ -1,0 +1,15 @@
+canonical
+pure contract_94fe647d9d(samples : Seq<U64>[0..40]) -> U64 {
+  dom true;
+  accept iff true;
+  ensure ((result == sum (i in 0..len(samples): if ((samples[i] < 14)) then (14) else (if ((samples[i] > 87)) then (87) else (samples[i])))) && (result <= (len(samples) * 87)));
+  tie unique;
+}
+deploy {
+  checker_version 1;
+  target wasm_int;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 131072;
+  max_effects <= 0;
+  max_mem_bytes <= 2359296;
+  memory_mode private;
+}

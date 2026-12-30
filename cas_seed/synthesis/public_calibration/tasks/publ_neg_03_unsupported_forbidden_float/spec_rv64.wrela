@@ -1,0 +1,15 @@
+canonical
+pure contract_312cdb2c87(a : U64) -> U64 {
+  dom (a <= 100);
+  accept iff true;
+  ensure (result == 3.14);
+  tie smallest;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64;
+  max_effects <= 0;
+  max_mem_bytes <= 4096;
+  memory_mode private;
+}

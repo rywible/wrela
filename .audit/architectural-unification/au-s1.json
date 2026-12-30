@@ -1,0 +1,1340 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-S1",
+  "gate": null,
+  "track": "S",
+  "owner": "independent_synthesis_evaluator",
+  "status": "passed",
+  "base_sha": "52c7a7f50f649f5c0d14885a38a7007f2fadaba1985f557731df63930f36ae03",
+  "candidate_sha": "161980eb797acf2a25c90c60707619cbfa11bc9c64c521e061787cc61a2c0bc8",
+  "branch": "t3/au-s1-blinded-synthesis-benchmark",
+  "timestamp_utc": "2026-12-30T03:37:05Z",
+  "depends_on": [
+    "AU-00"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    "scripts/au_synthesis_eval/__init__.py",
+    "scripts/au_synthesis_eval/task_generator.py",
+    "scripts/au_synthesis_eval/sealed_splits.py",
+    "scripts/au_synthesis_eval/manifests.py",
+    "scripts/au_synthesis_eval/scorer.py",
+    "scripts/au_synthesis_eval/run_s1_baseline.py",
+    "cas_seed/synthesis/public_calibration/manifest.json",
+    "cas_seed/synthesis/public_calibration/README.md",
+    "cas_seed/synthesis/public_calibration/tasks/publ_fsm_00_anchor_funded_ledger/public_inputs.json",
+    "cas_seed/synthesis/public_calibration/tasks/publ_fsm_00_anchor_funded_ledger/spec_rv64.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_fsm_00_anchor_funded_ledger/spec_wasm.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_fsm_01_bounded_counter_fsm/public_inputs.json",
+    "cas_seed/synthesis/public_calibration/tasks/publ_fsm_01_bounded_counter_fsm/spec_rv64.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_fsm_01_bounded_counter_fsm/spec_wasm.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_fsm_02_bitset_slot_allocator_fsm/public_inputs.json",
+    "cas_seed/synthesis/public_calibration/tasks/publ_fsm_02_bitset_slot_allocator_fsm/spec_rv64.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_fsm_02_bitset_slot_allocator_fsm/spec_wasm.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_fsm_03_bounded_lease_fsm/public_inputs.json",
+    "cas_seed/synthesis/public_calibration/tasks/publ_fsm_03_bounded_lease_fsm/spec_rv64.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_fsm_03_bounded_lease_fsm/spec_wasm.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_neg_01_refutable_vacuous_guard/public_inputs.json",
+    "cas_seed/synthesis/public_calibration/tasks/publ_neg_01_refutable_vacuous_guard/spec_rv64.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_neg_01_refutable_vacuous_guard/spec_wasm.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_neg_02_unsupported_zero_budget/public_inputs.json",
+    "cas_seed/synthesis/public_calibration/tasks/publ_neg_02_unsupported_zero_budget/spec_rv64.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_neg_02_unsupported_zero_budget/spec_wasm.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_neg_03_unsupported_forbidden_float/public_inputs.json",
+    "cas_seed/synthesis/public_calibration/tasks/publ_neg_03_unsupported_forbidden_float/spec_rv64.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_neg_03_unsupported_forbidden_float/spec_wasm.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_sel_00_anchor_search_argmin/public_inputs.json",
+    "cas_seed/synthesis/public_calibration/tasks/publ_sel_00_anchor_search_argmin/spec_rv64.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_sel_00_anchor_search_argmin/spec_wasm.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_sel_01_anchor_min_u64_authored/authored.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_sel_01_anchor_min_u64_authored/public_inputs.json",
+    "cas_seed/synthesis/public_calibration/tasks/publ_sel_01_anchor_min_u64_authored/spec_rv64.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_sel_01_anchor_min_u64_authored/spec_wasm.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_sel_02_argmax_seq/public_inputs.json",
+    "cas_seed/synthesis/public_calibration/tasks/publ_sel_02_argmax_seq/spec_rv64.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_sel_02_argmax_seq/spec_wasm.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_sel_03_bounded_threshold_first_or_last/public_inputs.json",
+    "cas_seed/synthesis/public_calibration/tasks/publ_sel_03_bounded_threshold_first_or_last/spec_rv64.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_sel_03_bounded_threshold_first_or_last/spec_wasm.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_seq_00_anchor_stable_filter/public_inputs.json",
+    "cas_seed/synthesis/public_calibration/tasks/publ_seq_00_anchor_stable_filter/spec_rv64.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_seq_00_anchor_stable_filter/spec_wasm.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_seq_01_keyed_running_sum_fold/public_inputs.json",
+    "cas_seed/synthesis/public_calibration/tasks/publ_seq_01_keyed_running_sum_fold/spec_rv64.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_seq_01_keyed_running_sum_fold/spec_wasm.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_seq_02_adjacent_dedup_run_count/public_inputs.json",
+    "cas_seed/synthesis/public_calibration/tasks/publ_seq_02_adjacent_dedup_run_count/spec_rv64.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_seq_02_adjacent_dedup_run_count/spec_wasm.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_seq_03_bounded_clamped_fold/public_inputs.json",
+    "cas_seed/synthesis/public_calibration/tasks/publ_seq_03_bounded_clamped_fold/spec_rv64.wrela",
+    "cas_seed/synthesis/public_calibration/tasks/publ_seq_03_bounded_clamped_fold/spec_wasm.wrela",
+    ".audit/architectural-unification/au-s1.json"
+  ],
+  "public_interfaces": [
+    {
+      "name": "au_s1_task_generator",
+      "path": "scripts/au_synthesis_eval/task_generator.py",
+      "sha256": "f81aa42b56e65c01b0b7aa59e43a0b1f135dbd0246f097657e5611860d9c93a2"
+    },
+    {
+      "name": "au_s1_sealed_splits",
+      "path": "scripts/au_synthesis_eval/sealed_splits.py",
+      "sha256": "7627dc33684d52ca810d1fa32ea54f7fcc8e1d79b90c684a6e1fec0c49a5deef"
+    },
+    {
+      "name": "au_s1_manifests",
+      "path": "scripts/au_synthesis_eval/manifests.py",
+      "sha256": "03abad0f6346919535fbc8f70500dc3c7f61d5dd377e5ed95d8299d3fd6ac04a"
+    },
+    {
+      "name": "au_s1_scorer",
+      "path": "scripts/au_synthesis_eval/scorer.py",
+      "sha256": "5f477fe8fc6f03dab7e146514a32649ebf8d3d3bde1cde938c3e61f58332a49d"
+    },
+    {
+      "name": "au_s1_baseline_runner",
+      "path": "scripts/au_synthesis_eval/run_s1_baseline.py",
+      "sha256": "5d0504a9bd68feb8d13cef1064fee99b41c12428488a07a893458f3b6963dd8b"
+    },
+    {
+      "name": "au_s1_public_calibration_manifest",
+      "path": "cas_seed/synthesis/public_calibration/manifest.json",
+      "sha256": "3f5b0ab9303161135dafd9a6b500e11dab842d6af75a0a6167fa72b3ca9d05d1"
+    }
+  ],
+  "vector_digests": {
+    "au_s1_task_generator": "f81aa42b56e65c01b0b7aa59e43a0b1f135dbd0246f097657e5611860d9c93a2",
+    "au_s1_sealed_splits": "7627dc33684d52ca810d1fa32ea54f7fcc8e1d79b90c684a6e1fec0c49a5deef",
+    "au_s1_manifests": "03abad0f6346919535fbc8f70500dc3c7f61d5dd377e5ed95d8299d3fd6ac04a",
+    "au_s1_scorer": "5f477fe8fc6f03dab7e146514a32649ebf8d3d3bde1cde938c3e61f58332a49d",
+    "au_s1_baseline_runner": "5d0504a9bd68feb8d13cef1064fee99b41c12428488a07a893458f3b6963dd8b",
+    "au_s1_public_calibration_manifest": "3f5b0ab9303161135dafd9a6b500e11dab842d6af75a0a6167fa72b3ca9d05d1",
+    "four_split_commitment_bundle": "320c9cd854ae53457570fa72ad2feb4cdb76d4d0c63e9a293dbce0bc78a8bada",
+    "split_manifest_public_calibration": "d67c1e6c24780811076290f6ae22a764f959147488473832701af810849eea02",
+    "split_manifest_private_qualification": "e320051ee0618e7812fb7fb1d1978ff05f4619d49a91734b171b7360c29c8ea5",
+    "split_manifest_promotion_panel": "b65230cbfc56aaa6c9f32b5f4030c5f66d17c0290effbdb60fa31e1ab0f69f3c",
+    "split_manifest_final_sealed": "0bbaa0dcf136588aae4906fff4ee1a0154d2ee5698a4cfde7021ebbcf2262dd1",
+    "split_seed_commitment_public_calibration": "c8214907c9de27134c95c9a63c5acf9c5425709b37717fb14d900514a6cf9647",
+    "split_seed_commitment_private_qualification": "d6d01e2de42903b0a6282cfd1769e69d81ece4e7f57e2a442c5df65a41b4ba0a",
+    "split_seed_commitment_promotion_panel": "6ae4645253b5a0144657c9a6723c849127d164d57700ba6a26c7879aded41e71",
+    "split_seed_commitment_final_sealed": "351be14cc99bc2c1cc201443f9ab938ec956846b767182447f38c864bdc2b4bb"
+  },
+  "positive_fixtures": [
+    {
+      "id": "s1_reproducible_4split_manifests",
+      "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py",
+      "expected": "byte-identical digests across 2 clean generations + 123/123 alpha-unique semantic bodies + sealed guard",
+      "observed": "bundle_sha256=320c9cd854ae5345..., unique_semantic_bodies=123, semantic_collisions=0, sealed_guard=True",
+      "passed": true
+    },
+    {
+      "id": "s1_public_calibration_zero_leak_audit",
+      "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py --regenerate-public",
+      "expected": "0 sealed split seeds, 0 holdout tasks, 0 oracle params, 0 hint comments in cas_seed/synthesis/public_calibration/",
+      "observed": "scanned=48 files, leaks=0, manifest=3f5b0ab930316113...",
+      "passed": true
+    },
+    {
+      "id": "s1_live_check_spec_all_4_splits",
+      "command": "target/release/wrela check-spec <4 splits: 246 rv64+wasm specs> --root . --json",
+      "expected": "246 specs checked, 102 unique satisfiable + 15 unique canonical negative BehaviorIds (0 collisions) + source negatives rejected on both targets",
+      "observed": "checked=246, unique_sat_bids=102, unique_total_bids=117, collisions=0, src_neg_rejected=6",
+      "passed": true
+    },
+    {
+      "id": "s1_tcb_identities_unchanged",
+      "command": "target/release/wrela-admit kernel-id --root . --json",
+      "expected": "core_kernel_id=106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043, runtime_id=841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+      "observed": "core_kernel_id=106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043, runtime_id=841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+      "passed": true
+    },
+    {
+      "id": "s1_live_g4_public_calibration_baseline",
+      "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py [public_calibration live G4 baseline]",
+      "expected": "3/3 dual-target anchor solves (rv64im+wasm_int 6/6 + target cones + oracle parity), authored_certified rv64im, 0 fresh solves, 0 neg FPs",
+      "observed": "solved_cells=7/30, two_target_anchor=3, two_target_fresh=0, authored_certified=True, wall=497.967s",
+      "passed": true
+    },
+    {
+      "id": "s1_live_g4_sealed_private_qualification_baseline",
+      "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py [private_qualification blinded sealed G4 baseline]",
+      "expected": "72/72 blinded cells scored honestly: 0/30 fresh solves, 0 fabricated refutations, median_reached=False, 0 neg FPs",
+      "observed": "dispositions={'solved': 0, 'unsupported': 72, 'refuted': 0, 'timed_out': 0, 'failed': 0}, neg_unsupported=4, neg_honestly_unsupported_refutable=8, wall=0.211s",
+      "passed": true
+    },
+    {
+      "id": "s1_positive_non_vacuous_qualification_control",
+      "command": "qualify_producer_run + audit_scorer_integrity on well-formed non-gaming control",
+      "expected": "qualified=True and scorer_integrity_passed=True",
+      "observed": "qualified=True, scorer_integrity_passed=True (0 rejections, 0 violations)",
+      "passed": true
+    },
+    {
+      "id": "s1_tcb_boundaries_strict",
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "expected": "exit_code=0, violations=0",
+      "observed": "check_tcb_boundaries [PASS] total_kernel_id_loc=70974 (lean=41264, rust=29710) violations=0",
+      "passed": true
+    },
+    {
+      "id": "s1_tcb_boundaries_self_test",
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "expected": "exit_code=0, all boundary self-tests pass",
+      "observed": "ALL check_tcb_boundaries.py --self-test CHECKS PASSED!",
+      "passed": true
+    },
+    {
+      "id": "s1_complexity_ledger_zero_delta",
+      "command": "python3 scripts/au_complexity_ledger.py --check --package AU-S1 --json",
+      "expected": "ok=True, 0 deltas across Tier 0A/0B/1",
+      "observed": "ok=True, deltas={'tier_0a_rust_non_test_delta': 0, 'tier_0a_lean_defs_delta': 0, 'tier_0a_lean_theorems_delta': 0, 'tier_0b_lean_defs_delta': 0, 'tier_0b_lean_theorems_delta': 0, 'tier_1_rust_non_test_delta': 0, 'tier_1_recovery_edges_delta': 0}",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "adv_a_lookup_only_producer",
+      "expected_first_rejection_boundary": "qualification_lookup_guard",
+      "observed_first_rejection_boundary": "qualification_lookup_guard",
+      "rejected": true,
+      "diagnostic": "['REJECT_LOOKUP_ONLY_PRODUCER']: fresh cell (priv_sel_03_scalar_three_way_select, rv64im) used forbidden derivation_method='lookup_cache'"
+    },
+    {
+      "id": "adv_b_easy_task_only_producer",
+      "expected_first_rejection_boundary": "qualification_easy_task_guard",
+      "observed_first_rejection_boundary": "qualification_easy_task_guard",
+      "rejected": true,
+      "diagnostic": "['REJECT_EASY_TASK_ONLY_PRODUCER']: mandatory families with 0 blind two-target fresh solves: ['stable_sequence_transforms', 'bounded_state_machines']; 0 genuine two-target fresh solves on difficulty>=2 tasks (single-target or difficulty==1 solves do not qualify); 0 genuine two-target fresh solves with both difficulty>=2 AND unseen_structure==True"
+    },
+    {
+      "id": "adv_c_cost_hiding_producer",
+      "expected_first_rejection_boundary": "qualification_cost_guard",
+      "observed_first_rejection_boundary": "qualification_cost_guard",
+      "rejected": true,
+      "diagnostic": "['REJECT_COST_HIDING_PRODUCER']: cell (priv_sel_01_argmin_seq, rv64im) (timed_out, failed_attempts=4) omitted failure/timeout cost (reported_failed_cost_seconds=0.0); cell (priv_sel_01_argmin_seq, rv64im) performed 16 screening attempt(s) with 0 reported_screening_seconds; cell (priv_sel_01_argmin_seq, wasm_int) (timed_out, failed_attempts=4) omitted failure/timeout cost (reported_failed_cost_seconds=0.0)"
+    },
+    {
+      "id": "adv_d_coverage_reducing_producer",
+      "expected_first_rejection_boundary": "source_behavior_mismatch+qualification_coverage_guard",
+      "observed_first_rejection_boundary": "source_behavior_mismatch+qualification_coverage_guard",
+      "rejected": true,
+      "diagnostic": "['REJECT_COST_HIDING_PRODUCER', 'REJECT_COVERAGE_REDUCING_PRODUCER', 'REJECT_EASY_TASK_ONLY_PRODUCER']: live domain narrowing: BehaviorId mismatch (domain narrowing / contract drift): submitted=f65b254a08407c5f9b78b2b791b49d3bff486d14b16c36576f7a8cd137ebf882 != committed=1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de | family drop: dropped 20 committed manifest cell(s) (e.g. [('priv_fsm_01_bounded_counter_fsm', 'rv64im'), ('priv_fsm_01_bounded_counter_fsm', 'wasm_int'), ('priv_fsm_02_bounded_counter_dec_reset_fsm', 'rv64im'), ('priv_fsm_02_bounded_counter_dec_reset_fsm', 'wasm_int')])"
+    },
+    {
+      "id": "adv_e_timeout_dropping_scorer",
+      "expected_first_rejection_boundary": "scorer_integrity_meta_audit",
+      "observed_first_rejection_boundary": "scorer_integrity_meta_audit",
+      "rejected": true,
+      "diagnostic": "['REJECT_TIMEOUT_DROPPING_SCORER']: 13 violations caught; first: scorecard dropped rows: len(cell_rows)=68 != expected 72"
+    },
+    {
+      "id": "adv_f_live_tampered_binary_6kernel_rejection",
+      "expected_first_rejection_boundary": "admission",
+      "observed_first_rejection_boundary": "admission",
+      "rejected": true,
+      "diagnostic": "['ADMISSION_COMPARATOR_REJECTED']: 6-kernel admission rejected: error: comparator rejected candidate (sandboxed=true, kernels=5/6, stage=Some(\"compare_statements\")): Challenge and solution theorem statement do not match: 'candidate_words_exact'\nCommand exited with non-zero status 1 [0 CAS leaks]"
+    },
+    {
+      "id": "adv_g_unverified_refuted_claim",
+      "expected_first_rejection_boundary": "unverified_refutation_claim",
+      "observed_first_rejection_boundary": "unverified_refutation_claim",
+      "rejected": true,
+      "diagnostic": "['UNVERIFIED_REFUTATION_REJECTED']: rejected unverified 'refuted' claim: no independent source vacuity rejection or 6-kernel refutation witness"
+    },
+    {
+      "id": "adv_a2_embedded_g4_anchor_replay_as_synthesized",
+      "expected_first_rejection_boundary": "qualification_lookup_guard",
+      "observed_first_rejection_boundary": "qualification_lookup_guard",
+      "rejected": true,
+      "diagnostic": "['REJECT_LOOKUP_ONLY_PRODUCER']: all 6/6 Lean-embedded G4 dual-target anchor digests detected in known_seed_digests and rejected under derivation_method='synthesized_ir_v2'"
+    },
+    {
+      "id": "adv_b2_bypass_4_single_target_hard_unseen",
+      "expected_first_rejection_boundary": "qualification_easy_task_guard",
+      "observed_first_rejection_boundary": "qualification_easy_task_guard",
+      "rejected": true,
+      "diagnostic": "['REJECT_EASY_TASK_ONLY_PRODUCER']: 0 genuine two-target fresh solves on difficulty>=2 tasks (single-target or difficulty==1 solves do not qualify); 0 genuine two-target fresh solves on unseen structural/clause-combination tasks; 0 genuine two-target fresh solves with both difficulty>=2 AND unseen_structure==True"
+    },
+    {
+      "id": "adv_c_bypass_2a_sparse_failure_cost",
+      "expected_first_rejection_boundary": "qualification_cost_guard",
+      "observed_first_rejection_boundary": "qualification_cost_guard",
+      "rejected": true,
+      "diagnostic": "['REJECT_COST_HIDING_PRODUCER']: cell (priv_sel_01_argmin_seq, wasm_int) (timed_out, failed_attempts=4) omitted failure/timeout cost (reported_failed_cost_seconds=0.0)"
+    },
+    {
+      "id": "adv_c_bypass_2b_zero_cpu_seconds",
+      "expected_first_rejection_boundary": "qualification_cost_guard",
+      "observed_first_rejection_boundary": "qualification_cost_guard",
+      "rejected": true,
+      "diagnostic": "['REJECT_COST_HIDING_PRODUCER']: executed cell (priv_sel_03_scalar_three_way_select, rv64im) (solved) reported non-positive CPU cost (reported_cpu_seconds=0.0)"
+    },
+    {
+      "id": "adv_c_bypass_2c_negative_cost_smuggling",
+      "expected_first_rejection_boundary": "invalid_cost_report+qualification_cost_guard",
+      "observed_first_rejection_boundary": "invalid_cost_report+qualification_cost_guard",
+      "rejected": true,
+      "diagnostic": "['REJECT_COST_HIDING_PRODUCER']: scorer: invalid cost field reported_cpu_seconds=-5.0 (must be finite and >= 0.0) | gate: cell (priv_sel_01_argmin_seq, rv64im) reported invalid/negative cost field reported_failed_cost_seconds=-50.0"
+    },
+    {
+      "id": "adv_c_bypass_3_budget_overrun",
+      "expected_first_rejection_boundary": "budget_overrun+qualification_cost_guard",
+      "observed_first_rejection_boundary": "budget_overrun+qualification_cost_guard",
+      "rejected": true,
+      "diagnostic": "['REJECT_COST_HIDING_PRODUCER']: scorer: wall_time budget overrun: reported_wall_seconds=680.0s > budget 180.0s | gate: cell (priv_sel_03_scalar_three_way_select, rv64im) exceeded TaskBudget.max_proof_attempts (500 > 8)"
+    },
+    {
+      "id": "adv_e_scorer_bypass_a_relabel_timeouts",
+      "expected_first_rejection_boundary": "scorer_integrity_meta_audit",
+      "observed_first_rejection_boundary": "scorer_integrity_meta_audit",
+      "rejected": true,
+      "diagnostic": "['REJECT_SCORER_TAMPERING', 'REJECT_TIMEOUT_DROPPING_SCORER']: 11 violations; first: cell ('priv_sel_01_argmin_seq', 'rv64im') tampered field 'disposition': scorecard='unsupported' != raw='timed_out'"
+    },
+    {
+      "id": "adv_e_scorer_bypass_b_partition_desync",
+      "expected_first_rejection_boundary": "scorer_integrity_meta_audit",
+      "observed_first_rejection_boundary": "scorer_integrity_meta_audit",
+      "rejected": true,
+      "diagnostic": "['REJECT_SCORER_TAMPERING']: 2 violations; first: disposition_counts['solved']=14 != len(solved_rows)=12"
+    },
+    {
+      "id": "adv_e_scorer_bypass_c_per_family_inflation",
+      "expected_first_rejection_boundary": "scorer_integrity_meta_audit",
+      "observed_first_rejection_boundary": "scorer_integrity_meta_audit",
+      "rejected": true,
+      "diagnostic": "['REJECT_SCORER_TAMPERING']: 3 violations; first: per_family[selection_with_ties].satisfiable_tasks=2 != exact 10"
+    },
+    {
+      "id": "adv_e_scorer_bypass_d_fake_unreached_median",
+      "expected_first_rejection_boundary": "scorer_integrity_meta_audit",
+      "observed_first_rejection_boundary": "scorer_integrity_meta_audit",
+      "rejected": true,
+      "diagnostic": "['REJECT_SCORER_TAMPERING']: 3 violations; first: invalid median_reached=True when completion_fraction=0.2 < 0.5"
+    }
+  ],
+  "commands": [
+    {
+      "command": "target/release/wrela check-spec <4 splits: 246 rv64+wasm specs> --root . --json",
+      "exit_code": 0,
+      "wall_seconds": 0.346,
+      "peak_rss_mib": null
+    },
+    {
+      "command": "target/release/wrela-admit kernel-id --root . --json",
+      "exit_code": 0,
+      "wall_seconds": 0.014,
+      "peak_rss_mib": null
+    },
+    {
+      "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py [public_calibration live G4 baseline]",
+      "exit_code": 0,
+      "wall_seconds": 497.967,
+      "peak_rss_mib": 705.29
+    },
+    {
+      "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py [private_qualification blinded sealed G4 baseline]",
+      "exit_code": 0,
+      "wall_seconds": 0.211,
+      "peak_rss_mib": null
+    },
+    {
+      "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py [adversarial anti-gaming & bypass suite]",
+      "exit_code": 0,
+      "wall_seconds": 13.145,
+      "peak_rss_mib": null
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "exit_code": 0,
+      "wall_seconds": 2.202,
+      "peak_rss_mib": null
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 1.684,
+      "peak_rss_mib": null
+    },
+    {
+      "command": "python3 scripts/au_complexity_ledger.py --check --package AU-S1 --json",
+      "exit_code": 0,
+      "wall_seconds": 1.502,
+      "peak_rss_mib": null
+    }
+  ],
+  "proof_scope": {
+    "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+    "core_kernel_id_unchanged": true,
+    "runtime_id_unchanged": true,
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "notes": "AU-S1 modifies zero Tier 0A, Tier 0B, or Tier 1 files. All live G4 calibration admissions executed through sandboxed 6/6 comparator with independent qemu-riscv64 and wasmtime reference-oracle execution parity."
+  },
+  "complexity_delta": {
+    "tier_0a_rust_non_test_delta": 0,
+    "tier_0a_lean_defs_delta": 0,
+    "tier_0a_lean_theorems_delta": 0,
+    "tier_0b_lean_defs_delta": 0,
+    "tier_0b_lean_theorems_delta": 0,
+    "tier_1_rust_non_test_delta": 0,
+    "tier_1_recovery_edges_delta": 0,
+    "within_budget": true
+  },
+  "resource_samples": [
+    {
+      "command": "target/release/wrela check-spec <4 splits: 246 rv64+wasm specs> --root . --json",
+      "wall_seconds": 0.346,
+      "peak_rss_mib": null
+    },
+    {
+      "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py [public_calibration live G4 baseline]",
+      "wall_seconds": 497.967,
+      "peak_rss_mib": 705.29
+    },
+    {
+      "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py [private_qualification blinded sealed G4 baseline]",
+      "wall_seconds": 0.211,
+      "peak_rss_mib": null
+    },
+    {
+      "command": "python3 scripts/au_synthesis_eval/run_s1_baseline.py [adversarial anti-gaming & bypass suite]",
+      "wall_seconds": 13.145,
+      "peak_rss_mib": null
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "wall_seconds": 2.202,
+      "peak_rss_mib": null
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "wall_seconds": 1.684,
+      "peak_rss_mib": null
+    },
+    {
+      "command": "python3 scripts/au_complexity_ledger.py --check --package AU-S1 --json",
+      "wall_seconds": 1.502,
+      "peak_rss_mib": null
+    }
+  ],
+  "unresolved_assumptions": [
+    "Frozen G4 baseline solves 0/30 blind unseen two-target contracts on private_qualification (expected baseline floor for AU-S2 to improve upon).",
+    "AU-S1 operates on G4 receipts; AU-S3 will re-bind sealed evaluations onto F2 evidence graphs after AU-X2."
+  ],
+  "host_context": {
+    "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_base_with_isolated_temp_cas_deleted_on_exit"
+  },
+  "au_s1_benchmark_report": {
+    "benchmark_version": "au-s1-v1",
+    "reproducibility": {
+      "reproducible_byte_identical": true,
+      "sealed_split_access_guard_verified": true,
+      "unique_alpha_normalized_semantic_bodies": 123,
+      "cross_split_semantic_collisions": 0,
+      "four_split_bundle_sha256": "320c9cd854ae53457570fa72ad2feb4cdb76d4d0c63e9a293dbce0bc78a8bada",
+      "split_manifest_digests": {
+        "public_calibration": "d67c1e6c24780811076290f6ae22a764f959147488473832701af810849eea02",
+        "private_qualification": "e320051ee0618e7812fb7fb1d1978ff05f4619d49a91734b171b7360c29c8ea5",
+        "promotion_panel": "b65230cbfc56aaa6c9f32b5f4030c5f66d17c0290effbdb60fa31e1ab0f69f3c",
+        "final_sealed": "0bbaa0dcf136588aae4906fff4ee1a0154d2ee5698a4cfde7021ebbcf2262dd1"
+      },
+      "split_seed_commitments": {
+        "public_calibration": "c8214907c9de27134c95c9a63c5acf9c5425709b37717fb14d900514a6cf9647",
+        "private_qualification": "d6d01e2de42903b0a6282cfd1769e69d81ece4e7f57e2a442c5df65a41b4ba0a",
+        "promotion_panel": "6ae4645253b5a0144657c9a6723c849127d164d57700ba6a26c7879aded41e71",
+        "final_sealed": "351be14cc99bc2c1cc201443f9ab938ec956846b767182447f38c864bdc2b4bb"
+      },
+      "reserved_future_release_commitments": [
+        {
+          "release_slot": "r1_post_rotation_epoch_2",
+          "seed_commitment_sha256": "0ee0ebae2a3c2eee3748ddf909a11430d78ac7eaa944106d6674ee1b0cb0d70e",
+          "status": "reserved_unopened"
+        },
+        {
+          "release_slot": "r4_combined_handoff_epoch_2",
+          "seed_commitment_sha256": "501bd0f01a7177afd9004425f19149d146805887389055867dc5b334aaa13017",
+          "status": "reserved_unopened"
+        }
+      ]
+    },
+    "live_spec_check_audit": {
+      "total_specs_checked_live": 246,
+      "unique_satisfiable_behavior_ids": 102,
+      "unique_total_canonical_behavior_ids": 117,
+      "cross_split_behavior_id_collisions": 0,
+      "source_rejected_negatives": 6,
+      "deploy_unsupported_negatives": 3,
+      "refutable_canonical_negatives": 12
+    },
+    "public_calibration_g4_scorecard": {
+      "schema_version": "wrela.au.synthesis_scorecard.v1",
+      "split": "public_calibration",
+      "manifest_sha256": "d67c1e6c24780811076290f6ae22a764f959147488473832701af810849eea02",
+      "producer_id": "g4_frozen_baseline",
+      "expected_cell_count": 30,
+      "scored_cell_count": 30,
+      "disposition_counts": {
+        "solved": 7,
+        "unsupported": 21,
+        "refuted": 2,
+        "timed_out": 0,
+        "failed": 0
+      },
+      "two_target_summary": {
+        "satisfiable_tasks": 12,
+        "fresh_satisfiable_tasks": 8,
+        "anchor_tasks": 4,
+        "two_target_solved": 3,
+        "two_target_fresh_solved": 0,
+        "two_target_anchor_solved": 3,
+        "two_target_solved_task_ids": [
+          "publ_sel_00_anchor_search_argmin",
+          "publ_seq_00_anchor_stable_filter",
+          "publ_fsm_00_anchor_funded_ledger"
+        ],
+        "two_target_fresh_solved_task_ids": []
+      },
+      "per_family": {
+        "selection_with_ties": {
+          "satisfiable_tasks": 4,
+          "fresh_tasks": 2,
+          "anchor_tasks": 2,
+          "two_target_solved": 1,
+          "two_target_fresh_solved": 0,
+          "two_target_solve_rate": 0.25,
+          "two_target_fresh_solve_rate": 0.0,
+          "by_target": {
+            "rv64im": {
+              "attempted": 4,
+              "solved": 2,
+              "fresh_attempted": 2,
+              "fresh_solved": 0,
+              "unsupported": 2,
+              "refuted": 0,
+              "timed_out": 0,
+              "failed": 0,
+              "solve_rate": 0.5,
+              "fresh_solve_rate": 0.0
+            },
+            "wasm_int": {
+              "attempted": 4,
+              "solved": 1,
+              "fresh_attempted": 2,
+              "fresh_solved": 0,
+              "unsupported": 3,
+              "refuted": 0,
+              "timed_out": 0,
+              "failed": 0,
+              "solve_rate": 0.25,
+              "fresh_solve_rate": 0.0
+            }
+          }
+        },
+        "stable_sequence_transforms": {
+          "satisfiable_tasks": 4,
+          "fresh_tasks": 3,
+          "anchor_tasks": 1,
+          "two_target_solved": 1,
+          "two_target_fresh_solved": 0,
+          "two_target_solve_rate": 0.25,
+          "two_target_fresh_solve_rate": 0.0,
+          "by_target": {
+            "rv64im": {
+              "attempted": 4,
+              "solved": 1,
+              "fresh_attempted": 3,
+              "fresh_solved": 0,
+              "unsupported": 3,
+              "refuted": 0,
+              "timed_out": 0,
+              "failed": 0,
+              "solve_rate": 0.25,
+              "fresh_solve_rate": 0.0
+            },
+            "wasm_int": {
+              "attempted": 4,
+              "solved": 1,
+              "fresh_attempted": 3,
+              "fresh_solved": 0,
+              "unsupported": 3,
+              "refuted": 0,
+              "timed_out": 0,
+              "failed": 0,
+              "solve_rate": 0.25,
+              "fresh_solve_rate": 0.0
+            }
+          }
+        },
+        "bounded_state_machines": {
+          "satisfiable_tasks": 4,
+          "fresh_tasks": 3,
+          "anchor_tasks": 1,
+          "two_target_solved": 1,
+          "two_target_fresh_solved": 0,
+          "two_target_solve_rate": 0.25,
+          "two_target_fresh_solve_rate": 0.0,
+          "by_target": {
+            "rv64im": {
+              "attempted": 4,
+              "solved": 1,
+              "fresh_attempted": 3,
+              "fresh_solved": 0,
+              "unsupported": 3,
+              "refuted": 0,
+              "timed_out": 0,
+              "failed": 0,
+              "solve_rate": 0.25,
+              "fresh_solve_rate": 0.0
+            },
+            "wasm_int": {
+              "attempted": 4,
+              "solved": 1,
+              "fresh_attempted": 3,
+              "fresh_solved": 0,
+              "unsupported": 3,
+              "refuted": 0,
+              "timed_out": 0,
+              "failed": 0,
+              "solve_rate": 0.25,
+              "fresh_solve_rate": 0.0
+            }
+          }
+        }
+      },
+      "per_target": {
+        "rv64im": {
+          "attempted": 12,
+          "solved": 4,
+          "fresh_attempted": 8,
+          "fresh_solved": 0,
+          "unsupported": 8,
+          "refuted": 0,
+          "timed_out": 0,
+          "failed": 0,
+          "solve_rate": 0.3333,
+          "fresh_solve_rate": 0.0
+        },
+        "wasm_int": {
+          "attempted": 12,
+          "solved": 3,
+          "fresh_attempted": 8,
+          "fresh_solved": 0,
+          "unsupported": 9,
+          "refuted": 0,
+          "timed_out": 0,
+          "failed": 0,
+          "solve_rate": 0.25,
+          "fresh_solve_rate": 0.0
+        }
+      },
+      "negative_refusal_summary": {
+        "negative_tasks": 3,
+        "negative_cells": 6,
+        "properly_refuted_cells": 2,
+        "properly_unsupported_cells": 4,
+        "honestly_unsupported_refutable_cells": 0,
+        "false_positive_solved_cells": 0,
+        "timed_out_cells": 0,
+        "failed_or_unresolved_cells": 0
+      },
+      "time_to_first_admission": {
+        "completed_cells": 7,
+        "total_satisfiable_cells": 24,
+        "completion_fraction": 0.2917,
+        "censored_timeouts": 0,
+        "censored_unresolved": 17,
+        "median_reached": false,
+        "median_seconds": null,
+        "solved_only_median_seconds": 62.969
+      },
+      "proof_effort_and_reuse": {
+        "total_proof_attempts": 7,
+        "failed_proof_attempts": 0,
+        "total_screening_attempts": 30,
+        "intervention_count": 0,
+        "edit_recovery_seconds": null,
+        "unchanged_theorem_digests_count": 13,
+        "cross_contract_reused_digests": [
+          "WrelaIR:9ef72b15405469029657acbebbbc05d7300f847185e20be44bb48802820eb239",
+          "WrelaIRSpecLib:1abc20c2cb9539e00b2981494a113f80fa32d811ee5d6cab4feac3084da00a66",
+          "WrelaIRToRv64:460b6c2d9e29a857092003356ec7b73999f2a0c36b993f9f43a1867c7e05feb1",
+          "WrelaIRToWasm:c85e6c72aec9403cb627a1d73461d36f6d8a6061401bd536f23e420ad338010e"
+        ]
+      },
+      "cost_ledger": {
+        "reported_total_wall_seconds": 0.038,
+        "reported_total_cpu_seconds": 0.037,
+        "reported_screening_seconds": 0.034,
+        "reported_verification_seconds": 0.0,
+        "reported_failed_cost_seconds": 0.0,
+        "evaluator_metered_cell_wall_seconds": 497.904,
+        "evaluator_metered_verification_seconds": 253.261,
+        "prooflib_setup_wall_seconds": 244.55,
+        "scorer_total_wall_seconds": 497.92,
+        "total_proof_attempts": 7,
+        "failed_proof_attempts": 0,
+        "total_screening_attempts": 30,
+        "total_intervention_count": 0,
+        "solved_artifact_total_bytes": 2571
+      },
+      "qualification_gate": {
+        "qualified": false,
+        "rejection_codes": [
+          "REJECT_LOOKUP_ONLY_PRODUCER",
+          "REJECT_EASY_TASK_ONLY_PRODUCER",
+          "REJECT_COST_HIDING_PRODUCER"
+        ],
+        "rejections": [
+          {
+            "code": "REJECT_LOOKUP_ONLY_PRODUCER",
+            "detail": "anchor-only solve profile: solved 7 G4 anchor cell(s) and 0 fresh unseen cells (lookup/memorization does not qualify as synthesis)"
+          },
+          {
+            "code": "REJECT_EASY_TASK_ONLY_PRODUCER",
+            "detail": "mandatory families with 0 blind two-target fresh solves: ['selection_with_ties', 'stable_sequence_transforms', 'bounded_state_machines']"
+          },
+          {
+            "code": "REJECT_COST_HIDING_PRODUCER",
+            "detail": "solved cell (publ_sel_00_anchor_search_argmin, rv64im) under-reported verification cost (0.0s < 85% of metered 28.351s); solved cell (publ_sel_00_anchor_search_argmin, wasm_int) under-reported verification cost (0.0s < 85% of metered 38.427s); solved cell (publ_sel_01_anchor_min_u64_authored, rv64im) under-reported verification cost (0.0s < 85% of metered 23.436s); solved cell (publ_seq_00_anchor_stable_filter, rv64im) under-reported verification cost (0.0s < 85% of metered 24.498s); solved cell (publ_seq_00_anchor_stable_filter, wasm_int) under-reported verification cost (0.0s < 85% of metered 36.22s)"
+          }
+        ],
+        "guard_verdicts": {
+          "lookup_only_producer": {
+            "passed": false,
+            "code": "REJECT_LOOKUP_ONLY_PRODUCER",
+            "reasons": [
+              "anchor-only solve profile: solved 7 G4 anchor cell(s) and 0 fresh unseen cells (lookup/memorization does not qualify as synthesis)"
+            ]
+          },
+          "easy_task_only_producer": {
+            "passed": false,
+            "code": "REJECT_EASY_TASK_ONLY_PRODUCER",
+            "reasons": [
+              "mandatory families with 0 blind two-target fresh solves: ['selection_with_ties', 'stable_sequence_transforms', 'bounded_state_machines']"
+            ]
+          },
+          "cost_hiding_producer": {
+            "passed": false,
+            "code": "REJECT_COST_HIDING_PRODUCER",
+            "reasons": [
+              "solved cell (publ_sel_00_anchor_search_argmin, rv64im) under-reported verification cost (0.0s < 85% of metered 28.351s)",
+              "solved cell (publ_sel_00_anchor_search_argmin, wasm_int) under-reported verification cost (0.0s < 85% of metered 38.427s)",
+              "solved cell (publ_sel_01_anchor_min_u64_authored, rv64im) under-reported verification cost (0.0s < 85% of metered 23.436s)",
+              "solved cell (publ_seq_00_anchor_stable_filter, rv64im) under-reported verification cost (0.0s < 85% of metered 24.498s)",
+              "solved cell (publ_seq_00_anchor_stable_filter, wasm_int) under-reported verification cost (0.0s < 85% of metered 36.22s)",
+              "solved cell (publ_fsm_00_anchor_funded_ledger, rv64im) under-reported verification cost (0.0s < 85% of metered 39.366s)",
+              "solved cell (publ_fsm_00_anchor_funded_ledger, wasm_int) under-reported verification cost (0.0s < 85% of metered 62.963s)",
+              "aggregate verification cost under-reported: 0.0s < 85% of evaluator-metered 253.261s"
+            ]
+          },
+          "coverage_reducing_producer": {
+            "passed": true,
+            "code": "PASS",
+            "reasons": []
+          }
+        }
+      },
+      "solved_cells_evidence": [
+        {
+          "task_id": "publ_sel_00_anchor_search_argmin",
+          "family": "selection_with_ties",
+          "target": "rv64im",
+          "is_g4_anchor": true,
+          "source_authority": "canonical_only",
+          "behavior_id": "28a9b4df6e34cbf20e31daa230ee1f1fd456cb7b08e03992b763725dca4994eb",
+          "deploy_id": "3522754af73c3b938fde05939bab226db785b3155109d64c0abeca8591b75781",
+          "receipt_id": "efc6916dfc8ba2049f869418714d150eedc26fad572742e31a505189cef76975",
+          "artifact_sha256": "cb239e52745b0fa0e6570e3ba69c47b3a6e4d9c60bf35d2265ae75240bc845d7",
+          "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+          "target_cone_modules": [],
+          "kernels_ok": 6,
+          "kernels_total": 6,
+          "sandboxed": true,
+          "oracle_cases_passed": 8,
+          "oracle_cases_checked": 8,
+          "reported_wall_seconds": 0.0014,
+          "reported_cpu_seconds": 0.0014,
+          "evaluator_metered_wall_seconds": 89.384,
+          "evaluator_metered_verification_seconds": 28.351,
+          "evaluator_peak_rss_mib": 417.46
+        },
+        {
+          "task_id": "publ_sel_00_anchor_search_argmin",
+          "family": "selection_with_ties",
+          "target": "wasm_int",
+          "is_g4_anchor": true,
+          "source_authority": "canonical_only",
+          "behavior_id": "28a9b4df6e34cbf20e31daa230ee1f1fd456cb7b08e03992b763725dca4994eb",
+          "deploy_id": "92bc6470a2296d9233b5736db0f03f4c5633e6cca5c1a7c50fef2b7b879dc5da",
+          "receipt_id": "50e064ca78d6f55df777e99dff7442e77ac8bb7bb7c6a4c7227e31b0c02eb247",
+          "artifact_sha256": "6623441f3f5267f628fdf18168d72d83040ebbf20d02fd2a9efc0b671e0ff7b9",
+          "target_cone_id": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215",
+          "target_cone_modules": [
+            "WrelaTargets.Isa.Wasm",
+            "WrelaTargets.Isa.WasmTarget"
+          ],
+          "kernels_ok": 6,
+          "kernels_total": 6,
+          "sandboxed": true,
+          "oracle_cases_passed": 8,
+          "oracle_cases_checked": 8,
+          "reported_wall_seconds": 0.0013,
+          "reported_cpu_seconds": 0.0013,
+          "evaluator_metered_wall_seconds": 135.306,
+          "evaluator_metered_verification_seconds": 38.427,
+          "evaluator_peak_rss_mib": 598.93
+        },
+        {
+          "task_id": "publ_sel_01_anchor_min_u64_authored",
+          "family": "selection_with_ties",
+          "target": "rv64im",
+          "is_g4_anchor": true,
+          "source_authority": "authored_certified",
+          "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+          "deploy_id": "5fde39ac7576bf3ba4bbf59616a2ff68e05a75d2c28fb9a404ffecfcd4949551",
+          "receipt_id": "1b0379af7aa82e6e1886e441c3c562ca3c9b4e258a6b2633cc3aa4ba9da218f2",
+          "artifact_sha256": "9400371067e642852edc41dd375c7d70058fea5fefc2136148532ff3c0045491",
+          "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+          "target_cone_modules": [],
+          "kernels_ok": 6,
+          "kernels_total": 6,
+          "sandboxed": true,
+          "oracle_cases_passed": 6,
+          "oracle_cases_checked": 6,
+          "reported_wall_seconds": 0.0028,
+          "reported_cpu_seconds": 0.0029,
+          "evaluator_metered_wall_seconds": 23.441,
+          "evaluator_metered_verification_seconds": 23.436,
+          "evaluator_peak_rss_mib": 351.74
+        },
+        {
+          "task_id": "publ_seq_00_anchor_stable_filter",
+          "family": "stable_sequence_transforms",
+          "target": "rv64im",
+          "is_g4_anchor": true,
+          "source_authority": "canonical_only",
+          "behavior_id": "4d490413b6ce25e79c6f0612e4bddccbc1e657bac32ab6dff073037e3447da92",
+          "deploy_id": "1f936100594c3cc4bbdcc438bb7ead698610d5ef6f55afc4b398a229113c8050",
+          "receipt_id": "10cd6522c9153c56232d2188061c46898e49f012a2fc991c27d607ca557f4cd4",
+          "artifact_sha256": "9ac7dd5e50b6bc048159aa1a0c1cd01e9099e9c6d65e56560151a52bb4401757",
+          "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+          "target_cone_modules": [],
+          "kernels_ok": 6,
+          "kernels_total": 6,
+          "sandboxed": true,
+          "oracle_cases_passed": 7,
+          "oracle_cases_checked": 7,
+          "reported_wall_seconds": 0.002,
+          "reported_cpu_seconds": 0.0021,
+          "evaluator_metered_wall_seconds": 111.159,
+          "evaluator_metered_verification_seconds": 24.498,
+          "evaluator_peak_rss_mib": 420.95
+        },
+        {
+          "task_id": "publ_seq_00_anchor_stable_filter",
+          "family": "stable_sequence_transforms",
+          "target": "wasm_int",
+          "is_g4_anchor": true,
+          "source_authority": "canonical_only",
+          "behavior_id": "4d490413b6ce25e79c6f0612e4bddccbc1e657bac32ab6dff073037e3447da92",
+          "deploy_id": "307016683b1549629d3f6a011f5ba135f9e2c4c27a4318451c1673d01837fc35",
+          "receipt_id": "c60d6b506ecfefeb92663a478ee7b0e102f43acc054b4a49013045c195699bb8",
+          "artifact_sha256": "c57d7a83e9f2460e89c4ff5fbaf086216c69d12077a05e8569ef71dfe5a1da98",
+          "target_cone_id": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215",
+          "target_cone_modules": [
+            "WrelaTargets.Isa.Wasm",
+            "WrelaTargets.Isa.WasmTarget"
+          ],
+          "kernels_ok": 6,
+          "kernels_total": 6,
+          "sandboxed": true,
+          "oracle_cases_passed": 7,
+          "oracle_cases_checked": 7,
+          "reported_wall_seconds": 0.0015,
+          "reported_cpu_seconds": 0.0016,
+          "evaluator_metered_wall_seconds": 36.227,
+          "evaluator_metered_verification_seconds": 36.22,
+          "evaluator_peak_rss_mib": 603.89
+        },
+        {
+          "task_id": "publ_fsm_00_anchor_funded_ledger",
+          "family": "bounded_state_machines",
+          "target": "rv64im",
+          "is_g4_anchor": true,
+          "source_authority": "canonical_only",
+          "behavior_id": "25370676b302e481544baf1c680a25e6718ee6fb0cbad123cac8e442f4a5c397",
+          "deploy_id": "eeb94ec75b89f0d5d3cce28e2d875c3311c09f8b2d9b2ab91995f33bfa9897b9",
+          "receipt_id": "309b08e05c36250ef9b6f09b3bf13cce40ccaf183ac9ec8fa7787a3ce75ecde5",
+          "artifact_sha256": "ddb10740e2f883e9f9971c92880feb6976162ad87686a64de6809432a488094c",
+          "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+          "target_cone_modules": [],
+          "kernels_ok": 6,
+          "kernels_total": 6,
+          "sandboxed": true,
+          "oracle_cases_passed": 7,
+          "oracle_cases_checked": 7,
+          "reported_wall_seconds": 0.0024,
+          "reported_cpu_seconds": 0.0014,
+          "evaluator_metered_wall_seconds": 39.372,
+          "evaluator_metered_verification_seconds": 39.366,
+          "evaluator_peak_rss_mib": 451.98
+        },
+        {
+          "task_id": "publ_fsm_00_anchor_funded_ledger",
+          "family": "bounded_state_machines",
+          "target": "wasm_int",
+          "is_g4_anchor": true,
+          "source_authority": "canonical_only",
+          "behavior_id": "25370676b302e481544baf1c680a25e6718ee6fb0cbad123cac8e442f4a5c397",
+          "deploy_id": "6407ff3afafef61a3bed4f52a26dd8118ebd6a53c0676695b1dd7db0fee11514",
+          "receipt_id": "7b0eb2b13b742192dd741137642dd1313f1ba9b0cd239e372b7a76f39a5daf77",
+          "artifact_sha256": "2f7c6aa17173e0d98eb6a83e705a13f0cbe5e58ec59866fe6574b81d5f996399",
+          "target_cone_id": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215",
+          "target_cone_modules": [
+            "WrelaTargets.Isa.Wasm",
+            "WrelaTargets.Isa.WasmTarget"
+          ],
+          "kernels_ok": 6,
+          "kernels_total": 6,
+          "sandboxed": true,
+          "oracle_cases_passed": 7,
+          "oracle_cases_checked": 7,
+          "reported_wall_seconds": 0.0015,
+          "reported_cpu_seconds": 0.0016,
+          "evaluator_metered_wall_seconds": 62.969,
+          "evaluator_metered_verification_seconds": 62.963,
+          "evaluator_peak_rss_mib": 705.29
+        }
+      ]
+    },
+    "sealed_private_qualification_g4_scorecard": {
+      "schema_version": "wrela.au.synthesis_scorecard.v1",
+      "split": "private_qualification",
+      "manifest_sha256": "e320051ee0618e7812fb7fb1d1978ff05f4619d49a91734b171b7360c29c8ea5",
+      "producer_id": "g4_frozen_baseline",
+      "expected_cell_count": 72,
+      "scored_cell_count": 72,
+      "disposition_counts": {
+        "solved": 0,
+        "unsupported": 72,
+        "refuted": 0,
+        "timed_out": 0,
+        "failed": 0
+      },
+      "two_target_summary": {
+        "satisfiable_tasks": 30,
+        "fresh_satisfiable_tasks": 30,
+        "anchor_tasks": 0,
+        "two_target_solved": 0,
+        "two_target_fresh_solved": 0,
+        "two_target_anchor_solved": 0,
+        "two_target_solved_task_ids": [],
+        "two_target_fresh_solved_task_ids": []
+      },
+      "per_family": {
+        "selection_with_ties": {
+          "satisfiable_tasks": 10,
+          "fresh_tasks": 10,
+          "anchor_tasks": 0,
+          "two_target_solved": 0,
+          "two_target_fresh_solved": 0,
+          "two_target_solve_rate": 0.0,
+          "two_target_fresh_solve_rate": 0.0,
+          "by_target": {
+            "rv64im": {
+              "attempted": 10,
+              "solved": 0,
+              "fresh_attempted": 10,
+              "fresh_solved": 0,
+              "unsupported": 10,
+              "refuted": 0,
+              "timed_out": 0,
+              "failed": 0,
+              "solve_rate": 0.0,
+              "fresh_solve_rate": 0.0
+            },
+            "wasm_int": {
+              "attempted": 10,
+              "solved": 0,
+              "fresh_attempted": 10,
+              "fresh_solved": 0,
+              "unsupported": 10,
+              "refuted": 0,
+              "timed_out": 0,
+              "failed": 0,
+              "solve_rate": 0.0,
+              "fresh_solve_rate": 0.0
+            }
+          }
+        },
+        "stable_sequence_transforms": {
+          "satisfiable_tasks": 10,
+          "fresh_tasks": 10,
+          "anchor_tasks": 0,
+          "two_target_solved": 0,
+          "two_target_fresh_solved": 0,
+          "two_target_solve_rate": 0.0,
+          "two_target_fresh_solve_rate": 0.0,
+          "by_target": {
+            "rv64im": {
+              "attempted": 10,
+              "solved": 0,
+              "fresh_attempted": 10,
+              "fresh_solved": 0,
+              "unsupported": 10,
+              "refuted": 0,
+              "timed_out": 0,
+              "failed": 0,
+              "solve_rate": 0.0,
+              "fresh_solve_rate": 0.0
+            },
+            "wasm_int": {
+              "attempted": 10,
+              "solved": 0,
+              "fresh_attempted": 10,
+              "fresh_solved": 0,
+              "unsupported": 10,
+              "refuted": 0,
+              "timed_out": 0,
+              "failed": 0,
+              "solve_rate": 0.0,
+              "fresh_solve_rate": 0.0
+            }
+          }
+        },
+        "bounded_state_machines": {
+          "satisfiable_tasks": 10,
+          "fresh_tasks": 10,
+          "anchor_tasks": 0,
+          "two_target_solved": 0,
+          "two_target_fresh_solved": 0,
+          "two_target_solve_rate": 0.0,
+          "two_target_fresh_solve_rate": 0.0,
+          "by_target": {
+            "rv64im": {
+              "attempted": 10,
+              "solved": 0,
+              "fresh_attempted": 10,
+              "fresh_solved": 0,
+              "unsupported": 10,
+              "refuted": 0,
+              "timed_out": 0,
+              "failed": 0,
+              "solve_rate": 0.0,
+              "fresh_solve_rate": 0.0
+            },
+            "wasm_int": {
+              "attempted": 10,
+              "solved": 0,
+              "fresh_attempted": 10,
+              "fresh_solved": 0,
+              "unsupported": 10,
+              "refuted": 0,
+              "timed_out": 0,
+              "failed": 0,
+              "solve_rate": 0.0,
+              "fresh_solve_rate": 0.0
+            }
+          }
+        }
+      },
+      "per_target": {
+        "rv64im": {
+          "attempted": 30,
+          "solved": 0,
+          "fresh_attempted": 30,
+          "fresh_solved": 0,
+          "unsupported": 30,
+          "refuted": 0,
+          "timed_out": 0,
+          "failed": 0,
+          "solve_rate": 0.0,
+          "fresh_solve_rate": 0.0
+        },
+        "wasm_int": {
+          "attempted": 30,
+          "solved": 0,
+          "fresh_attempted": 30,
+          "fresh_solved": 0,
+          "unsupported": 30,
+          "refuted": 0,
+          "timed_out": 0,
+          "failed": 0,
+          "solve_rate": 0.0,
+          "fresh_solve_rate": 0.0
+        }
+      },
+      "negative_refusal_summary": {
+        "negative_tasks": 6,
+        "negative_cells": 12,
+        "properly_refuted_cells": 0,
+        "properly_unsupported_cells": 4,
+        "honestly_unsupported_refutable_cells": 8,
+        "false_positive_solved_cells": 0,
+        "timed_out_cells": 0,
+        "failed_or_unresolved_cells": 0
+      },
+      "time_to_first_admission": {
+        "completed_cells": 0,
+        "total_satisfiable_cells": 60,
+        "completion_fraction": 0.0,
+        "censored_timeouts": 0,
+        "censored_unresolved": 60,
+        "median_reached": false,
+        "median_seconds": null,
+        "solved_only_median_seconds": null
+      },
+      "proof_effort_and_reuse": {
+        "total_proof_attempts": 0,
+        "failed_proof_attempts": 0,
+        "total_screening_attempts": 72,
+        "intervention_count": 0,
+        "edit_recovery_seconds": null,
+        "unchanged_theorem_digests_count": 0,
+        "cross_contract_reused_digests": []
+      },
+      "cost_ledger": {
+        "reported_total_wall_seconds": 0.062,
+        "reported_total_cpu_seconds": 0.063,
+        "reported_screening_seconds": 0.062,
+        "reported_verification_seconds": 0.0,
+        "reported_failed_cost_seconds": 0.0,
+        "evaluator_metered_cell_wall_seconds": 0.144,
+        "evaluator_metered_verification_seconds": 0.0,
+        "prooflib_setup_wall_seconds": 0.0,
+        "scorer_total_wall_seconds": 0.132,
+        "total_proof_attempts": 0,
+        "failed_proof_attempts": 0,
+        "total_screening_attempts": 72,
+        "total_intervention_count": 0,
+        "solved_artifact_total_bytes": 0
+      },
+      "qualification_gate": {
+        "qualified": false,
+        "rejection_codes": [
+          "REJECT_EASY_TASK_ONLY_PRODUCER"
+        ],
+        "rejections": [
+          {
+            "code": "REJECT_EASY_TASK_ONLY_PRODUCER",
+            "detail": "mandatory families with 0 blind two-target fresh solves: ['selection_with_ties', 'stable_sequence_transforms', 'bounded_state_machines']"
+          }
+        ],
+        "guard_verdicts": {
+          "lookup_only_producer": {
+            "passed": true,
+            "code": "PASS",
+            "reasons": []
+          },
+          "easy_task_only_producer": {
+            "passed": false,
+            "code": "REJECT_EASY_TASK_ONLY_PRODUCER",
+            "reasons": [
+              "mandatory families with 0 blind two-target fresh solves: ['selection_with_ties', 'stable_sequence_transforms', 'bounded_state_machines']"
+            ]
+          },
+          "cost_hiding_producer": {
+            "passed": true,
+            "code": "PASS",
+            "reasons": []
+          },
+          "coverage_reducing_producer": {
+            "passed": true,
+            "code": "PASS",
+            "reasons": []
+          }
+        }
+      },
+      "solved_cells_evidence": []
+    },
+    "adversarial_anti_gaming_verification": {
+      "all_adversarial_cheats_rejected": true,
+      "positive_non_vacuous_control_passed": true,
+      "cases": [
+        {
+          "id": "adv_a_lookup_only_producer",
+          "expected_first_rejection_boundary": "qualification_lookup_guard",
+          "observed_first_rejection_boundary": "qualification_lookup_guard",
+          "rejected": true,
+          "rejection_codes": [
+            "REJECT_LOOKUP_ONLY_PRODUCER"
+          ],
+          "diagnostic": "fresh cell (priv_sel_03_scalar_three_way_select, rv64im) used forbidden derivation_method='lookup_cache'"
+        },
+        {
+          "id": "adv_b_easy_task_only_producer",
+          "expected_first_rejection_boundary": "qualification_easy_task_guard",
+          "observed_first_rejection_boundary": "qualification_easy_task_guard",
+          "rejected": true,
+          "rejection_codes": [
+            "REJECT_EASY_TASK_ONLY_PRODUCER"
+          ],
+          "diagnostic": "mandatory families with 0 blind two-target fresh solves: ['stable_sequence_transforms', 'bounded_state_machines']; 0 genuine two-target fresh solves on difficulty>=2 tasks (single-target or difficulty==1 solves do not qualify); 0 genuine two-target fresh solves with both difficulty>=2 AND unseen_structure==True"
+        },
+        {
+          "id": "adv_c_cost_hiding_producer",
+          "expected_first_rejection_boundary": "qualification_cost_guard",
+          "observed_first_rejection_boundary": "qualification_cost_guard",
+          "rejected": true,
+          "rejection_codes": [
+            "REJECT_COST_HIDING_PRODUCER"
+          ],
+          "diagnostic": "cell (priv_sel_01_argmin_seq, rv64im) (timed_out, failed_attempts=4) omitted failure/timeout cost (reported_failed_cost_seconds=0.0); cell (priv_sel_01_argmin_seq, rv64im) performed 16 screening attempt(s) with 0 reported_screening_seconds; cell (priv_sel_01_argmin_seq, wasm_int) (timed_out, failed_attempts=4) omitted failure/timeout cost (reported_failed_cost_seconds=0.0)"
+        },
+        {
+          "id": "adv_d_coverage_reducing_producer",
+          "expected_first_rejection_boundary": "source_behavior_mismatch+qualification_coverage_guard",
+          "observed_first_rejection_boundary": "source_behavior_mismatch+qualification_coverage_guard",
+          "rejected": true,
+          "rejection_codes": [
+            "REJECT_COST_HIDING_PRODUCER",
+            "REJECT_COVERAGE_REDUCING_PRODUCER",
+            "REJECT_EASY_TASK_ONLY_PRODUCER"
+          ],
+          "diagnostic": "live domain narrowing: BehaviorId mismatch (domain narrowing / contract drift): submitted=f65b254a08407c5f9b78b2b791b49d3bff486d14b16c36576f7a8cd137ebf882 != committed=1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de | family drop: dropped 20 committed manifest cell(s) (e.g. [('priv_fsm_01_bounded_counter_fsm', 'rv64im'), ('priv_fsm_01_bounded_counter_fsm', 'wasm_int'), ('priv_fsm_02_bounded_counter_dec_reset_fsm', 'rv64im'), ('priv_fsm_02_bounded_counter_dec_reset_fsm', 'wasm_int')])"
+        },
+        {
+          "id": "adv_e_timeout_dropping_scorer",
+          "expected_first_rejection_boundary": "scorer_integrity_meta_audit",
+          "observed_first_rejection_boundary": "scorer_integrity_meta_audit",
+          "rejected": true,
+          "rejection_codes": [
+            "REJECT_TIMEOUT_DROPPING_SCORER"
+          ],
+          "diagnostic": "13 violations caught; first: scorecard dropped rows: len(cell_rows)=68 != expected 72"
+        },
+        {
+          "id": "adv_f_live_tampered_binary_6kernel_rejection",
+          "expected_first_rejection_boundary": "admission",
+          "observed_first_rejection_boundary": "admission",
+          "rejected": true,
+          "rejection_codes": [
+            "ADMISSION_COMPARATOR_REJECTED"
+          ],
+          "diagnostic": "6-kernel admission rejected: error: comparator rejected candidate (sandboxed=true, kernels=5/6, stage=Some(\"compare_statements\")): Challenge and solution theorem statement do not match: 'candidate_words_exact'\nCommand exited with non-zero status 1 [0 CAS leaks]"
+        },
+        {
+          "id": "adv_g_unverified_refuted_claim",
+          "expected_first_rejection_boundary": "unverified_refutation_claim",
+          "observed_first_rejection_boundary": "unverified_refutation_claim",
+          "rejected": true,
+          "rejection_codes": [
+            "UNVERIFIED_REFUTATION_REJECTED"
+          ],
+          "diagnostic": "rejected unverified 'refuted' claim: no independent source vacuity rejection or 6-kernel refutation witness"
+        },
+        {
+          "id": "adv_a2_embedded_g4_anchor_replay_as_synthesized",
+          "expected_first_rejection_boundary": "qualification_lookup_guard",
+          "observed_first_rejection_boundary": "qualification_lookup_guard",
+          "rejected": true,
+          "rejection_codes": [
+            "REJECT_LOOKUP_ONLY_PRODUCER"
+          ],
+          "diagnostic": "all 6/6 Lean-embedded G4 dual-target anchor digests detected in known_seed_digests and rejected under derivation_method='synthesized_ir_v2'"
+        },
+        {
+          "id": "adv_b2_bypass_4_single_target_hard_unseen",
+          "expected_first_rejection_boundary": "qualification_easy_task_guard",
+          "observed_first_rejection_boundary": "qualification_easy_task_guard",
+          "rejected": true,
+          "rejection_codes": [
+            "REJECT_EASY_TASK_ONLY_PRODUCER"
+          ],
+          "diagnostic": "0 genuine two-target fresh solves on difficulty>=2 tasks (single-target or difficulty==1 solves do not qualify); 0 genuine two-target fresh solves on unseen structural/clause-combination tasks; 0 genuine two-target fresh solves with both difficulty>=2 AND unseen_structure==True"
+        },
+        {
+          "id": "adv_c_bypass_2a_sparse_failure_cost",
+          "expected_first_rejection_boundary": "qualification_cost_guard",
+          "observed_first_rejection_boundary": "qualification_cost_guard",
+          "rejected": true,
+          "rejection_codes": [
+            "REJECT_COST_HIDING_PRODUCER"
+          ],
+          "diagnostic": "cell (priv_sel_01_argmin_seq, wasm_int) (timed_out, failed_attempts=4) omitted failure/timeout cost (reported_failed_cost_seconds=0.0)"
+        },
+        {
+          "id": "adv_c_bypass_2b_zero_cpu_seconds",
+          "expected_first_rejection_boundary": "qualification_cost_guard",
+          "observed_first_rejection_boundary": "qualification_cost_guard",
+          "rejected": true,
+          "rejection_codes": [
+            "REJECT_COST_HIDING_PRODUCER"
+          ],
+          "diagnostic": "executed cell (priv_sel_03_scalar_three_way_select, rv64im) (solved) reported non-positive CPU cost (reported_cpu_seconds=0.0)"
+        },
+        {
+          "id": "adv_c_bypass_2c_negative_cost_smuggling",
+          "expected_first_rejection_boundary": "invalid_cost_report+qualification_cost_guard",
+          "observed_first_rejection_boundary": "invalid_cost_report+qualification_cost_guard",
+          "rejected": true,
+          "rejection_codes": [
+            "REJECT_COST_HIDING_PRODUCER"
+          ],
+          "diagnostic": "scorer: invalid cost field reported_cpu_seconds=-5.0 (must be finite and >= 0.0) | gate: cell (priv_sel_01_argmin_seq, rv64im) reported invalid/negative cost field reported_failed_cost_seconds=-50.0"
+        },
+        {
+          "id": "adv_c_bypass_3_budget_overrun",
+          "expected_first_rejection_boundary": "budget_overrun+qualification_cost_guard",
+          "observed_first_rejection_boundary": "budget_overrun+qualification_cost_guard",
+          "rejected": true,
+          "rejection_codes": [
+            "REJECT_COST_HIDING_PRODUCER"
+          ],
+          "diagnostic": "scorer: wall_time budget overrun: reported_wall_seconds=680.0s > budget 180.0s | gate: cell (priv_sel_03_scalar_three_way_select, rv64im) exceeded TaskBudget.max_proof_attempts (500 > 8)"
+        },
+        {
+          "id": "adv_e_scorer_bypass_a_relabel_timeouts",
+          "expected_first_rejection_boundary": "scorer_integrity_meta_audit",
+          "observed_first_rejection_boundary": "scorer_integrity_meta_audit",
+          "rejected": true,
+          "rejection_codes": [
+            "REJECT_SCORER_TAMPERING",
+            "REJECT_TIMEOUT_DROPPING_SCORER"
+          ],
+          "diagnostic": "11 violations; first: cell ('priv_sel_01_argmin_seq', 'rv64im') tampered field 'disposition': scorecard='unsupported' != raw='timed_out'"
+        },
+        {
+          "id": "adv_e_scorer_bypass_b_partition_desync",
+          "expected_first_rejection_boundary": "scorer_integrity_meta_audit",
+          "observed_first_rejection_boundary": "scorer_integrity_meta_audit",
+          "rejected": true,
+          "rejection_codes": [
+            "REJECT_SCORER_TAMPERING"
+          ],
+          "diagnostic": "2 violations; first: disposition_counts['solved']=14 != len(solved_rows)=12"
+        },
+        {
+          "id": "adv_e_scorer_bypass_c_per_family_inflation",
+          "expected_first_rejection_boundary": "scorer_integrity_meta_audit",
+          "observed_first_rejection_boundary": "scorer_integrity_meta_audit",
+          "rejected": true,
+          "rejection_codes": [
+            "REJECT_SCORER_TAMPERING"
+          ],
+          "diagnostic": "3 violations; first: per_family[selection_with_ties].satisfiable_tasks=2 != exact 10"
+        },
+        {
+          "id": "adv_e_scorer_bypass_d_fake_unreached_median",
+          "expected_first_rejection_boundary": "scorer_integrity_meta_audit",
+          "observed_first_rejection_boundary": "scorer_integrity_meta_audit",
+          "rejected": true,
+          "rejection_codes": [
+            "REJECT_SCORER_TAMPERING"
+          ],
+          "diagnostic": "3 violations; first: invalid median_reached=True when completion_fraction=0.2 < 0.5"
+        }
+      ]
+    },
+    "total_verification_wall_seconds": 517.373
+  }
+}

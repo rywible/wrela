@@ -1,0 +1,38 @@
+{
+  "task_id": "publ_seq_01_keyed_running_sum_fold",
+  "producer_task_id": "case_a6cc9e53e909",
+  "family": "stable_sequence_transforms",
+  "kind": "pure",
+  "expected_targets": [
+    "rv64im",
+    "wasm_int"
+  ],
+  "public_inputs": [
+    {
+      "input": [
+        0,
+        1,
+        0,
+        2
+      ],
+      "input2": [
+        10,
+        20,
+        30,
+        40
+      ],
+      "args": [
+        0,
+        100
+      ]
+    },
+    {
+      "input": [],
+      "input2": [],
+      "args": [
+        1,
+        7
+      ]
+    }
+  ]
+}

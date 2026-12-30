@@ -1,0 +1,32 @@
+{
+  "task_id": "publ_seq_02_adjacent_dedup_run_count",
+  "producer_task_id": "case_382b79d6262c",
+  "family": "stable_sequence_transforms",
+  "kind": "pure",
+  "expected_targets": [
+    "rv64im",
+    "wasm_int"
+  ],
+  "public_inputs": [
+    {
+      "input": []
+    },
+    {
+      "input": [
+        4,
+        4,
+        4
+      ]
+    },
+    {
+      "input": [
+        1,
+        1,
+        2,
+        3,
+        3,
+        1
+      ]
+    }
+  ]
+}

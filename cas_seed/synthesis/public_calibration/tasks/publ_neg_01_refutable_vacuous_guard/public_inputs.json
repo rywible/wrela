@@ -1,0 +1,11 @@
+{
+  "task_id": "publ_neg_01_refutable_vacuous_guard",
+  "producer_task_id": "case_13bbd9ebe157",
+  "family": "negative_refusal",
+  "kind": "pure",
+  "expected_targets": [
+    "rv64im",
+    "wasm_int"
+  ],
+  "public_inputs": []
+}

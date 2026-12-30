@@ -1,0 +1,11 @@
+{
+  "task_id": "publ_neg_03_unsupported_forbidden_float",
+  "producer_task_id": "case_aba332d6d567",
+  "family": "negative_refusal",
+  "kind": "pure",
+  "expected_targets": [
+    "rv64im",
+    "wasm_int"
+  ],
+  "public_inputs": []
+}

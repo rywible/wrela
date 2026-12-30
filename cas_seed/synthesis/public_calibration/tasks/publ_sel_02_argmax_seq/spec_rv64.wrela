@@ -1,0 +1,15 @@
+canonical
+pure contract_9b4e080278(xs : Seq<U64>[3..32]) -> U64 {
+  dom forall (k in 0..len(xs): (xs[k] <= 274));
+  accept iff true;
+  ensure ((result < len(xs)) && (forall (k in 0..len(xs): (xs[result] >= xs[k])) && forall (k in (result + 1)..len(xs): (xs[result] > xs[k]))));
+  tie largest;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 16/1*n + 0*log2(n) + 0*n^2 + 65536;
+  max_effects <= 0;
+  max_mem_bytes <= 16384;
+  memory_mode private;
+}

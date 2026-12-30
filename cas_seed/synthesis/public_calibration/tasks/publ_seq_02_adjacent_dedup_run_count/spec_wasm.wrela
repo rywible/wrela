@@ -1,0 +1,15 @@
+canonical
+pure contract_f6204be183(xs : Seq<U64>[0..38]) -> U64 {
+  dom forall (i in 0..len(xs): (xs[i] <= 66));
+  accept iff true;
+  ensure if ((len(xs) == 0)) then ((result == 0)) else (((result == (1 + count (i in 0..(len(xs) - 1): (xs[i] != xs[(i + 1)])))) && (result <= len(xs))));
+  tie unique;
+}
+deploy {
+  checker_version 1;
+  target wasm_int;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 131072;
+  max_effects <= 0;
+  max_mem_bytes <= 2359296;
+  memory_mode private;
+}
