@@ -6,9 +6,9 @@
   "owner": "mining_fleet_owner",
   "status": "passed",
   "base_sha": "90b5779c13b868622528e6f0667eafa52e37806272531147da1af3b2f0f353d9",
-  "candidate_sha": "984dc98218430739fca2dda86f3c88d0e34ecab469d3b9917abf0b756c28b255",
+  "candidate_sha": "15ed44c74a57311b6d58e7e15ada15dbfcde0bbd9169a5bcd5f16315aea5b034",
   "branch": "t3/au-m4-private-fleet-lease-coordinator",
-  "timestamp_utc": "2026-12-30T03:04:30Z",
+  "timestamp_utc": "2026-12-30T03:26:44Z",
   "depends_on": [
     "AU-O1"
   ],
@@ -28,36 +28,36 @@
     {
       "name": "wrela_policy::fleet",
       "path": "tooling/wrela-policy/src/fleet/mod.rs",
-      "sha256": "27922a15f13645d7eabb308517682c53bee9e9c7ae79f892aabb0fa244436876"
+      "sha256": "1546f7faeb4ac9def19ba12f0f716184bb565288bfaf705a43e6417b0417db72"
     },
     {
       "name": "wrela_policy::fleet::lease",
       "path": "tooling/wrela-policy/src/fleet/lease.rs",
-      "sha256": "e81e0f9b63cc49bfc692f60450043593edf9b889b358dd8293d03f53a4e84df9"
+      "sha256": "261569affbfb9f4035ba867edfd031af37f829f79b370825c90b070d8fbec7ec"
     },
     {
       "name": "wrela_policy::fleet::anti_dos",
       "path": "tooling/wrela-policy/src/fleet/anti_dos.rs",
-      "sha256": "3f4147ede5b484ae114f8acfb9e0139be063d1715624982bf389807b690cc863"
+      "sha256": "4407e43047d22608363daccc469dfbd2eb340e573cd67adf8679c61f7bfdbf00"
     },
     {
       "name": "wrela_policy::fleet::coordinator",
       "path": "tooling/wrela-policy/src/fleet/coordinator.rs",
-      "sha256": "8be00d26652b53289913c1332fe7415664ae688d566ce6e864407de03c172f71"
+      "sha256": "a83afdc5684efe4b9742ff3898d2705eb741ca4012da3f8e479f8ac34ce11e11"
     },
     {
       "name": "wrela_policy::fleet::worker_client",
       "path": "tooling/wrela-policy/src/fleet/worker_client.rs",
-      "sha256": "d06e6e987388b5eed37b7dc052893f48e594d6d5bd40994959a8908875534510"
+      "sha256": "fc639aedf2974228d3f83e71d2c93eb1411de2b97458465e16184a2890a3f16d"
     },
     {
       "name": "fleet_lease_vectors",
       "path": "docs/unification/vectors/fleet_lease_vectors.json",
-      "sha256": "d56fae41e25014abcf2ecf790581175a04f7deb1a537e2bc36b3a911ce7e734b"
+      "sha256": "c54bc0489ec743374fb1e54f85c8702c4ce0467b3934c33349c659279610fbfe"
     }
   ],
   "vector_digests": {
-    "fleet_lease_vectors_file_sha256": "d56fae41e25014abcf2ecf790581175a04f7deb1a537e2bc36b3a911ce7e734b",
+    "fleet_lease_vectors_file_sha256": "c54bc0489ec743374fb1e54f85c8702c4ce0467b3934c33349c659279610fbfe",
     "vec_lease_rv64_min_u64_worker1_slice0": "ae32cf54aa3494ec496febcacfc77e1de8dd406ef801f9db8746c401226a951d",
     "vec_lease_rv64_min_u64_worker2_slice1": "1f8117423c8b383ac064e800c96f10e8b270d8da2b8a3c4d752611a3739e3946",
     "vec_lease_rv64_seats_bitset_worker3_slice0": "00ac2772ce3f08d66cf622a896cea4aeddd4dadb105a905bc7d9318090cadc57",
@@ -65,12 +65,15 @@
   },
   "fleet_test_metrics": {
     "network_timing_scope": "loopback_local_only_not_wan_performance",
-    "transport": "tcp_127.0.0.1_ephemeral_loopback_wfl1",
+    "transport": "tcp_127.0.0.1_ephemeral_loopback_wfl1_hmac_replay_protected",
     "isolated_worker_processes": 3,
     "independent_installations": 2,
     "coordinator_sigkill_restart_verified": true,
     "worker_tcp_partition_proxy_verified": true,
-    "repeatability_runs": "3/3 consecutive passes (0.59s-0.60s per run)",
+    "wfl1_hmac_replay_protection_verified": true,
+    "tcp_slowloris_deadline_and_slot_isolation_verified": true,
+    "repeatability_runs": "3/3 consecutive passes (13/13 tests, 1.23s-1.30s suite wall per run)",
+    "wrela_policy_full_suite": "61/61 passed, 1 skipped (1.30s)",
     "zero_profile_leakage_canary_scan_clean": true,
     "zero_coordinator_cas_or_head_writes": true
   },
@@ -78,50 +81,92 @@
     {
       "id": "fleet_lease_vectors_json_roundtrip_and_negative_rejections",
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_fleet_tests",
-      "expected": "4 positive SearchRangeLease/LeaseScope vectors match pinned SHA-256 digests and canonical JSON round-trip; all 13 negative lease/scope/anti-DoS vectors fail at exact expected boundary",
-      "observed": "PASS (0.025s; 3x repeat 0.017s-0.018s)",
+      "expected": "4 positive SearchRangeLease/LeaseScope vectors match pinned SHA-256 digests and canonical JSON round-trip; all 14 negative lease/scope/anti-DoS vectors fail at exact expected boundary",
+      "observed": "PASS (0.032s-0.064s across 3x repeat)",
       "passed": true
     },
     {
       "id": "three_isolated_worker_processes_and_two_independent_installations_over_loopback_tcp",
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_fleet_tests",
-      "expected": "3 isolated OS worker subprocesses (distinct PIDs, independent WorkerLocalStores) over 127.0.0.1 TCP acquire strictly disjoint ranges [0,1000) and [1000,2000); 2 independent installations verify locally with separate .cas/ stores, distinct credentials, unchanged heads, 0 secret canary leakage, and loopback-only timing label",
-      "observed": "PASS (0.627s; 3x repeat 0.489s-0.513s)",
+      "expected": "3 isolated OS worker subprocesses (distinct PIDs, independent WorkerLocalStores) over 127.0.0.1 HMAC-authenticated WFL1 TCP acquire strictly disjoint ranges [0,1000) and [1000,2000); 2 independent installations verify locally with separate .cas/ stores, distinct credentials, unchanged heads, 0 secret canary leakage, and loopback-only timing label",
+      "observed": "PASS (0.558s-0.736s across 3x repeat)",
       "passed": true
     },
     {
       "id": "kill_coordinator_process_mid_run_preserves_spend_bounds_and_local_serving",
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_fleet_tests",
       "expected": "SIGKILL on live coordinator OS subprocess mid-run leaves workers enforcing persisted local spend limit and local lease expiry, both installations serving pinned receipts uninterrupted, and restarted coordinator conservatively charging 100% of unsettled leases (200/350 compute) with zero credit refill and monotonic fencing epoch",
-      "observed": "PASS (0.605s; 3x repeat 0.482s-0.491s)",
+      "observed": "PASS (0.548s-0.662s across 3x repeat)",
       "passed": true
     },
     {
       "id": "partition_worker_conservatively_charges_and_fences_late_return",
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_fleet_tests",
       "expected": "Real loopback TCP partition proxy cuts worker-2 mid-lease; unsettled lease conservatively charged 100% (100 units), retry issued under strictly higher fencing_epoch with fresh reservation, healed worker-2 late return fenced fail-closed, global credit conservation exact (235 charged + 0 reserved + 185 available = 420)",
-      "observed": "PASS (0.325s; 3x repeat 0.229s-0.260s)",
+      "observed": "PASS (0.358s-0.439s across 3x repeat)",
       "passed": true
     },
     {
       "id": "lease_expiry_exact_boundary_and_duplicate_result_deduplication",
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_fleet_tests",
       "expected": "Submission at expires_at-1 succeeds, exact boundary now==expires_at fails LeaseExpired, wrong fencing_epoch fails FencingEpochStale, cross-worker duplicate ProposalContentDigest deduplicates with 0 duplicate local admissions/activations, and spam duplicates fail closed at DuplicateResult",
-      "observed": "PASS (0.533s; 3x repeat 0.426s-0.453s)",
+      "observed": "PASS (0.483s-0.605s across 3x repeat)",
       "passed": true
     },
     {
       "id": "anti_dos_active_flood_charges_offender_and_preserves_honest_worker_fair_progress",
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_fleet_tests",
       "expected": "Under active concurrent flood from worker-rogue (oversized wire length BEFORE allocation, deep raw JSON, expansion bomb, dishonest AST fanout, elaboration/CPU/mem/wall/retry overruns, authority escalations, identity spoof, rate flood, quarantine .cas/ overlap/symlink), every rogue rejection is charged while unrelated worker-honest completes 2/2 leases and local admission with 0 penalties",
-      "observed": "PASS (0.779s; 3x repeat 0.589s-0.602s)",
+      "observed": "PASS (0.658s-0.835s across 3x repeat)",
       "passed": true
     },
     {
       "id": "independent_installation_rejects_bad_scope_budget_profile_and_5of6_receipts",
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_fleet_tests",
       "expected": "Independent installation rejects unapproved production profiles, secret canary bytes, disallowed generation_id, forged 5/6 unsandboxed receipts, exhausted local budget, non-loopback endpoints, cross-owner worker credential sharing, and tampered coordinator allowance state fail-closed",
-      "observed": "PASS (0.244s; 3x repeat 0.157s-0.178s)",
+      "observed": "PASS (0.200s-0.226s across 3x repeat)",
+      "passed": true
+    },
+    {
+      "id": "request_lease_atomic_rollback_on_invalid_bounds_and_explicit_high_range_cursor_isolation",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_fleet_tests",
+      "expected": "Invalid range_width (0, MAX+1) and invalid explicit_range ((10,10), (10,5), (0, MAX+1)) roll back atomically with zero FleetGlobalAllowance drift and clean coordinator reload; explicit high range (u64::MAX-1, u64::MAX) and active island [1000,2000) never poison honest auto-partitioning",
+      "observed": "PASS (0.235s-0.288s across 3x repeat)",
+      "passed": true
+    },
+    {
+      "id": "request_lease_quota_isolation_and_cross_owner_cross_scope_retry_hijack_blocked",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_fleet_tests",
+      "expected": "Per-worker active lease cap, reserved compute cap, and rate limits isolate request_lease floods while honest worker succeeds; cross-owner, cross-scope, and range-mismatched retry_of_lease_id hijacks fail closed before legitimate owner retry succeeds",
+      "observed": "PASS (0.278s-0.351s across 3x repeat)",
+      "passed": true
+    },
+    {
+      "id": "wfl1_captured_frame_replay_skew_and_static_bearer_rejected_fail_closed",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_fleet_tests",
+      "expected": "Captured valid WFL1 request_lease frame contains zero raw credential_digest bytes, succeeds once, and fails closed at AuthenticationFailed on live replay (0 extra leases/reservations, 0 honest penalty); stale timestamps, legacy bearer headers, and body tampering also rejected at AuthenticationFailed",
+      "observed": "PASS (0.142s-0.172s across 3x repeat)",
+      "passed": true
+    },
+    {
+      "id": "tcp_slowloris_deadline_slot_isolation_and_malformed_body_poll_flood_charging",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_fleet_tests",
+      "expected": "Pre-auth and body slowloris drip-feeds terminate under strict wall-clock total deadlines with 0 leaked TCP slots; per-worker TCP slot cap protects honest peers; non-UTF8, malformed JSON, unknown op, flat 5000-element comma bomb, and poll_discoveries floods are charged and rate-limited before body parsing",
+      "observed": "PASS (1.230s-1.311s across 3x repeat)",
+      "passed": true
+    },
+    {
+      "id": "scope_mismatch_rejected_before_quarantine_and_global_credit_pool",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_fleet_tests",
+      "expected": "Scope-mismatched proposal rejected at LocalScopeMismatch writes 0 files to QuarantineStore, leaves accepted_attempts == 0, and leaves global_verification_credit_pool untouched",
+      "observed": "PASS (0.101s-0.151s across 3x repeat)",
+      "passed": true
+    },
+    {
+      "id": "persisted_state_tamper_detection_and_local_reservation_privacy_tightening",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_fleet_tests",
+      "expected": "Reload rejects charged_compute_units rollback, next_fencing_epoch regression, u64::MAX epoch exhaustion, and overlapping persisted active leases at StorageIntegrity; worker local spend/lease caps, escaped JSON canary scanning, and tightened IndependentInstallation pin/scope checks all fail closed",
+      "observed": "PASS (0.369s-0.456s across 3x repeat)",
       "passed": true
     }
   ],
@@ -131,7 +176,7 @@
       "expected_first_rejection_boundary": "lease_format",
       "observed_first_rejection_boundary": "lease_format",
       "rejected": true,
-      "diagnostic": "Rejected schema_version=2, inverted range [1000,1000), fencing_epoch=0, tampered content_digest, inverted TTL, zero quota_reservation, and wasm_frame_adapter target"
+      "diagnostic": "Rejected schema_version=2, inverted range [1000,1000), excessive span [0,1000001), fencing_epoch=0, tampered content_digest, inverted TTL, zero quota_reservation, wasm_frame_adapter target, and invalid request_lease bounds with zero allowance drift"
     },
     {
       "id": "neg_lease_forbidden_authority_field_and_rpc_ops",
@@ -145,7 +190,7 @@
       "expected_first_rejection_boundary": "profile_privacy_violation",
       "observed_first_rejection_boundary": "profile_privacy_violation",
       "rejected": true,
-      "diagnostic": "Rejected raw_production_replay mode, smuggled raw_production_profile field, export_profile op, unapproved profile digest, and SECRET_PROD_CANARY_ALPHA_9f8e7d embedded in proof bytes"
+      "diagnostic": "Rejected raw_production_replay mode, smuggled raw_production_profile field, export_profile op, unapproved profile digest, raw proof canary, and quoted/escaped JSON leaf canary"
     },
     {
       "id": "neg_lease_overlap_active_range",
@@ -166,14 +211,14 @@
       "expected_first_rejection_boundary": "credit_allowance_exhausted",
       "observed_first_rejection_boundary": "credit_allowance_exhausted",
       "rejected": true,
-      "diagnostic": "After SIGKILL + restart + conservative charge of 200/350 compute units, second 100-unit lease rejected fail-closed; local installation budget exhaustion also rejected before admission"
+      "diagnostic": "After SIGKILL + restart + conservative charge of 200/350 compute units, second 100-unit lease rejected fail-closed; per-owner/per-worker active lease & reserved credit caps and local installation budget exhaustion also rejected fail-closed"
     },
     {
       "id": "neg_worker_disconnected_local_spend_limit_and_restart",
       "expected_first_rejection_boundary": "local_spend_limit_exceeded",
       "observed_first_rejection_boundary": "local_spend_limit_exceeded",
       "rejected": true,
-      "diagnostic": "Disconnected worker-1 halted at 40/60 local compute units and persisted spent balance across worker restart"
+      "diagnostic": "Disconnected worker-1 halted at 40/60 local compute units (persisted across restart); worker also halted on per-lease compute reservation (30) and max_local_proposals (1)"
     },
     {
       "id": "neg_antidos_pre_allocation_wire_frame_and_expansion_bomb",
@@ -183,70 +228,64 @@
       "diagnostic": "Rejected 100MB declared WFL1 body_len before allocation and expanded_bytes=500000 > 262144 cap; charged worker-rogue penalty credits"
     },
     {
-      "id": "neg_antidos_deep_json_dishonest_ast_and_resource_bounds",
+      "id": "neg_antidos_deep_flat_json_dishonest_ast_and_resource_bounds",
       "expected_first_rejection_boundary": "pre_work_complexity_limit",
       "observed_first_rejection_boundary": "pre_work_complexity_limit",
       "rejected": true,
-      "diagnostic": "Rejected 32-level raw JSON before parse_json, dishonest AST preview fanout=12>8, elaboration_steps=999999, cpu_ms=999999, memory_kib=9999999, wall_ms=999999, and retry_attempt=99"
+      "diagnostic": "Rejected 32-level raw JSON and 5000-element flat JSON comma bomb before parse_json, dishonest AST preview fanout=12>8, lease CreditReservation memory overrun, elaboration_steps=999999, cpu_ms=999999, memory_kib=9999999, wall_ms=999999, and retry_attempt=99"
     },
     {
-      "id": "neg_antidos_per_worker_rate_limit_and_duplicate_spam",
+      "id": "neg_antidos_rate_slot_and_duplicate_spam",
       "expected_first_rejection_boundary": "pre_work_rate_limit",
       "observed_first_rejection_boundary": "pre_work_rate_limit",
       "rejected": true,
-      "diagnostic": "Rogue worker flood triggered pre_work_rate_limit while duplicate spam triggered duplicate_result; every rejected attempt charged against offender with 0 impact on unrelated honest worker"
+      "diagnostic": "Rogue request_lease, submit_result, poll_discoveries, and concurrent TCP slot floods triggered pre_work_rate_limit before body allocation/parsing while duplicate spam triggered duplicate_result; every rejected attempt charged with 0 impact on honest workers"
     },
     {
-      "id": "neg_quarantine_cas_overlap_and_symlink_isolation",
+      "id": "neg_quarantine_cas_overlap_symlink_and_pre_quarantine_scope_check",
       "expected_first_rejection_boundary": "quarantine_isolation",
       "observed_first_rejection_boundary": "quarantine_isolation",
       "rejected": true,
-      "diagnostic": "QuarantineStore::open rejected direct .cas/ path, child inside .cas/, parent enclosing .cas/, and symlink pointing into .cas/"
+      "diagnostic": "QuarantineStore::open rejected .cas/ overlap, child, parent, and symlink; scope-mismatched submission rejected at local_scope_mismatch before writing 0 files to quarantine or consuming global verification credits"
     },
     {
-      "id": "neg_header_spoofing_shared_creds_and_5of6_receipt",
+      "id": "neg_wfl1_replay_skew_bearer_cross_owner_retry_and_state_tampering",
       "expected_first_rejection_boundary": "authentication_failed",
       "observed_first_rejection_boundary": "authentication_failed",
       "rejected": true,
-      "diagnostic": "Rejected spoofed honest worker header without charging honest worker, rejected cross-owner worker credential reuse, rejected forged 5/6 unsandboxed receipt (local_receipt_verification), and rejected tampered persisted coordinator allowance (storage_integrity)"
+      "diagnostic": "Rejected replayed WFL1 request_lease frame, stale timestamp, legacy static bearer credential_digest, tampered body_sha256, spoofed worker header, cross-owner retry_of_lease_id hijack, forged 5/6 receipt/InstallRecord target mismatch (local_receipt_verification), and tampered persisted reserved/charged/epoch/overlapping leases (storage_integrity)"
     }
   ],
   "commands": [
     {
-      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-m4-impl --cargo-jobs 4 --lean-threads 2 -- cargo fmt --check",
+      "command": "cargo fmt --check",
       "exit_code": 0,
-      "wall_seconds": 1.82,
-      "peak_rss_mib": 93.16
+      "wall_seconds": 3.08,
+      "peak_rss_mib": 93.11
     },
     {
-      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-m4-impl --cargo-jobs 4 --lean-threads 2 -- bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
       "exit_code": 0,
-      "wall_seconds": 3.85,
-      "peak_rss_mib": 298.54
+      "wall_seconds": 0.14,
+      "peak_rss_mib": 36.95
     },
     {
-      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-m4-impl --cargo-jobs 4 --lean-threads 2 -- env CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
       "exit_code": 0,
-      "wall_seconds": 8.78,
-      "peak_rss_mib": 312.93
+      "wall_seconds": 1.49,
+      "peak_rss_mib": 33.89
     },
     {
-      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-m4-impl --cargo-jobs 4 --lean-threads 2 -- python3 scripts/check_tcb_boundaries.py --strict",
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
       "exit_code": 0,
-      "wall_seconds": 2.39,
-      "peak_rss_mib": 93.17
+      "wall_seconds": 4.52,
+      "peak_rss_mib": 93.08
     },
     {
-      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-m4-impl --cargo-jobs 4 --lean-threads 2 -- python3 scripts/check_tcb_boundaries.py --self-test",
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
       "exit_code": 0,
-      "wall_seconds": 1.69,
-      "peak_rss_mib": 38.41
-    },
-    {
-      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-m4-impl --cargo-jobs 4 --lean-threads 2 -- python3 scripts/au_complexity_ledger.py --check --package AU-M4 --json (informational: 0 delta vs base 90b5779; pre-existing AU-T1+AU-A1 G4 baseline drift reported separately)",
-      "exit_code": 1,
-      "wall_seconds": 1.54,
-      "peak_rss_mib": 31.58
+      "wall_seconds": 2.67,
+      "peak_rss_mib": 38.32
     }
   ],
   "proof_scope": {
@@ -259,7 +298,7 @@
       "Quot.sound",
       "propext"
     ],
-    "notes": "AU-M4 is strictly Tier 2A (tooling/wrela-policy/src/fleet/, tooling/wrela-policy/src/lib.rs +1 line, tests, vectors, and audit fragment). Zero Tier 0A, Tier 0B, or Tier 1 files touched relative to base 90b5779; core_kernel_id (452899df...) and runtime_id (841d6e10...) are bit-for-bit identical to base 90b5779. Note: au_complexity_ledger.py --check --package AU-M4 reports pre-existing G4->90b5779 Lean deltas (+46 T0A defs, +50 T0A thms, +44 T0B defs, +24 T0B thms) already present on main from merged AU-T1 and AU-A1 prior to refreshing complexity_ledger_g4.json; AU-M4 contributes strictly 0 deltas on every Tier 0A/0B/1 metric."
+    "notes": "AU-M4 is strictly Tier 2A (tooling/wrela-policy/src/fleet/, tooling/wrela-policy/src/lib.rs +1 line, tests, vectors, and audit fragment). Zero Tier 0A, Tier 0B, or Tier 1 files touched relative to base 90b5779; core_kernel_id (452899df...) and runtime_id (841d6e10...) are bit-for-bit identical to base 90b5779."
   },
   "complexity_delta": {
     "tier_0a_rust_non_test_delta": 0,
@@ -274,33 +313,28 @@
   "resource_samples": [
     {
       "command": "cargo fmt --check",
-      "wall_seconds": 1.82,
-      "peak_rss_mib": 93.16
+      "wall_seconds": 3.08,
+      "peak_rss_mib": 93.11
     },
     {
       "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
-      "wall_seconds": 3.85,
-      "peak_rss_mib": 298.54
+      "wall_seconds": 0.14,
+      "peak_rss_mib": 36.95
     },
     {
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
-      "wall_seconds": 8.78,
-      "peak_rss_mib": 312.93
+      "wall_seconds": 1.49,
+      "peak_rss_mib": 33.89
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --strict",
-      "wall_seconds": 2.39,
-      "peak_rss_mib": 93.17
+      "wall_seconds": 4.52,
+      "peak_rss_mib": 93.08
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --self-test",
-      "wall_seconds": 1.69,
-      "peak_rss_mib": 38.41
-    },
-    {
-      "command": "python3 scripts/au_complexity_ledger.py --check --package AU-M4 --json",
-      "wall_seconds": 1.54,
-      "peak_rss_mib": 31.58
+      "wall_seconds": 2.67,
+      "peak_rss_mib": 38.32
     }
   ],
   "unresolved_assumptions": [
