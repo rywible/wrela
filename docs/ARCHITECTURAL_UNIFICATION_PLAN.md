@@ -498,8 +498,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-R1. **Owners:** history and progress modules, scoped `WrelaTargets/Domains/Linearizability`, register fixtures.
 
-- [ ] Define histories with invocation, response, pending calls, external order, crash cuts and correlation. Prove legal projection, progress under stated assumptions and locality for disjoint owners. Connect a bounded register implementation and actual serialized same-key calls to an abstract sequential history.
-- [ ] **Live:** admit and exercise the register with at least two overlapping clients, disjoint owners and a contended key. Reject stale read after completed write, an omitted pending obligation, infinite internal stutter and a supposed proof of independent partitions with overlapping effects. Keep schedule samples distinct from the history theorem.
+- [x] Define histories with invocation, response, pending calls, external order, crash cuts and correlation. Prove legal projection, progress under stated assumptions and locality for disjoint owners. Connect a bounded register implementation and actual serialized same-key calls to an abstract sequential history.
+- [x] **Live:** admit and exercise the register with at least two overlapping clients, disjoint owners and a contended key. Reject stale read after completed write, an omitted pending obligation, infinite internal stutter and a supposed proof of independent partitions with overlapping effects. Keep schedule samples distinct from the history theorem.
 
 ### AU-R3 · Paired-run and distributional preservation
 
@@ -727,8 +727,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-00. **Owners:** independent evaluation owner, private fixture seeds and repository-only harness. Not the author of S2.
 
-- [ ] Commit to task generators, public calibration, private qualification, promotion and final splits, budgets and metrics before exposing tasks. Reserve independent seeds for future releases. Use an independent scoring implementation and rotate held-out families. Pin the G4 baseline, reference implementations for scoring only, negative cases and task IDs. Keep evaluation material out of producer inputs, training, telemetry feeds, and CAS except legitimate admissions after evaluation.
-- [ ] **Live:** run the actual G4 pipeline on a public calibration set and a separately sealed baseline. Verify lookup-only, easy-task-only, cost-hiding and coverage-reducing producers fail qualification. Reject a scorer that drops timeouts. Keep the original reference scorer outside the experiment. Reproduce task manifests from authorized seeds; report unsupported, refuted, timed out and solved rows separately.
+- [x] Commit to task generators, public calibration, private qualification, promotion and final splits, budgets and metrics before exposing tasks. Reserve independent seeds for future releases. Use an independent scoring implementation and rotate held-out families. Pin the G4 baseline, reference implementations for scoring only, negative cases and task IDs. Keep evaluation material out of producer inputs, training, telemetry feeds, and CAS except legitimate admissions after evaluation.
+- [x] **Live:** run the actual G4 pipeline on a public calibration set and a separately sealed baseline. Verify lookup-only, easy-task-only, cost-hiding and coverage-reducing producers fail qualification. Reject a scorer that drops timeouts. Keep the original reference scorer outside the experiment. Reproduce task manifests from authorized seeds; report unsupported, refuted, timed out and solved rows separately.
 
 ### AU-S2 · Build a noninteractive bounded producer
 
