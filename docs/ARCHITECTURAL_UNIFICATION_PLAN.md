@@ -590,8 +590,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-00. **Owners:** interaction semantics, profile descriptors, mixed-decision examples and fixture ABI.
 
-- [ ] Define authority, status, publish point, payload bounds, order, acknowledgement, time, failure, loss and visibility. Prove projection to the G4 durable contract and atomic rejection. Freeze a closed profile registry with no executable user hook in the runtime. Separate observable laws from deployment settings.
-- [ ] **Live:** check a single transition emitting a business receipt and an optional sample. Reject contradictory deadlines and recovery rules, a lossy substitute for a required receipt and a capability-free adapter write. Check label and endpoint edits separately from semantic changes.
+- [x] Define authority, status, publish point, payload bounds, order, acknowledgement, time, failure, loss and visibility. Prove projection to the G4 durable contract and atomic rejection. Freeze a closed profile registry with no executable user hook in the runtime. Separate observable laws from deployment settings.
+- [x] **Live:** check a single transition emitting a business receipt and an optional sample. Reject contradictory deadlines and recovery rules, a lossy substitute for a required receipt and a capability-free adapter write. Check label and endpoint edits separately from semantic changes.
 
 ### AU-I2 · Preserve durable semantics through the new boundary
 
