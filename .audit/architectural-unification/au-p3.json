@@ -6,9 +6,9 @@
   "owner": "exp3_self_search_lab",
   "status": "passed",
   "base_sha": "a4d6b492edc64bd5cf4cb0139ea6e154f6e044249693c41ba2da632e579e8866",
-  "candidate_sha": "c2fe16e0b882c83b7e9e6aaf319942320e1e839329078f7c189ddf9d0330628b",
+  "candidate_sha": "524c794fe22ea6f9226a5eaa177101a4bf8907982b95e8ab029405a8dbb06fdc",
   "branch": "t3/au-p3-exp-3-self-search-lab-matched",
-  "timestamp_utc": "2026-12-30T04:03:38Z",
+  "timestamp_utc": "2026-12-30T05:57:58Z",
   "depends_on": [
     "AU-L1",
     "AU-S1",
@@ -34,42 +34,42 @@
     {
       "name": "p3_search_program_lib",
       "path": "scripts/au_experiments/p3_self_search/search_program_lib.py",
-      "sha256": "0b3fda4c2981678d95f6ceb074259b740152e4ad79e71fe9e535c529387c66ed"
+      "sha256": "491a4da39a613895fead2501e29e643892ab263c2a4c57dc0bd1204edf285803"
     },
     {
       "name": "p3_self_search_engine",
       "path": "scripts/au_experiments/p3_self_search/self_search_engine.py",
-      "sha256": "d35c33917c237bc267e0e9922147b36dacaada53ce83fcb890fb5ab9e8e814e3"
+      "sha256": "6726db7d49e89dc0506cf1c50c0f85246e17deee7b24679128dae0a44bf29eb7"
     },
     {
       "name": "p3_runner",
       "path": "scripts/au_experiments/p3_self_search/run_p3.py",
-      "sha256": "ff521d2ab932783120db1b2a1b0b24177a2bc96725794596171ddd86bfe2ce32"
+      "sha256": "2e2d36d27ae2ed8df30f1c1681b4071e93fbb91e88e2943430ad16bd1e884882"
     },
     {
       "name": "p3_results",
       "path": "scripts/au_experiments/p3_self_search/results_p3.json",
-      "sha256": "07ecf337caff220281311b2879ab563710f94f1c318440f3447b8dee464775c5"
+      "sha256": "55d6e45ac322677680c2d39a50e7cf40907f8e76b5883296fef1053ac9afebad"
     },
     {
       "name": "p3_dashboard_summary",
       "path": "scripts/au_experiments/p3_self_search/dashboard_summary_p3.json",
-      "sha256": "01f39f36e87f535228a2632854cc35f25743a2a6be38ae322079f552373e49d5"
+      "sha256": "327d3a6032059d8f9fe1cdff6e1112883b8189c8378c9449c35bed50f157f01f"
     },
     {
       "name": "p3_report_md",
       "path": "scripts/au_experiments/p3_self_search/REPORT.md",
-      "sha256": "559732a31c5525d8c28646354285dc609bef53a78172c322a093c48349d40456"
+      "sha256": "2f5f4e4f6e33db54bd314c85030907ee556b3596f7b9a04cb627a9e6b56789b9"
     }
   ],
   "vector_digests": {
     "p3_protocol": "59177d6dfcba4569f59f855d83f9b3948092573f8487c5633e35ece1daadf557",
-    "p3_search_program_lib": "0b3fda4c2981678d95f6ceb074259b740152e4ad79e71fe9e535c529387c66ed",
-    "p3_self_search_engine": "d35c33917c237bc267e0e9922147b36dacaada53ce83fcb890fb5ab9e8e814e3",
-    "p3_runner": "ff521d2ab932783120db1b2a1b0b24177a2bc96725794596171ddd86bfe2ce32",
-    "p3_results": "07ecf337caff220281311b2879ab563710f94f1c318440f3447b8dee464775c5",
-    "p3_dashboard_summary": "01f39f36e87f535228a2632854cc35f25743a2a6be38ae322079f552373e49d5",
-    "p3_report_md": "559732a31c5525d8c28646354285dc609bef53a78172c322a093c48349d40456"
+    "p3_search_program_lib": "491a4da39a613895fead2501e29e643892ab263c2a4c57dc0bd1204edf285803",
+    "p3_self_search_engine": "6726db7d49e89dc0506cf1c50c0f85246e17deee7b24679128dae0a44bf29eb7",
+    "p3_runner": "2e2d36d27ae2ed8df30f1c1681b4071e93fbb91e88e2943430ad16bd1e884882",
+    "p3_results": "55d6e45ac322677680c2d39a50e7cf40907f8e76b5883296fef1053ac9afebad",
+    "p3_dashboard_summary": "327d3a6032059d8f9fe1cdff6e1112883b8189c8378c9449c35bed50f157f01f",
+    "p3_report_md": "2f5f4e4f6e33db54bd314c85030907ee556b3596f7b9a04cb627a9e6b56789b9"
   },
   "positive_fixtures": [
     {
@@ -87,17 +87,17 @@
       "passed": true
     },
     {
-      "id": "p3_bounded_m0_m1_m2_self_search_and_ast_diffs",
+      "id": "p3_bounded_m0_m1_m2_self_search_matched_gen2_incumbent_state",
       "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p3_self_search/run_p3.py --run --self-test --json",
-      "expected": "M0 passes baseline qualification vs strongest_g4_control; bounded Gen 1 (M0->M1, 8 proposals, 5 failed/rejected charged) and Gen 2 (M1->M2, 6 proposals, 4 failed/rejected charged) discover genuine structural AST combinator compositions + float-free fixed-point learned weights with complete invocation logs and inherited_state vs cold_start modes",
-      "observed": "M0=226.08 units/task (100% cov), M1_inherited=103.25 (100% cov, disc=9905), M1_cold=161.00 (91.7% cov -> blocked fail-closed), M2_inherited=83.75 (100% cov, cum_disc=13835), M2_cold=88.25 (100% cov, pure structural AST)",
+      "expected": "M0 passes baseline qualification vs strongest_g4_control; Gen 1 (M0->M1) and Gen 2 (M1->M2 with matched parent_inherited_state=m1_inh_state during qualification) discover genuine structural AST combinator compositions + float-free fixed-point weights with complete audited cost ledgers",
+      "observed": "M0=226.08 (100% cov), M1_inh=103.25 (disc=9905), Gen2 parent_qual=746 (matched m1_inh_state) vs cand=619 (stage=3860, cum=13765), M2_inh=83.75, M2_cold=88.25 (100% cov)",
       "passed": true
     },
     {
       "id": "p3_mechanical_vs_algorithmic_dimension_separation",
       "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p3_self_search/run_p3.py --run --self-test --json",
-      "expected": "Dimension 1 (M0_mech) executes bit-for-bit identical search decisions (same decision_trace_digest, algorithmic_delta=0, mechanical_delta>0) while Dimension 2 (M1, M2) exhibits distinct structural AST signatures and distinct decision_trace_digests",
-      "observed": "M0_mech panel_decision_trace_digest == M0 (5f499d5f58af1bde..., alg_delta=0, mech_delta=+96 units, 218.08 units/task); M1/M2 algorithmic_change_verified=true",
+      "expected": "Dimension 1 (M0_mech) executes bit-for-bit identical search decisions (same decision_trace_digest, algorithmic_delta=0, identical AST, mechanical_cached=True) while Dimension 2 (M1, M2) enforces mechanical_cached=False, verified structural AST diff, and algorithmic_gross_savings_units > 0",
+      "observed": "M0_mech panel_decision_trace_digest == M0 (5f499d5f58af1bde..., alg_delta=0, mech_delta=+96, 218.08 units/task); M1/M2 algorithmic_change_verified=true and all 6 Dim 1/2 bypass probes blocked fail-closed",
       "passed": true
     },
     {
@@ -108,22 +108,22 @@
       "passed": true
     },
     {
-      "id": "p3_matched_continuation_three_outcomes_and_honest_breakeven",
+      "id": "p3_matched_continuation_exact_fraction_breakeven_and_zero_drift",
       "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p3_self_search/run_p3.py --run --self-test --json",
-      "expected": "Clean separation of mechanical_succession, productive_improvement, and net_compounding with exact break-even horizon and honest publication of losing range when net compounding fails within measured 12-task horizon",
-      "observed": "M1_inherited: mech=true, prod=true, net@12=false (-8431 units, losing 1..80, breakeven=81 tasks); M2_inherited: mech=true, prod=true, net@12=false (-12127 units, losing 1..97, breakeven=98 tasks); M2_cold: breakeven=101 tasks",
+      "expected": "Exact integer / Fraction horizon & break-even arithmetic with zero float-rounding drift across all 35 matched_continuation_horizon_curve rows and exact boundary D=737, gross=1474, h=12 -> breakeven=6",
+      "observed": "35/35 horizon rows zero drift; exact boundary D=737, gross=1474, h=12 -> 6; M1_inh net@12=-8431 (breakeven=81); M2_inh net@12=-12057 (breakeven=97); M2_cold breakeven=100",
       "passed": true
     },
     {
-      "id": "p3_au_p0_dashboard_reconciliation_and_14_self_tests",
+      "id": "p3_au_p0_dashboard_reconciliation_source_digests_and_20_self_tests",
       "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p3_self_search/run_p3.py --run --self-test --json",
-      "expected": "All 14 anti-gaming self-tests pass, dashboard_summary_p3.json passes au_dashboard.validate_raw_fragment + _compute_successor_improvement directly, and re-derived results_p3.json -> dashboard_summary_p3.json payload_sha256 matches bit-for-bit",
-      "observed": "14/14 self-tests PASSED; AU-P0 validate_raw_fragment OK; exact payload_sha256=61e2e56f0bd301c5d282088a2136c34c68ce8d3d1325acbb1066da566ab6521e; early_g4_diagnostic_cannot_qualify_m0_for_au_l5=true",
+      "expected": "All 20 anti-gaming self-tests pass remotely and locally; dashboard_summary_p3.json passes au_dashboard.validate_raw_fragment(repo_root=REPO_ROOT, verify_source_digests=True); continuation_analysis, environment_pin.tool_digests (vs live runtime_id & core_kernel_id), and payload_sha256 reconcile bit-for-bit",
+      "observed": "20/20 self-tests PASSED remotely (live_core_kernel_id_checked=True) and locally; AU-P0 validate_raw_fragment(verify_source_digests=True) OK; exact payload_sha256=e304ef2e57123bd397699376c43ea3ced03ab0d710966b8442988826402215dc",
       "passed": true
     },
     {
       "id": "p3_tcb_boundaries_strict_and_self_test",
-      "command": "python3 scripts/check_tcb_boundaries.py --strict && python3 scripts/check_tcb_boundaries.py --self-test",
+      "command": "python3 -B scripts/check_tcb_boundaries.py --strict && python3 -B scripts/check_tcb_boundaries.py --self-test",
       "expected": "Zero TCB boundary violations, zero Tier 0A/0B/1/2A edits vs a4d6b49, and all check_tcb_boundaries self-tests pass",
       "observed": "violations=0, total_kernel_id_loc=79673 unchanged, ALL check_tcb_boundaries.py --self-test CHECKS PASSED",
       "passed": true
@@ -138,11 +138,11 @@
       "diagnostic": "deliberately_weak_seed failed baseline qualification vs strongest_g4_control (coverage 0.000 < 1.000)"
     },
     {
-      "id": "neg_p3_noop_rename_and_constant_tweak_rejected_non_structural",
+      "id": "neg_p3_noop_rename_constant_tweak_and_algebraic_identity_rewrites_rejected",
       "expected_first_rejection_boundary": "p3_structural_novelty_gate:STRUCTURAL_NOVELTY_FAILED",
       "observed_first_rejection_boundary": "p3_structural_novelty_gate:STRUCTURAL_NOVELTY_FAILED",
       "rejected": true,
-      "diagnostic": "no_op_op_id_rename rejected with STRUCTURAL_NOVELTY_FAILED:NO_OP_RENAME; constant_tweak_only rejected with STRUCTURAL_NOVELTY_FAILED:CONSTANT_TWEAK_ONLY"
+      "diagnostic": "Rejected no_op_op_id_rename, constant_tweak_only, conditional(pred,T,T), duplicate/1-branch/nested parallel_portfolio, nested bounded_repeat(bounded_repeat(B)), and app-idle meta_mutate_program in sequence/portfolio (ST-04 & ST-16)"
     },
     {
       "id": "neg_p3_supervisor_budget_overrun_and_ast_depth_exceeded",
@@ -152,25 +152,39 @@
       "diagnostic": "max_cpu_ms=999999 rejected with BUDGET_EXCEEDS_SUPERVISOR_CEILING; 35-level AST rejected with AST_DEPTH_EXCEEDED (> 32)"
     },
     {
-      "id": "neg_p3_omitted_discovery_and_failed_attempt_cost_caught",
+      "id": "neg_p3_panel_eval_and_paired_tamper_bypasses_blocked",
+      "expected_first_rejection_boundary": "p3_panel_audit_gate:INVALID_PANEL_EVALUATION",
+      "observed_first_rejection_boundary": "p3_panel_audit_gate:INVALID_PANEL_EVALUATION",
+      "rejected": true,
+      "diagnostic": "All 13 panel/paired/baseline-qual tamper probes (empty per_task, duplicate task_id, alg+mech!=total, len(invocation_log)!=invocation_count, panel_decision_trace_digest, solved_count/coverage/total/mean mismatch, mismatched task sets) failed closed with INVALID_PANEL_EVALUATION (ST-17)"
+    },
+    {
+      "id": "neg_p3_omitted_or_forged_discovery_attempt_and_qualification_costs_caught",
       "expected_first_rejection_boundary": "p3_discovery_ledger_audit:OMITTED_DISCOVERY_OR_FAILED_COST",
       "observed_first_rejection_boundary": "p3_discovery_ledger_audit:OMITTED_DISCOVERY_OR_FAILED_COST",
       "rejected": true,
-      "diagnostic": "Zeroed discovery cost, dropped failed_attempts_count, and zero-cost attempt all raised OMITTED_DISCOVERY_OR_FAILED_COST fail-closed"
+      "diagnostic": "All 9 discovery ledger bypasses (zero discovery, dropped failed count, zero attempt cost, empty attempts, attempts_total mismatch, declared_disc!=raw_sum, declared_qual!=parent+cand, empty discovery_stages on Dim 2, undiscovered stage) raised OMITTED_DISCOVERY_OR_FAILED_COST (ST-07)"
+    },
+    {
+      "id": "neg_p3_dimension_1_vs_2_separation_bypasses_blocked",
+      "expected_first_rejection_boundary": "p3_dimension_separation_gate:DIMENSION_SEPARATION_VIOLATION",
+      "observed_first_rejection_boundary": "p3_dimension_separation_gate:DIMENSION_SEPARATION_VIOLATION",
+      "rejected": true,
+      "diagnostic": "Blocked Dim 2 mechanical_cached=True smuggling, tampered structural_diff, Dim 2 zero-algorithmic-savings productive_improvement, and Dim 1 non-zero algorithmic delta / differing AST / uncached bypasses (ST-18)"
     },
     {
       "id": "neg_p3_coverage_drop_blocks_productive_and_compounding",
       "expected_first_rejection_boundary": "p3_continuation_evaluator:COVERAGE_REGRESSION",
       "observed_first_rejection_boundary": "p3_continuation_evaluator:COVERAGE_REGRESSION",
       "rejected": true,
-      "diagnostic": "Synthetic coverage drop (0.916667 < 1.0) and real M1_cold coverage drop (0.916667 < 1.0) both blocked mechanical_succession, productive_improvement, and net_compounding fail-closed"
+      "diagnostic": "Synthetic coverage drop (0.916667 < 1.0) and real M1_cold coverage drop (0.916667 < 1.0) both blocked mechanical_succession, productive_improvement, and net_compounding fail-closed (ST-10)"
     },
     {
-      "id": "neg_p3_tampered_results_json_diverges_from_dashboard",
-      "expected_first_rejection_boundary": "p3_artifact_rederivation_check:SHA256_MISMATCH",
-      "observed_first_rejection_boundary": "p3_artifact_rederivation_check:SHA256_MISMATCH",
+      "id": "neg_p3_dashboard_controls_continuation_provenance_and_tool_pin_bypasses_blocked",
+      "expected_first_rejection_boundary": "p3_dashboard_integrity_gates:FAIL_CLOSED",
+      "observed_first_rejection_boundary": "p3_dashboard_integrity_gates:FAIL_CLOSED",
       "rejected": true,
-      "diagnostic": "Mutating raw held-out task cost by +1 unit caused re-derived dashboard_summary_p3.json payload_sha256 (786a5f56d7133afe...) to diverge from committed payload_sha256 (61e2e56f0bd301c5...)"
+      "diagnostic": "Blocked weak_seed/noop_rename/constant_tweak control verdict flips (CONTROL_VERDICT_VIOLATION), tampered continuation_analysis (CONTINUATION_ANALYSIS_MISMATCH), tampered source_provenance (SOURCE_PROVENANCE_MISMATCH), tampered tool_digests/live runtime_id & core_kernel_id (ENVIRONMENT_PIN_IDENTITY_MISMATCH), and raw results_p3.json tampering (ST-14 & ST-19)"
     },
     {
       "id": "neg_p3_three_live_negative_refusal_specs_rejected_by_check_spec",
@@ -184,20 +198,26 @@
     {
       "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p3_self_search/run_p3.py --run --self-test --json",
       "exit_code": 0,
-      "wall_seconds": 102.4,
-      "peak_rss_mib": 332.43
+      "wall_seconds": 202.671,
+      "peak_rss_mib": null
     },
     {
-      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "command": "python3 -B scripts/au_experiments/p3_self_search/run_p3.py --self-test --json",
       "exit_code": 0,
-      "wall_seconds": 2.8,
-      "peak_rss_mib": 95.41
+      "wall_seconds": 0.307,
+      "peak_rss_mib": 40.84
     },
     {
-      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "command": "python3 -B scripts/check_tcb_boundaries.py --strict",
       "exit_code": 0,
-      "wall_seconds": 1.88,
-      "peak_rss_mib": 38.38
+      "wall_seconds": 3.652,
+      "peak_rss_mib": 90.55
+    },
+    {
+      "command": "python3 -B scripts/check_tcb_boundaries.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 2.645,
+      "peak_rss_mib": 34.08
     }
   ],
   "proof_scope": {
@@ -242,7 +262,7 @@
     "held_out_dev_tasks": 12,
     "live_six_kernel_admissions_count": 5,
     "live_six_kernel_admissions_all_6_of_6_sandboxed": true,
-    "self_tests_passed": 14,
+    "self_tests_passed": 20,
     "m0_held_out_mean_units": 226.083333,
     "m0_mech_held_out_mean_units": 218.083333,
     "m0_mech_identical_decisions": true,
@@ -254,22 +274,25 @@
     "m2_cold_coverage": 1.0,
     "gen1_discovery_and_qual_units": 9905,
     "gen1_failed_attempts_charged": 5,
-    "gen2_stage_discovery_and_qual_units": 3930,
+    "gen2_parent_qual_units_matched_state": 746,
+    "gen2_candidate_qual_units": 619,
+    "gen2_qualification_units": 1365,
+    "gen2_stage_discovery_and_qual_units": 3860,
     "gen2_failed_attempts_charged": 4,
-    "m2_cumulative_discovery_and_qual_units": 13835,
+    "m2_cumulative_discovery_and_qual_units": 13765,
     "m1_inherited_net_savings_measured_h12": -8431,
     "m1_inherited_breakeven_tasks": 81,
     "m1_inherited_losing_range_tasks": [
       1,
       80
     ],
-    "m2_inherited_net_savings_measured_h12": -12127,
-    "m2_inherited_breakeven_tasks": 98,
+    "m2_inherited_net_savings_measured_h12": -12057,
+    "m2_inherited_breakeven_tasks": 97,
     "m2_inherited_losing_range_tasks": [
       1,
-      97
+      96
     ],
-    "m2_cold_breakeven_tasks": 101,
+    "m2_cold_breakeven_tasks": 100,
     "m1_inherited_three_outcomes": {
       "mechanical_succession": true,
       "productive_improvement": true,
@@ -280,29 +303,34 @@
       "productive_improvement": true,
       "net_compounding_within_measured_horizon": false
     },
-    "dashboard_payload_sha256": "61e2e56f0bd301c5d282088a2136c34c68ce8d3d1325acbb1066da566ab6521e"
+    "dashboard_payload_sha256": "e304ef2e57123bd397699376c43ea3ced03ab0d710966b8442988826402215dc"
   },
   "resource_samples": [
     {
       "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p3_self_search/run_p3.py --run --self-test --json",
-      "wall_seconds": 102.4,
-      "peak_rss_mib": 332.43
+      "wall_seconds": 202.671,
+      "peak_rss_mib": null
     },
     {
-      "command": "python3 scripts/check_tcb_boundaries.py --strict",
-      "wall_seconds": 2.8,
-      "peak_rss_mib": 95.41
+      "command": "python3 -B scripts/au_experiments/p3_self_search/run_p3.py --self-test --json",
+      "wall_seconds": 0.307,
+      "peak_rss_mib": 40.84
     },
     {
-      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
-      "wall_seconds": 1.88,
-      "peak_rss_mib": 38.38
+      "command": "python3 -B scripts/check_tcb_boundaries.py --strict",
+      "wall_seconds": 3.652,
+      "peak_rss_mib": 90.55
+    },
+    {
+      "command": "python3 -B scripts/check_tcb_boundaries.py --self-test",
+      "wall_seconds": 2.645,
+      "peak_rss_mib": 34.08
     }
   ],
   "unresolved_assumptions": [
     "Early G4-control diagnostics freeze the strongest available G4 non-recursive controls before AU-S2 exists and CANNOT qualify M0 for AU-L5 or satisfy R3; M0 must be independently requalified against the strongest frozen AU-S2 producer once AU-S2 lands.",
     "The editable SearchProgramData AST interpreter in AU-P3 is a starting experimental laboratory aligned with AU-L1 (wrela.au.search_program.v1), never a production search restriction.",
-    "Net compounding fails within the measured 12-task held-out horizon (M1_inherited net=-8431 units, losing range 1..80 tasks, break-even=81; M2_inherited net=-12127 units, losing range 1..97 tasks, break-even=98); break-even projections assume stationary task distributions and never count as observed savings.",
+    "Net compounding fails within the measured 12-task held-out horizon (M1_inherited net=-8431 units, losing range 1..80 tasks, break-even=81; M2_inherited net=-12057 units, losing range 1..96 tasks, break-even=97); break-even projections assume stationary task distributions and never count as observed savings.",
     "Only the 5 representative held-out anchor tasks with existing G4 Lean proofs underwent live 6/6 sandboxed wrela admit; remaining public calibration/dev tasks are explicitly labeled pre-AU-S2 check-spec + independent property-oracle evaluations and never labeled [PROVED]."
   ],
   "host_context": {
@@ -311,6 +339,6 @@
     "ram_gib": 123.8,
     "os": "Linux 7.0.0-1021-aws (x86_64)",
     "lean_toolchain": "leanprover/lean4:v4.37.1",
-    "cache_state": "warm_wrela_aws_heavy_au_p3_impl"
+    "cache_state": "warm_wrela_aws_heavy_au_p3_fix"
   }
 }
