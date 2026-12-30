@@ -6,9 +6,9 @@
   "owner": "refinement_histories_owner",
   "status": "passed",
   "base_sha": "eb1c825d057d009bc69780f9bc57463c7663bd6858d8946806b3151790d5cf98",
-  "candidate_sha": "0d0750d5425cc3b1821581e051d9dbf18abdd59c1452c15533d1996488fc95a2",
+  "candidate_sha": "c15e31d53a3637142a296fc6374ce984f0a22e7b833386f6299cf3e3964666f7",
   "branch": "t3/au-r2-concurrent-histories-disjoint",
-  "timestamp_utc": "2026-12-30T03:18:18Z",
+  "timestamp_utc": "2026-12-30T03:37:13Z",
   "depends_on": [
     "AU-R1"
   ],
@@ -25,7 +25,7 @@
     {
       "name": "WrelaCore.Refinement.Histories",
       "path": "lean/core/WrelaCore/Refinement/Histories.lean",
-      "sha256": "5603daf51c16044373032dc737eacd2ac8181848f013c4de12a7483495239ef7"
+      "sha256": "d8f7b29b816a06f860c4b8711387df9eac15b93ae49ad695937411a008972c78"
     },
     {
       "name": "WrelaTargets.Domains.Linearizability",
@@ -35,20 +35,20 @@
     {
       "name": "WrelaCI.AuHistoriesTests",
       "path": "lean/ci/WrelaCI/AuHistoriesTests.lean",
-      "sha256": "a14279d18d009b8b5bd0a94b41f8e42e7810aff68987d2a55860b1b423537c4e"
+      "sha256": "024d243478f08a82ebaa5d176a02b3d09ccf151bf1daa14e96e4fba8892d5b89"
     }
   ],
   "vector_digests": {
     "bounded_register_wrela": "af8e5eb0f3fe53f9449221306e2f4a1bec3268bb222c22cebcf25c9788f1f957",
-    "verify_r2_py": "8b99c38b3e812801e0ca0e3153942af52513159e460a85e04077e829154d112c",
-    "au_histories_tests": "a14279d18d009b8b5bd0a94b41f8e42e7810aff68987d2a55860b1b423537c4e"
+    "verify_r2_py": "f93545f50a2cdf3c7c0b16fa542080a027a5f88184801ecb3419c839bbb0efb0",
+    "au_histories_tests": "024d243478f08a82ebaa5d176a02b3d09ccf151bf1daa14e96e4fba8892d5b89"
   },
   "positive_fixtures": [
     {
       "id": "au_r2_lake_build_histories_linearizability_ci",
       "command": "bash scripts/run_guarded.sh lake build WrelaCore.Refinement.Histories WrelaTargets.Domains.Linearizability WrelaCI.AuHistoriesTests",
       "expected": "0 errors, 0 warnings",
-      "observed": "rc=0, wall=0.1819s, 0 warnings",
+      "observed": "rc=0, wall=0.1698s, 0 warnings",
       "passed": true
     },
     {
@@ -62,14 +62,14 @@
       "id": "au_r2_dynamic_collect_axioms",
       "command": "Lean.collectAxioms sweep across Histories, Linearizability, AuHistoriesTests",
       "expected": "axioms subset of {propext, Quot.sound, Classical.choice}, 0 custom axioms, 0 sorry",
-      "observed": "modules=3, total_theorems=261, axioms=['Classical.choice', 'Quot.sound', 'propext']",
+      "observed": "modules=3, total_theorems=250, axioms=['Classical.choice', 'Quot.sound', 'propext']",
       "passed": true
     },
     {
       "id": "au_r2_bounded_register_universal_linearizability_and_refinement",
       "command": "WrelaTargets.Domains.Linearizability.{concReg_stepTraceToHistory, concReg_refines_absReg, concReg_disjoint_keys_local, concReg_same_key_serialized, scheduleSample_not_implies_linearizable}",
       "expected": "Universal StepTraceToHistory linearizability + TotalRefinementJudgment + Herlihy-Wing locality + ScheduleSample separation kernel-checked",
-      "observed": "Histories elab=2725.1ms, Linearizability elab=2923.1ms, AuHistoriesTests elab=1149.7ms",
+      "observed": "Histories elab=2217.8ms, Linearizability elab=2099.0ms, AuHistoriesTests elab=871.3ms",
       "passed": true
     },
     {
@@ -122,72 +122,86 @@
       "observed_first_rejection_boundary": "lean_kernel_disjoint_effect_channels_and_global_linearizability",
       "rejected": true,
       "diagnostic": "Proved \u00ac DisjointEffectChannels some some \u2227 ([10,20] \u2260 [20,10]) \u2227 locally linearizable per-owner projections \u2227 \u00ac Linearizable sharedAuditSpec hOverlap in WrelaCI.AuHistoriesTests.neg_overlapping_effects_break_locality."
+    },
+    {
+      "id": "neg_unfair_no_internal_fails_EventualResponse",
+      "expected_first_rejection_boundary": "lean_kernel_eventual_response_requires_fair_internal",
+      "observed_first_rejection_boundary": "lean_kernel_eventual_response_requires_fair_internal",
+      "rejected": true,
+      "diagnostic": "Proved \u00ac EventualResponse on concSerialLayer 2 1000 from non-quiescent \u27e8initRegState, 1\u27e9 under unfairNoInternalSched (fun t => if t = 0 then .dispatchCall else .stall) in WrelaCI.AuHistoriesTests.neg_unfair_no_internal_fails_EventualResponse, proving fair_internal is genuinely required."
+    },
+    {
+      "id": "neg_nondet_infinite_loop_fails_EventualResponse",
+      "expected_first_rejection_boundary": "lean_kernel_eventual_response_trace_universal_rejects_nondet_loop",
+      "observed_first_rejection_boundary": "lean_kernel_eventual_response_trace_universal_rejects_nondet_loop",
+      "rejected": true,
+      "diagnostic": "Proved \u00ac EventualResponse on nondetLoopLayer from \u27e8initRegState, 1\u27e9 under every scheduler (including explicit fairSched satisfying fair_internal \u2227 fair_dispatch) in WrelaCI.AuHistoriesTests.neg_nondet_infinite_loop_fails_EventualResponse."
     }
   ],
   "commands": [
     {
       "command": "bash scripts/run_guarded.sh lake build WrelaCore.Refinement.Histories WrelaTargets.Domains.Linearizability WrelaCI.AuHistoriesTests",
       "exit_code": 0,
-      "wall_seconds": 0.1819,
-      "peak_rss_mib": 118.99
+      "wall_seconds": 0.1698,
+      "peak_rss_mib": 119.06
     },
     {
       "command": "lake env lean -o <tmp>/cold_WrelaCore_Refinement_Histories.olean lean/core/WrelaCore/Refinement/Histories.lean",
       "exit_code": 0,
-      "wall_seconds": 2.7251,
-      "peak_rss_mib": 586.07
+      "wall_seconds": 2.2178,
+      "peak_rss_mib": 562.34
     },
     {
       "command": "lake env lean --run <tmp>/inspect_WrelaCore_Refinement_Histories.lean",
       "exit_code": 0,
-      "wall_seconds": 2.1412,
-      "peak_rss_mib": 1870.64
+      "wall_seconds": 2.4919,
+      "peak_rss_mib": 1877.95
     },
     {
       "command": "lake env lean -o <tmp>/cold_WrelaTargets_Domains_Linearizability.olean lean/targets/WrelaTargets/Domains/Linearizability.lean",
       "exit_code": 0,
-      "wall_seconds": 2.9231,
-      "peak_rss_mib": 725.24
+      "wall_seconds": 2.099,
+      "peak_rss_mib": 708.93
     },
     {
       "command": "lake env lean --run <tmp>/inspect_WrelaTargets_Domains_Linearizability.lean",
       "exit_code": 0,
-      "wall_seconds": 2.3392,
-      "peak_rss_mib": 1874.62
+      "wall_seconds": 2.2124,
+      "peak_rss_mib": 1880.88
     },
     {
       "command": "lake env lean -o <tmp>/cold_WrelaCI_AuHistoriesTests.olean lean/ci/WrelaCI/AuHistoriesTests.lean",
       "exit_code": 0,
-      "wall_seconds": 1.1497,
-      "peak_rss_mib": 622.3
+      "wall_seconds": 0.8713,
+      "peak_rss_mib": 622.63
     },
     {
       "command": "lake env lean --run <tmp>/inspect_WrelaCI_AuHistoriesTests.lean",
       "exit_code": 0,
-      "wall_seconds": 1.7666,
-      "peak_rss_mib": 1877.68
+      "wall_seconds": 1.7126,
+      "peak_rss_mib": 1880.45
     },
     {
       "command": "wrela check-spec --spec cas_seed/refinement/r2/bounded_register.wrela --root . --json",
       "exit_code": 0,
-      "wall_seconds": 0.0038,
-      "peak_rss_mib": 5.75
+      "wall_seconds": 0.0021,
+      "peak_rss_mib": 5.67
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --strict",
       "exit_code": 0,
-      "wall_seconds": 3.1817,
-      "peak_rss_mib": 92.33
+      "wall_seconds": 2.3738,
+      "peak_rss_mib": 92.48
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --self-test",
       "exit_code": 0,
-      "wall_seconds": 2.1289,
-      "peak_rss_mib": 38.41
+      "wall_seconds": 1.6493,
+      "peak_rss_mib": 38.3
     }
   ],
   "proof_scope": {
-    "core_kernel_id": "69a00038c9c68c0bafafc275cef53159c04f9b78a26017c91f453487ae130ec6",
+    "core_kernel_id": "0114f577b768a42d5ad9ef973bae053c87ca1812131aaa17fee3f34a520cbdf5",
     "baseline_g4_core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
     "target_cone_id": "e780b2656c2bf635a84e44ceeb179732994240c8d7303243efc29c5a38828484",
     "target_cone_modules": [
@@ -348,14 +362,17 @@
   "module_audits": {
     "WrelaCore.Refinement.Histories": {
       "module": "WrelaCore.Refinement.Histories",
-      "decl_count": 254,
-      "theorem_count": 113,
-      "total_proof_dag_nodes": 92695,
+      "decl_count": 236,
+      "private_decl_count": 26,
+      "theorem_count": 111,
+      "total_proof_dag_nodes": 105425,
       "axioms": [
         "Classical.choice",
         "Quot.sound",
         "propext"
       ],
+      "private_decls_audited": true,
+      "implemented_by_rejected": true,
       "transitive_module_count": 685,
       "has_rv64_import_path": false,
       "has_hyper_prob_reflect_import_path": false,
@@ -370,7 +387,7 @@
           "type_dag_nodes": 450
         },
         "WrelaCore.Refinement.progress_under_fairness": {
-          "proof_dag_nodes": 3480,
+          "proof_dag_nodes": 7129,
           "type_dag_nodes": 370
         },
         "WrelaCore.Refinement.disjoint_product_preserves_linearizable": {
@@ -378,19 +395,22 @@
           "type_dag_nodes": 273
         }
       },
-      "inspect_wall_seconds": 2.1412,
-      "inspect_peak_rss_mib": 1870.64
+      "inspect_wall_seconds": 2.4919,
+      "inspect_peak_rss_mib": 1877.95
     },
     "WrelaTargets.Domains.Linearizability": {
       "module": "WrelaTargets.Domains.Linearizability",
-      "decl_count": 400,
-      "theorem_count": 134,
-      "total_proof_dag_nodes": 88105,
+      "decl_count": 350,
+      "private_decl_count": 9,
+      "theorem_count": 123,
+      "total_proof_dag_nodes": 93199,
       "axioms": [
         "Classical.choice",
         "Quot.sound",
         "propext"
       ],
+      "private_decls_audited": true,
+      "implemented_by_rejected": true,
       "transitive_module_count": 686,
       "has_rv64_import_path": false,
       "has_hyper_prob_reflect_import_path": false,
@@ -413,19 +433,22 @@
           "type_dag_nodes": 55
         }
       },
-      "inspect_wall_seconds": 2.3392,
-      "inspect_peak_rss_mib": 1874.62
+      "inspect_wall_seconds": 2.2124,
+      "inspect_peak_rss_mib": 1880.88
     },
     "WrelaCI.AuHistoriesTests": {
       "module": "WrelaCI.AuHistoriesTests",
-      "decl_count": 46,
-      "theorem_count": 14,
-      "total_proof_dag_nodes": 34186,
+      "decl_count": 24,
+      "private_decl_count": 1,
+      "theorem_count": 16,
+      "total_proof_dag_nodes": 36569,
       "axioms": [
         "Classical.choice",
         "Quot.sound",
         "propext"
       ],
+      "private_decls_audited": true,
+      "implemented_by_rejected": true,
       "transitive_module_count": 687,
       "has_rv64_import_path": false,
       "has_hyper_prob_reflect_import_path": false,
@@ -436,99 +459,99 @@
           "type_dag_nodes": 30
         },
         "WrelaCI.AuHistoriesTests.au_r2_sanity_check": {
-          "proof_dag_nodes": 270,
-          "type_dag_nodes": 150
+          "proof_dag_nodes": 410,
+          "type_dag_nodes": 241
         }
       },
-      "inspect_wall_seconds": 1.7666,
-      "inspect_peak_rss_mib": 1877.68
+      "inspect_wall_seconds": 1.7126,
+      "inspect_peak_rss_mib": 1880.45
     }
   },
   "module_timings": {
     "WrelaCore.Refinement.Histories": {
       "path": "lean/core/WrelaCore/Refinement/Histories.lean",
-      "elaboration_ms": 2725.1,
-      "wall_seconds": 2.7251,
-      "peak_rss_mib": 586.07,
-      "olean_bytes": 6250080,
-      "source_bytes": 98790,
-      "source_loc": 1974
+      "elaboration_ms": 2217.8,
+      "wall_seconds": 2.2178,
+      "peak_rss_mib": 562.34,
+      "olean_bytes": 6424000,
+      "source_bytes": 102562,
+      "source_loc": 2047
     },
     "WrelaTargets.Domains.Linearizability": {
       "path": "lean/targets/WrelaTargets/Domains/Linearizability.lean",
-      "elaboration_ms": 2923.1,
-      "wall_seconds": 2.9231,
-      "peak_rss_mib": 725.24,
+      "elaboration_ms": 2099.0,
+      "wall_seconds": 2.099,
+      "peak_rss_mib": 708.93,
       "olean_bytes": 5149592,
       "source_bytes": 104778,
       "source_loc": 2162
     },
     "WrelaCI.AuHistoriesTests": {
       "path": "lean/ci/WrelaCI/AuHistoriesTests.lean",
-      "elaboration_ms": 1149.7,
-      "wall_seconds": 1.1497,
-      "peak_rss_mib": 622.3,
-      "olean_bytes": 1545664,
-      "source_bytes": 52206,
-      "source_loc": 965
+      "elaboration_ms": 871.3,
+      "wall_seconds": 0.8713,
+      "peak_rss_mib": 622.63,
+      "olean_bytes": 1629640,
+      "source_bytes": 56291,
+      "source_loc": 1042
     }
   },
   "resource_samples": [
     {
       "label": "lake_build_au_r2_all",
-      "wall_seconds": 0.1819,
-      "peak_rss_mib": 118.99
+      "wall_seconds": 0.1698,
+      "peak_rss_mib": 119.06
     },
     {
       "label": "cold_elaborate_WrelaCore.Refinement.Histories",
-      "wall_seconds": 2.7251,
-      "peak_rss_mib": 586.07,
-      "olean_bytes": 6250080,
-      "total_proof_dag_nodes": 92695
+      "wall_seconds": 2.2178,
+      "peak_rss_mib": 562.34,
+      "olean_bytes": 6424000,
+      "total_proof_dag_nodes": 105425
     },
     {
       "label": "inspect_axioms_and_imports_WrelaCore.Refinement.Histories",
-      "wall_seconds": 2.1412,
-      "peak_rss_mib": 1870.64
+      "wall_seconds": 2.4919,
+      "peak_rss_mib": 1877.95
     },
     {
       "label": "cold_elaborate_WrelaTargets.Domains.Linearizability",
-      "wall_seconds": 2.9231,
-      "peak_rss_mib": 725.24,
+      "wall_seconds": 2.099,
+      "peak_rss_mib": 708.93,
       "olean_bytes": 5149592,
-      "total_proof_dag_nodes": 88105
+      "total_proof_dag_nodes": 93199
     },
     {
       "label": "inspect_axioms_and_imports_WrelaTargets.Domains.Linearizability",
-      "wall_seconds": 2.3392,
-      "peak_rss_mib": 1874.62
+      "wall_seconds": 2.2124,
+      "peak_rss_mib": 1880.88
     },
     {
       "label": "cold_elaborate_WrelaCI.AuHistoriesTests",
-      "wall_seconds": 1.1497,
-      "peak_rss_mib": 622.3,
-      "olean_bytes": 1545664,
-      "total_proof_dag_nodes": 34186
+      "wall_seconds": 0.8713,
+      "peak_rss_mib": 622.63,
+      "olean_bytes": 1629640,
+      "total_proof_dag_nodes": 36569
     },
     {
       "label": "inspect_axioms_and_imports_WrelaCI.AuHistoriesTests",
-      "wall_seconds": 1.7666,
-      "peak_rss_mib": 1877.68
+      "wall_seconds": 1.7126,
+      "peak_rss_mib": 1880.45
     },
     {
       "label": "wrela_check_spec_bounded_register",
-      "wall_seconds": 0.0038,
-      "peak_rss_mib": 5.75
+      "wall_seconds": 0.0021,
+      "peak_rss_mib": 5.67
     },
     {
       "label": "check_tcb_boundaries_strict",
-      "wall_seconds": 3.1817,
-      "peak_rss_mib": 92.33
+      "wall_seconds": 2.3738,
+      "peak_rss_mib": 92.48
     },
     {
       "label": "check_tcb_boundaries_self_test",
-      "wall_seconds": 2.1289,
-      "peak_rss_mib": 38.41
+      "wall_seconds": 1.6493,
+      "peak_rss_mib": 38.3
     }
   ],
   "unresolved_assumptions": [
