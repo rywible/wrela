@@ -620,8 +620,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-00. **Owners:** handoff boundary types, transition semantics, summary specification and cut generators.
 
-- [ ] Define covered histories, eligible cut, transfer relation, candidate and owner bindings, outstanding obligations and permitted visible transition. Separate theorem identity from private instance state. Specify a bounded validator and a replayable decision record with no secret payload. State the cut-class factorization and separate reusable, pair-specific and live premises. Classify stateless, quiescent, checkpoint, representation-changing, outstanding-effect, lease/concurrent, probabilistic/secret and distributed cuts; mark unsupported combinations explicitly.
-- [ ] **Live:** enumerate cuts for a small funded booking service, worker and lease. Show two equal public snapshots with different pending effects or elapsed ticks require different handoff decisions. Reject a descriptor that omits a required obligation or treats an unknown schema as empty.
+- [x] Define covered histories, eligible cut, transfer relation, candidate and owner bindings, outstanding obligations and permitted visible transition. Separate theorem identity from private instance state. Specify a bounded validator and a replayable decision record with no secret payload. State the cut-class factorization and separate reusable, pair-specific and live premises. Classify stateless, quiescent, checkpoint, representation-changing, outstanding-effect, lease/concurrent, probabilistic/secret and distributed cuts; mark unsupported combinations explicitly.
+- [x] **Live:** enumerate cuts for a small funded booking service, worker and lease. Show two equal public snapshots with different pending effects or elapsed ticks require different handoff decisions. Reject a descriptor that omits a required obligation or treats an unknown schema as empty.
 
 ### AU-H2 · Prove export, transfer, and recovery equivalence
 
