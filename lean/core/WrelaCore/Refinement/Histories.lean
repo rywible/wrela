@@ -1687,9 +1687,11 @@ structure FairnessAssumption (Env Eff S I : Type)
   dom_ok        : domA sa input
 
 /-- Liveness predicate: from concrete state `sc` with pending call `(cid, cl, ow, i)`,
-    there exists a finite schedule time `tResp` at which `sched` dispatches the call
-    from a quiescent state `sc*` (`WFStutter.SilentStar impl sc sc*`) producing a
-    correlated response matching `spec` via `π`. -/
+    for EVERY `sched`-driven concrete trace `f : Nat → Sc` starting at `sc` (taking
+    an `impl.silent` transition whenever `sched t = .internalStep` and one is enabled,
+    and stuttering in place otherwise), there exist finite schedule times `tQ ≤ tResp`
+    such that `f tQ` is quiescent and `sched` dispatches the call at `tResp`, producing
+    a correlated response matching `spec` via `π`. -/
 def EventualResponse
     {uC uA : CostUnit} {CostC CostA Sc Sa I OC EC EffC OA EA EffA F DC DA Ack Out : Type}
     (R : Sc → Sa → Prop)
@@ -1698,19 +1700,25 @@ def EventualResponse
     (spec : LayerSystem uA CostA Sa I OA EA EffA F DA Ack Out)
     (sched : Nat → SchedAction)
     (sc : Sc) (sa : Sa) (i : I) : Prop :=
-  ∃ (tResp : Nat) (scQ scNext : Sc) (saNext : Sa) (outC : Outcome OC EC) (effsC : List EffC),
-    sched tResp = .dispatchCall ∧
-    WFStutter.SilentStar impl sc scQ ∧
-    impl.contract.inv scQ ∧
-    R scQ sa ∧
-    (∀ sc'', ¬ impl.silent scQ sc'') ∧
-    impl.contract.step scQ i scNext outC effsC ∧
-    spec.contract.step sa i saNext (π.mapOutcome outC) (π.projectEffs effsC) ∧
-    R scNext saNext
+  ∀ (f : Nat → Sc),
+    f 0 = sc →
+    (∀ t,
+      (sched t = .internalStep ∧ impl.silent (f t) (f (t + 1))) ∨
+      ((sched t ≠ .internalStep ∨ ∀ s', ¬ impl.silent (f t) s') ∧ f (t + 1) = f t)) →
+    ∃ (tQ tResp : Nat) (scNext : Sc) (saNext : Sa) (outC : Outcome OC EC) (effsC : List EffC),
+      tQ ≤ tResp ∧
+      sched tResp = .dispatchCall ∧
+      impl.contract.inv (f tQ) ∧
+      R (f tQ) sa ∧
+      (∀ sc'', ¬ impl.silent (f tQ) sc'') ∧
+      impl.contract.step (f tQ) i scNext outC effsC ∧
+      spec.contract.step sa i saNext (π.mapOutcome outC) (π.projectEffs effsC) ∧
+      R scNext saNext
 
 /-- Progress theorem under explicit `FairnessAssumption`:
     combining `RefinementJudgment` (`WFStutter` / `stutter_discipline`), `TotalOnDomain`,
-    and explicit `FairnessAssumption` proves `EventualResponse`. -/
+    and explicit `FairnessAssumption` (`fair_internal` + `fair_dispatch`) proves
+    `EventualResponse` universally over all `fair.sched`-driven concrete traces. -/
 theorem progress_under_fairness
     {uC uA : CostUnit} {CostC CostA Sc Sa I OC EC EffC OA EA EffA F DC DA Ack Out Env : Type}
     {profile : ContractProfile}
@@ -1727,24 +1735,87 @@ theorem progress_under_fairness
     {sc : Sc} (hR : R sc fair.sa)
     (hcInv : impl.contract.inv sc) (hsInv : spec.contract.inv fair.sa) :
     EventualResponse R π impl spec fair.sched sc fair.sa fair.input := by
-  have hquiesc : ∃ scQ, WFStutter.SilentStar impl sc scQ ∧ impl.contract.inv scQ ∧ R scQ fair.sa ∧
-      ∀ sc'', ¬ impl.silent scQ sc'' := by
+  intro f hf0 htrace
+  have hquiesc : ∃ tQ,
+      impl.contract.inv (f tQ) ∧ R (f tQ) fair.sa ∧ ∀ sc'', ¬ impl.silent (f tQ) sc'' := by
     cases hhw : profile.hasHiddenWork with
-    | true =>
-      exact (hj.stutter_law hhw).reaches_quiescent hnoSpec hR hcInv hsInv
     | false =>
-      exact ⟨sc, WFStutter.SilentStar.refl sc, hcInv, hR,
-        fun sc'' => hj.stutter_discipline hhw sc sc'' hcInv⟩
-  obtain ⟨scQ, hstar, hqInv, hqR, hqDone⟩ := hquiesc
-  have hdomC : impl.contract.dom scQ fair.input :=
-    hj.dom_preserve rfl fair.env fair.eh scQ fair.sa fair.input
+      refine ⟨0, hf0 ▸ hcInv, hf0 ▸ hR, ?_⟩
+      intro sc''
+      exact hj.stutter_discipline hhw (f 0) sc'' (hf0 ▸ hcInv)
+    | true =>
+      obtain ⟨α, lt, Rrank, wf, hiff, hsil⟩ := (hj.stutter_law hhw).exists_rank
+      obtain ⟨r0, hr0⟩ := (hiff (f 0) fair.sa).mp (hf0 ▸ hR)
+      have hfirst : ∀ d u, fair.sched (u + d) = .internalStep →
+          ∃ t', u ≤ t' ∧ fair.sched t' = .internalStep ∧
+            ∀ m, u ≤ m → m < t' → fair.sched m ≠ .internalStep := by
+        intro d
+        induction d with
+        | zero =>
+          intro u hu
+          exact ⟨u, Nat.le_refl u, by simpa using hu, fun m h1 h2 => by omega⟩
+        | succ d' ih =>
+          intro u hu
+          by_cases hnow : fair.sched u = .internalStep
+          · exact ⟨u, Nat.le_refl u, hnow, fun m h1 h2 => by omega⟩
+          · have hu' : fair.sched ((u + 1) + d') = .internalStep := by
+              have hidx : (u + 1) + d' = u + (d' + 1) := by omega
+              rw [hidx]; exact hu
+            obtain ⟨t', hle', hst', hmin'⟩ := ih (u + 1) hu'
+            refine ⟨t', by omega, hst', fun m hm1 hm2 => ?_⟩
+            rcases Nat.eq_or_lt_of_le hm1 with rfl | hlt
+            · exact hnow
+            · exact hmin' m hlt hm2
+      suffices ∀ (r : α) (t : Nat), Rrank r (f t) fair.sa → impl.contract.inv (f t) →
+          ∃ tQ, impl.contract.inv (f tQ) ∧ R (f tQ) fair.sa ∧
+            ∀ sc'', ¬ impl.silent (f tQ) sc'' by
+        exact this r0 0 hr0 (hf0 ▸ hcInv)
+      intro r
+      refine wf.induction
+        (C := fun x => ∀ t, Rrank x (f t) fair.sa → impl.contract.inv (f t) →
+          ∃ tQ, impl.contract.inv (f tQ) ∧ R (f tQ) fair.sa ∧
+            ∀ sc'', ¬ impl.silent (f tQ) sc'') r ?_
+      intro x ih t hrx hinvt
+      obtain ⟨tMax, hleMax, hschedMax⟩ := fair.fair_internal t
+      have hschedSum : fair.sched (t + (tMax - t)) = .internalStep := by
+        have hidx : t + (tMax - t) = tMax := by omega
+        rwa [hidx]
+      obtain ⟨t', hle', hst', hmin'⟩ := hfirst (tMax - t) t hschedSum
+      have hstay : ∀ k, t + k ≤ t' → f (t + k) = f t := by
+        intro k
+        induction k with
+        | zero => intro _; rfl
+        | succ k' ihk =>
+          intro hle
+          have heqk : f (t + k') = f t := ihk (by omega)
+          have hne : fair.sched (t + k') ≠ .internalStep := hmin' (t + k') (by omega) (by omega)
+          rcases htrace (t + k') with ⟨hact, _⟩ | ⟨_, hhold⟩
+          · exact False.elim (hne hact)
+          · exact hhold.trans heqk
+      have hft' : f t' = f t := by
+        have h := hstay (t' - t) (by omega)
+        have hidx : t + (t' - t) = t' := by omega
+        rwa [hidx] at h
+      have hr' : Rrank x (f t') fair.sa := hft'.symm ▸ hrx
+      have hinvt' : impl.contract.inv (f t') := hft'.symm ▸ hinvt
+      rcases htrace t' with ⟨_, hsilStep⟩ | ⟨hcond, _⟩
+      · rcases hsil x (f t') fair.sa (f (t' + 1)) hr' hinvt' hsInv hsilStep with
+          ⟨r', hlt, hRr'⟩ | ⟨sa', _, hsilA, _⟩
+        · exact ih r' hlt (t' + 1) hRr' (impl.silent_inv (f t') (f (t' + 1)) hinvt' hsilStep)
+        · exact False.elim (hnoSpec fair.sa sa' hsilA)
+      · rcases hcond with hne | hdone
+        · exact False.elim (hne hst')
+        · exact ⟨t', hinvt', (hiff (f t') fair.sa).mpr ⟨x, hr'⟩, hdone⟩
+  obtain ⟨tQ, hqInv, hqR, hqDone⟩ := hquiesc
+  have hdomC : impl.contract.dom (f tQ) fair.input :=
+    hj.dom_preserve rfl fair.env fair.eh (f tQ) fair.sa fair.input
       fair.env_ok hqR hqInv hsInv fair.dom_ok
-  obtain ⟨scNext, outC, effsC, hstepC⟩ := htot scQ fair.input hqInv hdomC
+  obtain ⟨scNext, outC, effsC, hstepC⟩ := htot (f tQ) fair.input hqInv hdomC
   obtain ⟨saNext, hstepA, hRNext⟩ :=
-    hj.step_sim rfl rfl fair.env fair.eh scQ fair.sa fair.input scNext outC effsC
+    hj.step_sim rfl rfl fair.env fair.eh (f tQ) fair.sa fair.input scNext outC effsC
       fair.env_ok hqR hqInv hsInv fair.dom_ok hstepC
-  obtain ⟨tResp, _, hdisp⟩ := fair.fair_dispatch 0
-  exact ⟨tResp, scQ, scNext, saNext, outC, effsC, hdisp, hstar, hqInv, hqR, hqDone,
+  obtain ⟨tResp, hleResp, hdisp⟩ := fair.fair_dispatch tQ
+  exact ⟨tQ, tResp, scNext, saNext, outC, effsC, hleResp, hdisp, hqInv, hqR, hqDone,
     hstepC, hstepA, hRNext⟩
 
 /-- Safety-vs-Liveness separation theorem:
@@ -1759,7 +1830,9 @@ theorem safety_does_not_imply_liveness
     (spec : LayerSystem uA CostA Sa I OA EA EffA F DA Ack Out)
     (sc : Sc) (sa : Sa) (i : I) :
     ¬ EventualResponse R π impl spec (fun _ => .stall) sc sa i := by
-  rintro ⟨_, _, _, _, _, _, hdisp, _⟩
+  intro hev
+  obtain ⟨_, _, _, _, _, _, _, hdisp, _⟩ :=
+    hev (fun _ => sc) rfl (fun _ => Or.inr ⟨Or.inl (fun h => by cases h), rfl⟩)
   cases hdisp
 
 /-! ============================================================================

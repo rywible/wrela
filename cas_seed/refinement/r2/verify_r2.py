@@ -163,6 +163,8 @@ MODULES_TO_AUDIT: Tuple[Tuple[str, str, Tuple[str, ...], List[str], List[str]], 
             "WrelaCI.AuHistoriesTests.neg_post_crash_stale_read_omits_committed",
             "WrelaCI.AuHistoriesTests.neg_infinite_internal_stutter",
             "WrelaCI.AuHistoriesTests.neg_overlapping_effects_break_locality",
+            "WrelaCI.AuHistoriesTests.neg_unfair_no_internal_fails_EventualResponse",
+            "WrelaCI.AuHistoriesTests.neg_nondet_infinite_loop_fails_EventualResponse",
             "WrelaCI.AuHistoriesTests.au_r2_sanity_check",
         ],
         [
@@ -298,6 +300,30 @@ partial def countExprDagAux (e : Expr) (seen : Std.HashSet Expr) : Std.HashSet E
 def exprDagSize (e : Expr) : Nat :=
   (countExprDagAux e ({{}} : Std.HashSet Expr)).size
 
+def isCompilerCtorIdxImpl (env : Environment) (n tgt : Name) : Bool :=
+  match n with
+  | .str p "ctorIdx" =>
+    tgt == Name.str n "_impl" &&
+    match env.constants.find? p with
+    | some (.inductInfo _) => true
+    | _ => false
+  | _ => false
+
+def isAllowedCompilerNonSafe (env : Environment) (n : Name) : Bool :=
+  match n with
+  | .str (.str p "ctorIdx") "_impl" =>
+    match env.constants.find? p with
+    | some (.inductInfo _) => true
+    | _ => false
+  | .str p "_unsafe_rec" =>
+    n.isInternalDetail && (env.constants.find? p).isSome
+  | _ => false
+
+def isUserOrPrivateDecl (n : Name) : Bool :=
+  match privateToUserName? n with
+  | some un => !un.isInternalDetail
+  | none => !n.isInternalDetail
+
 def main : IO Unit := do
   initSearchPath (← findSysroot)
   let env ← importModules #[{{ module := `{mod_name} }}] {{}} 0
@@ -305,34 +331,56 @@ def main : IO Unit := do
     | throw (IO.userError "module `{mod_name}` not found")
   let constNames := env.header.moduleData[modIdx.toNat]!.constNames
   let mut declCount : Nat := 0
+  let mut privateDeclCount : Nat := 0
   let mut thmCount : Nat := 0
   let mut totalProofDagNodes : Nat := 0
   let mut usedAxioms : NameSet := {{}}
   let coreCtx : Core.Context := {{ fileName := "inspect", fileMap := FileMap.ofString "" }}
   let coreState : Core.State := {{ env := env }}
   for n in constNames do
-    if !n.isInternal then
-      if let some ci := env.constants.find? n then
-        match ci with
-        | .thmInfo v =>
+    if let some tgt := Lean.Compiler.getImplementedBy? env n then
+      if !isCompilerCtorIdxImpl env n tgt then
+        throw (IO.userError s!"forbidden @[implemented_by] attribute: {{n}} -> {{tgt}}")
+    if Lean.isExtern env n then
+      throw (IO.userError s!"forbidden @[extern] attribute: {{n}}")
+    let auditUserOrPrivate := isUserOrPrivateDecl n
+    if let some ci := env.constants.find? n then
+      match ci with
+      | .thmInfo v =>
+        let (axs, _) ← ((Lean.collectAxioms n : CoreM (Array Name)).toIO coreCtx coreState)
+        for ax in axs do
+          usedAxioms := usedAxioms.insert ax
+        if auditUserOrPrivate then
           declCount := declCount + 1
           thmCount := thmCount + 1
+          if isPrivateName n then
+            privateDeclCount := privateDeclCount + 1
           totalProofDagNodes := totalProofDagNodes + exprDagSize v.value
+      | .defnInfo v =>
+        if v.safety != DefinitionSafety.safe && !isAllowedCompilerNonSafe env n then
+          throw (IO.userError s!"non-safe definition: {{n}}")
+        if v.safety == DefinitionSafety.safe then
           let (axs, _) ← ((Lean.collectAxioms n : CoreM (Array Name)).toIO coreCtx coreState)
           for ax in axs do
             usedAxioms := usedAxioms.insert ax
-        | .defnInfo v =>
+        if auditUserOrPrivate then
           declCount := declCount + 1
-          if v.safety != DefinitionSafety.safe then
-            throw (IO.userError s!"non-safe definition: {{n}}")
-          let (axs, _) ← ((Lean.collectAxioms n : CoreM (Array Name)).toIO coreCtx coreState)
-          for ax in axs do
-            usedAxioms := usedAxioms.insert ax
-        | .axiomInfo _ =>
-          throw (IO.userError s!"custom axiom declared in module: {{n}}")
-        | .opaqueInfo _ =>
-          throw (IO.userError s!"opaque/partial declaration in module: {{n}}")
-        | _ => pure ()
+          if isPrivateName n then
+            privateDeclCount := privateDeclCount + 1
+      | .axiomInfo _ =>
+        throw (IO.userError s!"custom axiom declared in module: {{n}}")
+      | .opaqueInfo _ =>
+        throw (IO.userError s!"opaque/partial declaration in module: {{n}}")
+      | .inductInfo v =>
+        if v.isUnsafe then
+          throw (IO.userError s!"unsafe inductive in module: {{n}}")
+      | .ctorInfo v =>
+        if v.isUnsafe then
+          throw (IO.userError s!"unsafe constructor in module: {{n}}")
+      | .recInfo v =>
+        if v.isUnsafe then
+          throw (IO.userError s!"unsafe recursor in module: {{n}}")
+      | _ => pure ()
   let reqs : List Name := [{req_list}]
   let mut missing : Array String := #[]
   for r in reqs do
@@ -351,6 +399,7 @@ def main : IO Unit := do
   let impNames := (env.header.moduleNames.toList.map toString).mergeSort (· < ·)
   let axList := (usedAxioms.toList.map toString).mergeSort (· < ·)
   IO.println s!"DECLS={{declCount}}"
+  IO.println s!"PRIVATE_DECLS={{privateDeclCount}}"
   IO.println s!"THEOREMS={{thmCount}}"
   IO.println s!"TOTAL_PROOF_DAG_NODES={{totalProofDagNodes}}"
   IO.println s!"AXIOMS={{String.intercalate "," axList}}"
@@ -382,6 +431,7 @@ def inspect_module(
         raise RuntimeError(f"Unexpected stderr during audit of {mod_name}:\n{proc.stderr}")
 
     decls = 0
+    private_decls = 0
     thms = 0
     total_dag = 0
     axioms: List[str] = []
@@ -391,6 +441,8 @@ def inspect_module(
     for ln in proc.stdout.splitlines():
         if ln.startswith("DECLS="):
             decls = int(ln.split("=", 1)[1].strip())
+        elif ln.startswith("PRIVATE_DECLS="):
+            private_decls = int(ln.split("=", 1)[1].strip())
         elif ln.startswith("THEOREMS="):
             thms = int(ln.split("=", 1)[1].strip())
         elif ln.startswith("TOTAL_PROOF_DAG_NODES="):
@@ -430,9 +482,12 @@ def inspect_module(
     return {
         "module": mod_name,
         "decl_count": decls,
+        "private_decl_count": private_decls,
         "theorem_count": thms,
         "total_proof_dag_nodes": total_dag,
         "axioms": axioms,
+        "private_decls_audited": True,
+        "implemented_by_rejected": True,
         "transitive_module_count": len(transitive_mods),
         "has_rv64_import_path": any("Isa.Rv64" in m for m in transitive_mods),
         "has_hyper_prob_reflect_import_path": any("HyperProbReflect" in m for m in transitive_mods),
@@ -1276,6 +1331,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "observed_first_rejection_boundary": "lean_kernel_disjoint_effect_channels_and_global_linearizability",
                 "rejected": True,
                 "diagnostic": "Proved ¬ DisjointEffectChannels some some ∧ ([10,20] ≠ [20,10]) ∧ locally linearizable per-owner projections ∧ ¬ Linearizable sharedAuditSpec hOverlap in WrelaCI.AuHistoriesTests.neg_overlapping_effects_break_locality.",
+            },
+            {
+                "id": "neg_unfair_no_internal_fails_EventualResponse",
+                "expected_first_rejection_boundary": "lean_kernel_eventual_response_requires_fair_internal",
+                "observed_first_rejection_boundary": "lean_kernel_eventual_response_requires_fair_internal",
+                "rejected": True,
+                "diagnostic": "Proved ¬ EventualResponse on concSerialLayer 2 1000 from non-quiescent ⟨initRegState, 1⟩ under unfairNoInternalSched (fun t => if t = 0 then .dispatchCall else .stall) in WrelaCI.AuHistoriesTests.neg_unfair_no_internal_fails_EventualResponse, proving fair_internal is genuinely required.",
+            },
+            {
+                "id": "neg_nondet_infinite_loop_fails_EventualResponse",
+                "expected_first_rejection_boundary": "lean_kernel_eventual_response_trace_universal_rejects_nondet_loop",
+                "observed_first_rejection_boundary": "lean_kernel_eventual_response_trace_universal_rejects_nondet_loop",
+                "rejected": True,
+                "diagnostic": "Proved ¬ EventualResponse on nondetLoopLayer from ⟨initRegState, 1⟩ under every scheduler (including explicit fairSched satisfying fair_internal ∧ fair_dispatch) in WrelaCI.AuHistoriesTests.neg_nondet_infinite_loop_fails_EventualResponse.",
             },
         ],
         "commands": commands_log,

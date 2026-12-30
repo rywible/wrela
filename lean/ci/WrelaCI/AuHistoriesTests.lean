@@ -17,14 +17,14 @@
      (`disjoint_product_preserves_linearizable`).
   5. Finite `ScheduleSample` vs universal `Linearizable` separation
      (`scheduleSample_not_implies_linearizable`).
-  6. ALL FOUR mandatory concrete machine-checked negative counterexamples:
+  6. ALL mandatory concrete machine-checked negative counterexamples:
      (1) `neg_stale_read_after_completed_write`
      (2) `neg_omitted_pending_at_recover`, `neg_omitted_pending_in_witness`,
          and `neg_post_crash_stale_read_omits_committed`
      (3) `neg_infinite_internal_stutter`
-     (4) `neg_overlapping_channels_refute_disjoint`,
-         `neg_overlapping_effects_non_commuting`, and
-         `neg_overlapping_effects_not_globally_linearizable`
+     (4) `neg_overlapping_effects_break_locality`
+     (5) `neg_unfair_no_internal_fails_EventualResponse` and
+         `neg_nondet_infinite_loop_fails_EventualResponse`
 
   Architectural invariants:
   - ZERO transitive imports of `WrelaCore.Isa.Rv64`!
@@ -948,6 +948,74 @@ theorem neg_overlapping_effects_break_locality :
           | n + 4 => simp [hOverlap] at hiH; omega
   exact ⟨hNotDisj, hNonComm, hlin0, hlin1, hNotGlobal⟩
 
+/-- Scheduler that dispatches at `t = 0` but never grants `.internalStep`
+    (violating `fair_internal`). -/
+def unfairNoInternalSched : Nat → SchedAction :=
+  fun t => if t = 0 then .dispatchCall else .stall
+
+/-- NEGATIVE #5A: Even on the safe, well-founded `concSerialLayer 2 1000` starting
+    from non-quiescent state `⟨initRegState, 1⟩`, omitting `fair_internal` strictly
+    refutes `EventualResponse` — proving `fair_internal` is genuinely required! -/
+theorem neg_unfair_no_internal_fails_EventualResponse :
+    ¬ EventualResponse concRegRel concRegObsMap
+        (concSerialLayer 2 1000) (absRegLayer 2 1000)
+        unfairNoInternalSched ⟨initRegState, 1⟩ initRegState (.write 0 42) := by
+  intro hev
+  let sc0 : ConcSerialState := ⟨initRegState, 1⟩
+  have htrace : ∀ t,
+      (unfairNoInternalSched t = .internalStep ∧ (concSerialLayer 2 1000).silent sc0 sc0) ∨
+      ((unfairNoInternalSched t ≠ .internalStep ∨ ∀ s', ¬ (concSerialLayer 2 1000).silent sc0 s') ∧
+        sc0 = sc0) := by
+    intro t
+    refine Or.inr ⟨Or.inl ?_, rfl⟩
+    dsimp only [unfairNoInternalSched]
+    split <;> decide
+  obtain ⟨tQ, _, _, _, _, _, _, _, _, _, hqDone, _⟩ := hev (fun _ => sc0) rfl htrace
+  exact hqDone ⟨initRegState, 0⟩ ⟨by decide, rfl⟩
+
+/-- Nondeterministic concrete register layer whose `silent` relation allows BOTH a
+    terminating scrub step (`scrubLeft - 1`) AND a silent self-loop (`s' = s`) whenever
+    `0 < s.scrubLeft`. -/
+def nondetLoopLayer :
+    LayerSystem regCostUnit Nat ConcSerialState RegOp RegRes RegErr ConcRegEff
+      (Nat → RegCell) RegState RegState Unit :=
+  { concSerialLayer 2 1000 with
+    silent := fun s s' =>
+      (0 < s.scrubLeft ∧ s' = s) ∨
+      (0 < s.scrubLeft ∧ s' = { s with scrubLeft := s.scrubLeft - 1 })
+    silent_inv := by
+      intro s s' ⟨hb, hsc⟩ hs
+      rcases hs with ⟨_, rfl⟩ | ⟨_, rfl⟩
+      · exact ⟨hb, hsc⟩
+      · exact ⟨hb, by dsimp only; omega⟩ }
+
+/-- NEGATIVE #5B: A nondeterministic infinite silent loop (`nondetLoopLayer`) strictly
+    fails `EventualResponse` from `⟨initRegState, 1⟩` even under an explicit fair
+    scheduler (in fact under EVERY scheduler), because the trace-universal definition
+    rejects adversarial non-terminating silent branches! -/
+theorem neg_nondet_infinite_loop_fails_EventualResponse :
+    let fairSched : Nat → SchedAction := fun t => if t % 2 = 0 then .internalStep else .dispatchCall
+    (∀ t, ∃ t', t ≤ t' ∧ fairSched t' = .internalStep) ∧
+    (∀ t, ∃ t', t ≤ t' ∧ fairSched t' = .dispatchCall) ∧
+    (∀ sched,
+      ¬ EventualResponse concRegRel concRegObsMap
+          nondetLoopLayer (absRegLayer 2 1000)
+          sched ⟨initRegState, 1⟩ initRegState (.write 0 42)) := by
+  let fairSched : Nat → SchedAction := fun t => if t % 2 = 0 then .internalStep else .dispatchCall
+  refine ⟨fun t => ⟨2 * t, by omega, by simp⟩,
+          fun t => ⟨2 * t + 1, by omega, by simp⟩, ?_⟩
+  intro sched hev
+  let sc0 : ConcSerialState := ⟨initRegState, 1⟩
+  have htrace : ∀ t,
+      (sched t = .internalStep ∧ nondetLoopLayer.silent sc0 sc0) ∨
+      ((sched t ≠ .internalStep ∨ ∀ s', ¬ nondetLoopLayer.silent sc0 s') ∧ sc0 = sc0) := by
+    intro t
+    by_cases hact : sched t = .internalStep
+    · exact Or.inl ⟨hact, Or.inl ⟨by decide, rfl⟩⟩
+    · exact Or.inr ⟨Or.inl hact, rfl⟩
+  obtain ⟨tQ, _, _, _, _, _, _, _, _, _, hqDone, _⟩ := hev (fun _ => sc0) rfl htrace
+  exact hqDone sc0 (Or.inl ⟨by decide, rfl⟩)
+
 /-- Top-level AU-R2 sanity conjunction combining all flagship positive & negative checks. -/
 theorem au_r2_sanity_check :
     Linearizable (absRegSeqSpec 2 1000) multiClientHistory ∧
@@ -956,10 +1024,19 @@ theorem au_r2_sanity_check :
         , .invoke 2 1 0 (.read 0), .respond 2 1 0 (.readVal 0 0) ] ∧
     ¬ WellFormedHistory
         ([ .invoke 1 0 0 (.write 0 7), .crashCut 1 0 [1], .recover 1 0 [] ] : History RegOp RegRes) ∧
-    ¬ DisjointEffectChannels (some : Nat → Option Nat) (some : Nat → Option Nat) :=
+    ¬ DisjointEffectChannels (some : Nat → Option Nat) (some : Nat → Option Nat) ∧
+    ¬ EventualResponse concRegRel concRegObsMap
+        (concSerialLayer 2 1000) (absRegLayer 2 1000)
+        unfairNoInternalSched ⟨initRegState, 1⟩ initRegState (.write 0 42) ∧
+    ¬ EventualResponse concRegRel concRegObsMap
+        nondetLoopLayer (absRegLayer 2 1000)
+        (fun t => if t % 2 = 0 then .internalStep else .dispatchCall)
+        ⟨initRegState, 1⟩ initRegState (.write 0 42) :=
   ⟨pos_multi_client_contended_and_disjoint_linearizable.2,
    neg_stale_read_after_completed_write.2,
    neg_omitted_pending_at_recover.1,
-   neg_overlapping_effects_break_locality.1⟩
+   neg_overlapping_effects_break_locality.1,
+   neg_unfair_no_internal_fails_EventualResponse,
+   neg_nondet_infinite_loop_fails_EventualResponse.2.2 _⟩
 
 end WrelaCI.AuHistoriesTests
