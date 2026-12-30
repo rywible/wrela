@@ -491,8 +491,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-00. **Owners:** `WrelaCore/Refinement/Basic`, `Composition`, and core proof tests.
 
-- [ ] Factor G4's initialization, domain, step, acceptance, framing, observation, cost and recovery obligations. Prove identity, transitivity, composition of observation maps, and preservation under compatible framing. Derive the required law set from the contract, not an optional producer flag.
-- [ ] **Live:** compose a three-step representation/algorithm/contract proof for seats and a keyed running sum. Reject a narrowed domain, invented rejection, lost visible event and hidden nontermination. Measure elaboration and exported proof size against direct G4 proofs.
+- [x] Factor G4's initialization, domain, step, acceptance, framing, observation, cost and recovery obligations. Prove identity, transitivity, composition of observation maps, and preservation under compatible framing. Derive the required law set from the contract, not an optional producer flag.
+- [x] **Live:** compose a three-step representation/algorithm/contract proof for seats and a keyed running sum. Reject a narrowed domain, invented rejection, lost visible event and hidden nontermination. Measure elaboration and exported proof size against direct G4 proofs.
 
 ### AU-R2 · Histories, concurrent refinement, and progress
 
