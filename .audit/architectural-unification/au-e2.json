@@ -6,9 +6,9 @@
   "owner": "evidence_traversal_owner",
   "status": "passed",
   "base_sha": "52c7a7f50f649f5c0d14885a38a7007f2fadaba1985f557731df63930f36ae03",
-  "candidate_sha": "6dd1f859a982ba0627e62af2e191a4246469a21545b38435f4bb7b67102898e0",
+  "candidate_sha": "4eb3c2f5c7da6eea717d5eb9d478721ea00d08f145dd519e43cced27cc605344",
   "branch": "t3/au-e1-au-e2-canonical-evidence-graph",
-  "timestamp_utc": "2026-12-30T03:02:00Z",
+  "timestamp_utc": "2026-12-30T03:28:30Z",
   "depends_on": [
     "AU-E1"
   ],
@@ -25,7 +25,7 @@
     {
       "name": "evidence_validator_tier0a",
       "path": "tcb/wrela-admit/src/evidence/validator.rs",
-      "sha256": "af142802f8da8b238b14b40ca5ed26e3abbc26886a4b1b31ac9e9b02c6d6bc9d"
+      "sha256": "034d79220bd736c64c1ac9c928f7cf3362160dbf48c547b7ea8a3957f2d241c1"
     },
     {
       "name": "evidence_reverse_index_tier2a",
@@ -34,9 +34,9 @@
     }
   ],
   "vector_digests": {
-    "evidence_graph_vectors": "720325a1fa8af3a65c3971ad938feebfbe38e20bc10e79b50b56074c78ce67c2",
-    "evidence_graph_tests": "23920dee6fbae3a9bae7d83ec755c078ba9e588febd42386169973b1d39e3e6d",
-    "evidence_index_tests": "2726a5288c12bd8bc7137e27d1df5016455e54060220b60a20dee61d0a7971d9"
+    "evidence_graph_vectors": "a2829423fc547349f7d41d627aa43e9de48e9645f074507ebf53ec3350a4c378",
+    "evidence_graph_tests": "7665b16a0e9989ce9c53340fd28970aadb1184479945c7c21315b2022c30e983",
+    "evidence_index_tests": "9e589bc0dad3631d4aa0210f572858433812d0dae2396f50929d280e449187ec"
   },
   "traversal_scaling_metrics": {
     "chain_16": {
@@ -44,7 +44,7 @@
       "evidence_nodes_visited": 16,
       "edge_checks": 15,
       "max_depth_observed": 15,
-      "total_decoded_bytes": 6610,
+      "total_decoded_bytes": 7954,
       "peak_stack_depth": 16,
       "peak_working_set_bytes": 3192
     },
@@ -54,7 +54,7 @@
       "evidence_nodes_visited": 16,
       "edge_checks": 20,
       "max_depth_observed": 10,
-      "total_decoded_bytes": 7255,
+      "total_decoded_bytes": 8599,
       "peak_stack_depth": 11,
       "peak_working_set_bytes": 2272
     },
@@ -63,7 +63,7 @@
       "evidence_nodes_visited": 256,
       "edge_checks": 255,
       "max_depth_observed": 255,
-      "total_decoded_bytes": 104050,
+      "total_decoded_bytes": 125554,
       "peak_stack_depth": 256,
       "peak_working_set_bytes": 47352
     },
@@ -73,7 +73,7 @@
       "evidence_nodes_visited": 256,
       "edge_checks": 340,
       "max_depth_observed": 170,
-      "total_decoded_bytes": 115015,
+      "total_decoded_bytes": 136519,
       "peak_stack_depth": 171,
       "peak_working_set_bytes": 31712
     },
@@ -82,7 +82,7 @@
       "evidence_nodes_visited": 4096,
       "edge_checks": 4095,
       "max_depth_observed": 4095,
-      "total_decoded_bytes": 1663090,
+      "total_decoded_bytes": 2007154,
       "peak_stack_depth": 4096,
       "peak_working_set_bytes": 753912
     },
@@ -92,7 +92,7 @@
       "evidence_nodes_visited": 4096,
       "edge_checks": 5460,
       "max_depth_observed": 2730,
-      "total_decoded_bytes": 1839175,
+      "total_decoded_bytes": 2183239,
       "peak_stack_depth": 2731,
       "peak_working_set_bytes": 502752
     }
@@ -102,28 +102,35 @@
       "id": "e2_diamond_and_chain_scaling_16_256_4096",
       "command": "cargo nextest run --profile ci --locked -p wrela-admit -E 'test(diamond_and_chain_scaling_16_256_4096_single_visit_per_node)'",
       "expected": "each reachable node visited exactly once at 16, 256, and 4,096 nodes across chains and exponential-path diamonds with valid topological order and bounded decoded bytes/working set",
-      "observed": "PASS: diamond_4096 (2^1365 paths) visited=4096, edge_checks=5460, decoded_bytes=1839175, peak_ws_bytes=502752",
+      "observed": "PASS (0.170s): diamond_4096 (2^1365 paths) visited=4096, edge_checks=5460, decoded_bytes=2183239, peak_ws_bytes=502752",
       "passed": true
     },
     {
       "id": "e2_scoped_tier0b_and_global_core_kernel_invalidation",
       "command": "cargo nextest run --profile ci --locked -p wrela-admit -E 'test(scoped_tier0b_invalidation_and_global_core_kernel_invalidation)'",
       "expected": "WrelaTargets.Isa.WasmSimd cone change invalidates direct + indirect-via-prooflib SIMD roots while rv64im & wasm_int stay valid; core_kernel_id change invalidates all roots globally",
-      "observed": "PASS (0.005s): rv64im & wasm_int Ok; simd_direct & simd_indirect TargetConeMismatch; global core_kernel_id change CoreKernelMismatch on all 4 roots",
+      "observed": "PASS (0.007s): rv64im & wasm_int Ok; simd_direct & simd_indirect TargetConeMismatch; global core_kernel_id change CoreKernelMismatch on all 4 roots",
       "passed": true
     },
     {
       "id": "e2_tier2a_reverse_index_impact_queries",
       "command": "cargo nextest run --profile ci --locked -p wrela-policy -E 'test(reverse_index_scoped_and_global_invalidation_matches_tier0a)'",
       "expected": "Tier 2A reverse index reports exact invalidated/unaffected roots for TargetModuleChanged, ProoflibChanged, ToolArtifactChanged, and CoreKernelChanged",
-      "observed": "PASS: exact match on all 4 invalidation trigger classes",
+      "observed": "PASS (0.004s): exact match on all 4 invalidation trigger classes",
       "passed": true
     },
     {
       "id": "e2_dropped_or_corrupted_tier2a_index_preserves_tier0a_verdicts",
       "command": "cargo nextest run --profile ci --locked -p wrela-policy -E 'test(dropping_or_corrupting_tier2a_reverse_index_never_alters_tier0a_verdicts)'",
       "expected": "dropping, wiping, stripping prooflib/tool edges, or hiding WasmSimd in Tier 2A reverse index produces bit-for-bit identical Tier 0A admission and invalidation verdicts",
-      "observed": "PASS: bit-for-bit identical BTreeMap<AdmissionRootId, Result<ValidatedClosure, EvidenceError>> across all 5 index states x 3 scenarios",
+      "observed": "PASS (0.011s): bit-for-bit identical BTreeMap<AdmissionRootId, Result<ValidatedClosure, EvidenceError>> across all 5 index states x 3 scenarios",
+      "passed": true
+    },
+    {
+      "id": "e2_audit_exploit_regressions_and_reverse_index_parity",
+      "command": "cargo nextest run --profile ci --locked -p wrela-admit -p wrela-policy -E 'test(exploit_regressions_refutation_activation_schema_runtime_quorum_limits_bindings_and_manifests) | test(reverse_index_cannot_mask_conflicting_tool_binding_or_smuggled_prooflib_edge)'",
+      "expected": "all 10 audit exploits rejected fail-closed; valid refutation closure exposes realization_id == None; matching cross-node tool bindings and WrelaCore/WrelaCore.* manifests pass",
+      "observed": "PASS (0.007s + 0.005s): all 10 exploit classes closed and Tier 2A index parity verified",
       "passed": true
     }
   ],
@@ -140,7 +147,7 @@
       "expected_first_rejection_boundary": "bounded_traversal_limits",
       "observed_first_rejection_boundary": "bounded_traversal_limits",
       "rejected": true,
-      "diagnostic": "exact_first_record_limit_boundaries rejected at first offending record for RecordBytes, NodeCount (7->8), Fanout (2->3), Depth on chain (6->7) AND asymmetric diamond (4->5 via subtree height), and TotalDecodedBytes (exact-1)"
+      "diagnostic": "exact_first_record_limit_boundaries and parent activation walk (EXPLOIT_3) rejected at first offending record for RecordBytes, NodeCount (7->8 and parent activation 3->4), Fanout (2->3), Depth on chain (6->7) AND asymmetric diamond (4->5 via subtree height), and TotalDecodedBytes (exact-1)"
     },
     {
       "id": "e2_missing_premise_and_wrong_claim_with_matching_kind",
@@ -150,60 +157,67 @@
       "diagnostic": "missing premise -> MissingObject; matching ClaimKind with wrong subject -> PremiseSubjectMismatch; matching ClaimKind & subject with wrong expected_claim_id -> PremiseClaimIdMismatch"
     },
     {
-      "id": "e2_stale_tool_receipt_and_undeclared_prooflib_target_module",
+      "id": "e2_stale_tool_receipt_conflicting_tool_binding_and_undeclared_prooflib_target_module",
       "expected_first_rejection_boundary": "transitive_trust_closure",
       "observed_first_rejection_boundary": "transitive_trust_closure",
       "rejected": true,
-      "diagnostic": "stale K1/C tool receipt -> CoreKernelMismatch(stale_tid); indirect WrelaTargets.Isa.WasmSharedRegions via prooflib omitted from root -> UndeclaredTargetModule"
+      "diagnostic": "stale K1/C tool receipt -> CoreKernelMismatch(stale_tid); cross-node conflicting tool_artifact_digest -> evidence_id (EXPLOIT_5) -> InvalidRecord; indirect WrelaTargets.Isa.WasmSharedRegions via prooflib omitted from root -> UndeclaredTargetModule"
     },
     {
-      "id": "e2_tampered_hmac_olean_manifest_quorum_versions_goals_pins_runtime",
+      "id": "e2_refutation_activation_mixed_refutation_schema_and_missing_runtime_id",
+      "expected_first_rejection_boundary": "root_and_activation_binding",
+      "observed_first_rejection_boundary": "root_and_activation_binding",
+      "rejected": true,
+      "diagnostic": "EXPLOIT_1A refutation root into validate_activation -> RootBindingMismatch(refutation_root); EXPLOIT_1B mixed [SourceCorrespondence,Refinement,Refutation] root -> RootBindingMismatch(mixed_refutation_goals); EXPLOIT_2A act.schema_digest != real.state_schema_digest -> RootBindingMismatch(schema_digest); EXPLOIT_2B TrustedBasis.runtime_id == None -> InvalidRecord(missing runtime_id in trusted basis)"
+    },
+    {
+      "id": "e2_tampered_or_incomplete_hmac_olean_manifest_quorum_versions_goals_pins_runtime",
       "expected_first_rejection_boundary": "trusted_basis_and_root_validation",
       "observed_first_rejection_boundary": "trusted_basis_and_root_validation",
       "rejected": true,
-      "diagnostic": "tampered HMAC/empty key/mismatched key -> InvalidOleanManifest; <6 kernels or unsandboxed -> InsufficientQuorum; v2 rule/prop -> UnsupportedRuleVersion/UnsupportedPropositionVersion; missing PlanSoundness -> MissingGoalSlot; wrong defaults -> SnapshotPinMismatch; wrong runtime_id -> RuntimeIdMismatch"
+      "diagnostic": "tampered HMAC/empty key/mismatched key/EXPLOIT_7A missing WrelaCore/EXPLOIT_7B undeclared extra WrelaTargets.Isa.WasmSimd -> InvalidOleanManifest; <6 canonical kernels or unsandboxed -> InsufficientQuorum; v2 rule/prop -> UnsupportedRuleVersion/UnsupportedPropositionVersion; missing PlanSoundness -> MissingGoalSlot; wrong defaults -> SnapshotPinMismatch; wrong runtime_id -> RuntimeIdMismatch"
     }
   ],
   "commands": [
     {
       "command": "cargo fmt --check",
       "exit_code": 0,
-      "wall_seconds": 1.64,
-      "peak_rss_mib": 90.82
+      "wall_seconds": 1.91,
+      "peak_rss_mib": 90.88
     },
     {
       "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
       "exit_code": 0,
-      "wall_seconds": 2.66,
-      "peak_rss_mib": 261.17
+      "wall_seconds": 6.07,
+      "peak_rss_mib": 276.11
     },
     {
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci --locked -p wrela-admit -p wrela-policy",
       "exit_code": 0,
-      "wall_seconds": 60.79,
-      "peak_rss_mib": 342.58
+      "wall_seconds": 151.76,
+      "peak_rss_mib": 1312.42
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --strict",
       "exit_code": 0,
-      "wall_seconds": 2.24,
-      "peak_rss_mib": 90.86
+      "wall_seconds": 2.47,
+      "peak_rss_mib": 90.84
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --self-test",
       "exit_code": 0,
-      "wall_seconds": 1.75,
-      "peak_rss_mib": 38.32
+      "wall_seconds": 1.92,
+      "peak_rss_mib": 38.29
     },
     {
       "command": "python3 scripts/au_complexity_ledger.py --json",
       "exit_code": 0,
-      "wall_seconds": 2.26,
-      "peak_rss_mib": 31.65
+      "wall_seconds": 2.42,
+      "peak_rss_mib": 31.45
     }
   ],
   "proof_scope": {
-    "core_kernel_id": "4a6d094c276dc71d89b95d1c2a2485e23276b422da081d376daced5ed12b3bbe",
+    "core_kernel_id": "e9214225fc3a598288bed4396c3a75b793aef9c04edb9ee42e4863f567dc4648",
     "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
     "core_kernel_id_unchanged": false,
     "runtime_id_unchanged": true,
@@ -212,12 +226,12 @@
       "Quot.sound",
       "propext"
     ],
-    "notes": "Tier 0A bounded read-only forward closure validator in tcb/wrela-admit/src/evidence/validator.rs (488 non-test LOC <= 500 budget) with zero reverse index or planner inside Tier 0A. Untrusted reverse index lives strictly in Tier 2A tooling/wrela-policy/src/evidence_index/mod.rs. candidate_sha is the deterministic SHA-256 content manifest of the verified AU-E1+AU-E2 files."
+    "notes": "Tier 0A bounded read-only forward closure validator in tcb/wrela-admit/src/evidence/validator.rs (497 non-test LOC <= 500 budget) with zero reverse index or planner inside Tier 0A. Untrusted reverse index lives strictly in Tier 2A tooling/wrela-policy/src/evidence_index/mod.rs. candidate_sha points directly to verified git commit 4eb3c2f5c7da6eea717d5eb9d478721ea00d08f145dd519e43cced27cc605344."
   },
   "complexity_delta": {
-    "tier_0a_rust_non_test_delta": 488,
+    "tier_0a_rust_non_test_delta": 497,
     "tier_0a_rust_non_test_budget": 500,
-    "combined_au_e1_e2_tier_0a_rust_non_test_delta": 1125,
+    "combined_au_e1_e2_tier_0a_rust_non_test_delta": 1138,
     "combined_au_e1_e2_tier_0a_rust_non_test_budget": 1150,
     "tier_0a_lean_defs_delta": 0,
     "tier_0a_lean_theorems_delta": 0,
@@ -228,24 +242,24 @@
   },
   "resource_samples": [
     {
-      "command": "cargo nextest run --profile ci --locked -p wrela-admit -p wrela-policy",
-      "wall_seconds": 60.79,
-      "peak_rss_mib": 342.58
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci --locked -p wrela-admit -p wrela-policy",
+      "wall_seconds": 151.76,
+      "peak_rss_mib": 1312.42
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --strict",
-      "wall_seconds": 2.24,
-      "peak_rss_mib": 90.86
+      "wall_seconds": 2.47,
+      "peak_rss_mib": 90.84
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --self-test",
-      "wall_seconds": 1.75,
-      "peak_rss_mib": 38.32
+      "wall_seconds": 1.92,
+      "peak_rss_mib": 38.29
     },
     {
       "command": "python3 scripts/au_complexity_ledger.py --json",
-      "wall_seconds": 2.26,
-      "peak_rss_mib": 31.65
+      "wall_seconds": 2.42,
+      "peak_rss_mib": 31.45
     }
   ],
   "unresolved_assumptions": [
