@@ -1,0 +1,447 @@
+{
+  "schema_version": "wrela.au.t3_bootstrap_chain.v1",
+  "package_id": "AU-T3",
+  "design_contract": "Design Contract A (RV64 is a reference machine; explicit bootstrap provenance)",
+  "identities": {
+    "core_kernel_id": "21560f776599acbc1312455674cbd1f875093c77402d379a3a35d3e0eccf79c5",
+    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+    "grammar_epoch_digest": "e8f2bd210b8d5b62344133b3caca67d5a26a8a67d7f4f8d05c45221ed08699f5",
+    "canon_tlv_version": 1,
+    "canon_checker_version": 1,
+    "chain_root_digest": "4b6a55d2506b382872197098e49eb8b379423da4e554df50a5ed9a397d4c2e91"
+  },
+  "bootstrap_chain": {
+    "root_step_id": "t4_k1_checker_binary",
+    "nodes": [
+      {
+        "step_id": "t0_initial_trusted_basis",
+        "kind": "InitialTrustedBasis",
+        "parent_step_ids": [],
+        "artifact_sha256": "21560f776599acbc1312455674cbd1f875093c77402d379a3a35d3e0eccf79c5",
+        "core_kernel_id": "21560f776599acbc1312455674cbd1f875093c77402d379a3a35d3e0eccf79c5",
+        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "target_modules": [],
+        "grammar_epoch_digest": "e8f2bd210b8d5b62344133b3caca67d5a26a8a67d7f4f8d05c45221ed08699f5",
+        "olean_manifest_digest": "4fba853e55ede272b21bf8953ba84e4a94f4f3c5404339d65ce723f9e904738d",
+        "cost_bound_csv": "0,1,0,0,1,0,1,0,0,1,0,1,0,0,1,0,1,0,0,1",
+        "executable_words": 0,
+        "executable_bytes": 0,
+        "certified_by_receipt": null,
+        "description": "Pinned Tier 0A trusted basis: Lean 4.37.1 toolchain, WrelaCore, and 6-kernel sandboxed wrela-admit comparator."
+      },
+      {
+        "step_id": "t1_grammar_epoch",
+        "kind": "GrammarEpoch",
+        "parent_step_ids": [
+          "t0_initial_trusted_basis"
+        ],
+        "artifact_sha256": "e8f2bd210b8d5b62344133b3caca67d5a26a8a67d7f4f8d05c45221ed08699f5",
+        "core_kernel_id": "21560f776599acbc1312455674cbd1f875093c77402d379a3a35d3e0eccf79c5",
+        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "target_modules": [],
+        "grammar_epoch_digest": "e8f2bd210b8d5b62344133b3caca67d5a26a8a67d7f4f8d05c45221ed08699f5",
+        "olean_manifest_digest": "4fba853e55ede272b21bf8953ba84e4a94f4f3c5404339d65ce723f9e904738d",
+        "cost_bound_csv": "0,1,0,0,1,0,1,0,0,1,0,1,0,0,1,0,1,0,0,1",
+        "executable_words": 0,
+        "executable_bytes": 0,
+        "certified_by_receipt": null,
+        "description": "Frozen canonical language epoch: wrela/GRAMMAR.md + wrela/defaults.wrela + CANON_TLV_VERSION=1 + CANON_CHECKER_VERSION=1.",
+        "files": [
+          {
+            "path": "wrela/GRAMMAR.md",
+            "sha256": "457545665f4d83eeb01c225b3a8614d316fddfc75c61800a2eb98681e9506fa6",
+            "bytes": 14148
+          },
+          {
+            "path": "wrela/defaults.wrela",
+            "sha256": "fc0770798f04b4f391e6660cda81cc7e397cc63d4cc3c426fa964520fdd072a8",
+            "bytes": 474
+          },
+          {
+            "path": "tcb/wrela-admit/src/canon_roundtrip.rs",
+            "sha256": "38cf493edb15a66b7e8412c32f25fd0f4ce0148ac67a695e9231e7783c8f5465",
+            "bytes": 61051
+          },
+          {
+            "path": "lean/core/WrelaCore/Grammar.lean",
+            "sha256": "37357311c591df6fa75798ddd5124612cae4a849f24029663dc71794c2ca71ed",
+            "bytes": 12867
+          },
+          {
+            "path": "lean/core/WrelaCore/Core/Canonical.lean",
+            "sha256": "a47177d592f6e1c01b1cd5b0ba856a350c2be1d0c4a68596a44c6b58b56ad5e6",
+            "bytes": 158363
+          }
+        ]
+      },
+      {
+        "step_id": "t2_helper_prooflib",
+        "kind": "HelperProoflib",
+        "parent_step_ids": [
+          "t1_grammar_epoch"
+        ],
+        "artifact_sha256": "fd53191776f9474edb9007f9cc1c388a1ff7258a8bd70e1a08e50eaee6f7f00b",
+        "core_kernel_id": "21560f776599acbc1312455674cbd1f875093c77402d379a3a35d3e0eccf79c5",
+        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "target_modules": [],
+        "grammar_epoch_digest": "e8f2bd210b8d5b62344133b3caca67d5a26a8a67d7f4f8d05c45221ed08699f5",
+        "olean_manifest_digest": "4fba853e55ede272b21bf8953ba84e4a94f4f3c5404339d65ce723f9e904738d",
+        "cost_bound_csv": "0,1,0,0,1,0,1,0,0,1,0,1,0,0,1,0,1,0,0,1",
+        "executable_words": 0,
+        "executable_bytes": 0,
+        "certified_by_receipt": null,
+        "description": "Helper libraries & wire-encoding proof combinators (Semantics, Constitution, stage2_common.py, CoreF*).",
+        "files": [
+          {
+            "path": "lean/core/WrelaCore/Semantics.lean",
+            "sha256": "7f5c91e7d00fcb9045d034b194047dc13f36d21fed9de1a4705e0265e0d20346",
+            "bytes": 103661
+          },
+          {
+            "path": "lean/core/WrelaCore/Constitution/Defaults.lean",
+            "sha256": "af4de5e926f4e08c20de6e1153435185def7d76b3814a327e4a88cdbb762e6cd",
+            "bytes": 25069
+          },
+          {
+            "path": "lean/core/WrelaCore/Constitution/Bridge.lean",
+            "sha256": "08b35d744ff04286bd48e57a098588baa156ddfba7b9fa145ce975cff961bdc5",
+            "bytes": 189061
+          },
+          {
+            "path": "cas_seed/stage2/stage2_common.py",
+            "sha256": "54b00be07fcd193bc87942ed5bca36016ffea76d548ed4b9bd630baa723ecfdd",
+            "bytes": 268387
+          },
+          {
+            "path": "cas_seed/stage2/roundtrip/CoreFWire.lean",
+            "sha256": "4fd2e7e8e0cbc2604b92e8bd5b444bd2bea569f34d973df49c63e8cc6fc07544",
+            "bytes": 3905
+          },
+          {
+            "path": "cas_seed/stage2/roundtrip/CoreFComb.lean",
+            "sha256": "186194c88864a3ca0b24ba2b53af7180590362128fcb4ea3803909df5f5b4660",
+            "bytes": 67245
+          },
+          {
+            "path": "cas_seed/stage2/roundtrip/CoreFSlice.lean",
+            "sha256": "644d98778cab85c9073d134fe3feb87c7ccdcfabb76eb1085c79360d4c5a9bac",
+            "bytes": 5015
+          },
+          {
+            "path": "cas_seed/stage2/roundtrip/CoreF.lean",
+            "sha256": "7f33f99b1a18ac719da53cd044df10d9d3192a8b5b6f6d0a8dcb09ba6413e92b",
+            "bytes": 217149
+          }
+        ]
+      },
+      {
+        "step_id": "t3_rv64_vm_semantics",
+        "kind": "VmAndSemantics",
+        "parent_step_ids": [
+          "t0_initial_trusted_basis",
+          "t2_helper_prooflib"
+        ],
+        "artifact_sha256": "b494c7c37aef7dbe9a22e59092cd91bc7b913a7c2c4f962df444eda6e92ca8f3",
+        "core_kernel_id": "21560f776599acbc1312455674cbd1f875093c77402d379a3a35d3e0eccf79c5",
+        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "target_modules": [],
+        "grammar_epoch_digest": "e8f2bd210b8d5b62344133b3caca67d5a26a8a67d7f4f8d05c45221ed08699f5",
+        "olean_manifest_digest": "4fba853e55ede272b21bf8953ba84e4a94f4f3c5404339d65ce723f9e904738d",
+        "cost_bound_csv": "0,1,0,0,1,0,1,0,0,1,0,1,0,0,1,0,1,0,0,1",
+        "executable_words": 0,
+        "executable_bytes": 0,
+        "certified_by_receipt": null,
+        "description": "RV64IM reference-machine ISA, TargetMachine/TargetInterface, elf.rs loader, and MiniImpCompiler/CoreFVM soundness.",
+        "files": [
+          {
+            "path": "lean/core/WrelaCore/Isa/Rv64.lean",
+            "sha256": "e48b72cf38d68e712406acbcc63fbad92067063410698e639ee13871442a33fe",
+            "bytes": 265654
+          },
+          {
+            "path": "lean/core/WrelaCore/TargetInterface.lean",
+            "sha256": "05ee35a6b501cc4283bad5458603ee261ae6e13613f719eb5ae38cdbc68bed30",
+            "bytes": 67692
+          },
+          {
+            "path": "lean/core/WrelaCore/TargetMachine.lean",
+            "sha256": "80e6da04fbd68794f7cfe21f359dee53a82c24574ab3c456997e298e71de5fa4",
+            "bytes": 94497
+          },
+          {
+            "path": "tcb/wrela-admit/src/elf.rs",
+            "sha256": "45027a660201e5db7f450c2eb5b05c8162259ed2be0d7c8b24c9b3fa82b3c147",
+            "bytes": 56527
+          },
+          {
+            "path": "cas_seed/stage2/roundtrip/MiniImpCompiler.lean",
+            "sha256": "dd6484b420c9e1c81aa25911d73cd55bbfd45fcec83b50821a88c96351e654ea",
+            "bytes": 281848
+          },
+          {
+            "path": "cas_seed/stage2/roundtrip/CoreFVM.lean",
+            "sha256": "d9281d00c8144dc57ad4e3893efee9676f2a01faabdc796b76ecbf7c7570f7e5",
+            "bytes": 184240
+          }
+        ]
+      },
+      {
+        "step_id": "t4_k1_checker_binary",
+        "kind": "CheckerBinary",
+        "parent_step_ids": [
+          "t3_rv64_vm_semantics"
+        ],
+        "artifact_sha256": "b6acf0faa733ece2421966dc51f0a443e627057fa1e431dc34fccaa94c16c856",
+        "core_kernel_id": "21560f776599acbc1312455674cbd1f875093c77402d379a3a35d3e0eccf79c5",
+        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "target_modules": [],
+        "grammar_epoch_digest": "e8f2bd210b8d5b62344133b3caca67d5a26a8a67d7f4f8d05c45221ed08699f5",
+        "olean_manifest_digest": "4fba853e55ede272b21bf8953ba84e4a94f4f3c5404339d65ce723f9e904738d",
+        "cost_bound_csv": "0,1,0,0,1024,0,1,0,0,256,0,1,0,0,288,0,1,0,0,128",
+        "executable_words": 997,
+        "executable_bytes": 3988,
+        "certified_by_receipt": null,
+        "description": "Stage-2 RV64IM K1.bin proof checker rebuilt from scratch via gen_k1_checker.py and admitted by 6-kernel sandboxed CheckerSound proof.",
+        "receipt_id": "0d507ffdb7a9172e6de50e79ab6cf3c539de2481669a7765f83abc87f520a59c",
+        "solution_lean_sha256": "b321620a659f58122a279d119deabb12b35efb3fceccf56d4c4160e2c596c7f0",
+        "generator_files": [
+          {
+            "path": "cas_seed/stage2/gen_k1_checker.py",
+            "sha256": "a81b594ad338ba5c9f86c7c800905929a4f5b4fd2b0b9f397944cdc6d2a3e36f",
+            "bytes": 395656
+          },
+          {
+            "path": "cas_seed/stage2/k1_checker.wrela.spec",
+            "sha256": "2bfc0f84c596bdaa9f3fa006cee98b36bfbdc35c915f2dd24dd6827143e97c95",
+            "bytes": 2109
+          },
+          {
+            "path": "cas_seed/stage2/gen_c_compiler.py",
+            "sha256": "b9c735f4ba3bafc41aabfa35f109d8f43f3366a8852bf4553c6a2a607520606c",
+            "bytes": 353086
+          },
+          {
+            "path": "cas_seed/stage2/c_compiler.wrela.spec",
+            "sha256": "99f4e3046aa115786ea9dd4d7217854023f7f767e62e9344ebfec885968efb75",
+            "bytes": 1733
+          }
+        ]
+      }
+    ]
+  },
+  "checker_source_binding": {
+    "chain_root_digest": "4b6a55d2506b382872197098e49eb8b379423da4e554df50a5ed9a397d4c2e91",
+    "checker_step_id": "t4_k1_checker_binary",
+    "checker_receipt_digest": "0d507ffdb7a9172e6de50e79ab6cf3c539de2481669a7765f83abc87f520a59c",
+    "consumer_receipt_digest": "9b265576a2c0f37b82b8dee350ec99a6767dab759cc2b044f6da4bf0e19939c2",
+    "source_sha256": "71029d824f132d9cf7eea411222217e92eef8336fbb57ba53bf2a0a29b25d695",
+    "behavior_id": "0e60593575629b9332c97ef29154957c3f9064505ebc05348020244a68201df0",
+    "deploy_id": "dc720e5c98bdc8d9ea45fc3e613b1d6044f7a55a532f7e4f4551cb596b8b4a15",
+    "deploy_tokens_digest": "cc7097fdf7d3cdb668718d5a5cda6c12f7e02c87edd3887b71f66958472fb556",
+    "core_kernel_id": "21560f776599acbc1312455674cbd1f875093c77402d379a3a35d3e0eccf79c5",
+    "grammar_epoch_digest": "e8f2bd210b8d5b62344133b3caca67d5a26a8a67d7f4f8d05c45221ed08699f5",
+    "consumer_target_cone_id": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215",
+    "consumer_modules": [
+      "WrelaTargets.Isa.Wasm",
+      "WrelaTargets.Isa.WasmTarget"
+    ],
+    "consumer_olean_manifest_digest": "73280980938d166d26a4bfffd7f13aa9c744de5cd2f1add0ebf984cae295bd93"
+  },
+  "reproducibility_dual_clean_bootstrap": {
+    "runs_identical": true,
+    "compared_fields": [
+      "checker_bin_digest",
+      "solution_lean_sha256",
+      "executable_words",
+      "executable_bytes",
+      "cost_bound_csv",
+      "core_kernel_id",
+      "target_cone_id",
+      "receipt_id"
+    ],
+    "run_1": {
+      "run_label": "run1",
+      "empty_cas_store_verified": true,
+      "gen_wall_seconds": 0.105,
+      "gen_peak_rss_mib": 34.05,
+      "admit_wall_seconds": 64.54,
+      "admit_peak_rss_mib": 473.27,
+      "total_cold_wall_seconds": 64.645,
+      "peak_rss_mib": 473.27,
+      "checker_bin_digest": "b6acf0faa733ece2421966dc51f0a443e627057fa1e431dc34fccaa94c16c856",
+      "solution_lean_sha256": "b321620a659f58122a279d119deabb12b35efb3fceccf56d4c4160e2c596c7f0",
+      "executable_words": 997,
+      "executable_bytes": 3988,
+      "cost_bound_csv": "0,1,0,0,1024,0,1,0,0,256,0,1,0,0,288,0,1,0,0,128",
+      "receipt_id": "0d507ffdb7a9172e6de50e79ab6cf3c539de2481669a7765f83abc87f520a59c",
+      "install_record_digest": "036e9d08d03fd597d7705f16887ab238a412486c8467a60e1649bd82f3bcaac5",
+      "core_kernel_id": "21560f776599acbc1312455674cbd1f875093c77402d379a3a35d3e0eccf79c5",
+      "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+      "kernels_ok": 6,
+      "sandboxed": true,
+      "self_test_summary": "SELF-TEST OK: 997 words, 35 positive + 11 negative cases passed; max dynamic cost = (837, 215, 231, 115) (total 1398) <= (1024, 256, 288, 128)"
+    },
+    "run_2": {
+      "run_label": "run2",
+      "empty_cas_store_verified": true,
+      "gen_wall_seconds": 0.117,
+      "gen_peak_rss_mib": 33.92,
+      "admit_wall_seconds": 72.444,
+      "admit_peak_rss_mib": 471.57,
+      "total_cold_wall_seconds": 72.561,
+      "peak_rss_mib": 471.57,
+      "checker_bin_digest": "b6acf0faa733ece2421966dc51f0a443e627057fa1e431dc34fccaa94c16c856",
+      "solution_lean_sha256": "b321620a659f58122a279d119deabb12b35efb3fceccf56d4c4160e2c596c7f0",
+      "executable_words": 997,
+      "executable_bytes": 3988,
+      "cost_bound_csv": "0,1,0,0,1024,0,1,0,0,256,0,1,0,0,288,0,1,0,0,128",
+      "receipt_id": "0d507ffdb7a9172e6de50e79ab6cf3c539de2481669a7765f83abc87f520a59c",
+      "install_record_digest": "036e9d08d03fd597d7705f16887ab238a412486c8467a60e1649bd82f3bcaac5",
+      "core_kernel_id": "21560f776599acbc1312455674cbd1f875093c77402d379a3a35d3e0eccf79c5",
+      "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+      "kernels_ok": 6,
+      "sandboxed": true,
+      "self_test_summary": "SELF-TEST OK: 997 words, 35 positive + 11 negative cases passed; max dynamic cost = (837, 215, 231, 115) (total 1398) <= (1024, 256, 288, 128)"
+    }
+  },
+  "consuming_wasm_application": {
+    "spec_path": "cas_seed/targets/wasm/smoke/smoke_add_u64.wrela",
+    "bin_path": "cas_seed/targets/wasm/smoke/smoke_add_u64.wasm",
+    "challenge_lean_path": "cas_seed/targets/wasm/smoke/smoke_add_u64_challenge.lean",
+    "solution_lean_path": "cas_seed/targets/wasm/smoke/smoke_add_u64_solution.lean",
+    "target": "wasm_int",
+    "cost_csv": "0,11,0,3,0,2,0,0",
+    "source_sha256": "71029d824f132d9cf7eea411222217e92eef8336fbb57ba53bf2a0a29b25d695",
+    "behavior_id": "0e60593575629b9332c97ef29154957c3f9064505ebc05348020244a68201df0",
+    "deploy_id": "dc720e5c98bdc8d9ea45fc3e613b1d6044f7a55a532f7e4f4551cb596b8b4a15",
+    "deploy_tokens_digest": "cc7097fdf7d3cdb668718d5a5cda6c12f7e02c87edd3887b71f66958472fb556",
+    "artifact_sha256": "fe776c12725eac8e9b328d09f5bb9036319e84766e743c8cf0be25d357a81e18",
+    "artifact_bytes": 107,
+    "receipt_id": "9b265576a2c0f37b82b8dee350ec99a6767dab759cc2b044f6da4bf0e19939c2",
+    "core_kernel_id": "21560f776599acbc1312455674cbd1f875093c77402d379a3a35d3e0eccf79c5",
+    "target_cone_id": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215",
+    "target_modules": [
+      "WrelaTargets.Isa.Wasm",
+      "WrelaTargets.Isa.WasmTarget"
+    ],
+    "kernels_ok": 6,
+    "sandboxed": true,
+    "check_spec_wall_seconds": 0.002,
+    "admit_wall_seconds": 30.272,
+    "admit_peak_rss_mib": 335.05
+  },
+  "wasm_via_rv64_full_trusted_cone": {
+    "application": "smoke_add_u64.wasm",
+    "wasm_execution_semantics_cone": {
+      "target": "wasm_int",
+      "target_cone_id": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215",
+      "target_modules": [
+        "WrelaTargets.Isa.Wasm",
+        "WrelaTargets.Isa.WasmTarget"
+      ],
+      "authenticated_olean_manifest": {
+        "slug": "target_cone_f4e7d6b09d4cd016161ef1fe",
+        "target_cone_id": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215",
+        "lean_file_count": 19,
+        "olean_file_count": 16,
+        "sidecar_file_count": 16,
+        "hmac_verified": true,
+        "manifest_content_digest": "73280980938d166d26a4bfffd7f13aa9c744de5cd2f1add0ebf984cae295bd93",
+        "live_manifest_file_sha256": "d93dadb4baeda528d7c9265059378222bf5ffa05f291d046e52b7a3dbfac7baa"
+      },
+      "honest_transitive_note": "Wasm execution semantics live in WrelaTargets.Isa.{Wasm,WasmTarget}; per AU-T1 audit, WasmTarget still has 15 tracked transitive Lean paths to WrelaCore.Isa.Rv64 via Canonical/TargetMachine until AU-T2/AU-X1 cutover."
+    },
+    "rv64_bootstrap_checker_cone": {
+      "checker_step_id": "t4_k1_checker_binary",
+      "checker_isa": "rv64im",
+      "checker_bin_digest": "b6acf0faa733ece2421966dc51f0a443e627057fa1e431dc34fccaa94c16c856",
+      "checker_receipt_id": "0d507ffdb7a9172e6de50e79ab6cf3c539de2481669a7765f83abc87f520a59c",
+      "checker_executable_words": 997,
+      "checker_executable_bytes": 3988,
+      "checker_cost_bound_csv": "0,1,0,0,1024,0,1,0,0,256,0,1,0,0,288,0,1,0,0,128",
+      "checker_target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+      "rv64_bootstrap_provenance": true,
+      "authenticated_core_olean_manifest": {
+        "slug": "core",
+        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "lean_file_count": 22,
+        "olean_file_count": 19,
+        "sidecar_file_count": 19,
+        "hmac_verified": true,
+        "manifest_content_digest": "4fba853e55ede272b21bf8953ba84e4a94f4f3c5404339d65ce723f9e904738d",
+        "live_manifest_file_sha256": "3ca7eb69ef8fe614081064660a81b50ddcbf90348b660c4a4feff5f7ee4089ed"
+      },
+      "honest_bootstrap_edge": "Stage-2 K1.bin executes on RV64IM and is proved sound against WrelaCore.Constitution.CheckerSound by the 6-kernel Lean quorum (never self-certified); production Wasm application admission runs the 6-kernel Lean quorum directly, while binding K1.bin exposes the RV64 bootstrap lineage explicitly."
+    },
+    "shared_tier_0a_core_kernel_hash_boundary": {
+      "core_kernel_id": "21560f776599acbc1312455674cbd1f875093c77402d379a3a35d3e0eccf79c5",
+      "core_kernel_file_count": 53,
+      "runtime_id_separate": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+      "rv64_files_hashed_in_core_kernel_id": [
+        "lean/core/WrelaCore/Isa/Rv64.lean",
+        "lean/core/WrelaCore/TargetMachine.lean",
+        "lean/core/WrelaCore/Constitution/Defaults.lean",
+        "lean/core/WrelaCore/Constitution/Bridge.lean",
+        "tcb/wrela-admit/src/elf.rs"
+      ],
+      "note": "Per Design Contract A, editing RV64 definitions in Tier 0A changes core_kernel_id globally and requires re-admission even for semantically disjoint Wasm applications."
+    },
+    "merged_target_cones": [
+      "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+      "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215"
+    ],
+    "merged_target_modules": [
+      "WrelaTargets.Isa.Wasm",
+      "WrelaTargets.Isa.WasmTarget"
+    ],
+    "topological_step_order": [
+      "t0_initial_trusted_basis",
+      "t1_grammar_epoch",
+      "t2_helper_prooflib",
+      "t3_rv64_vm_semantics",
+      "t4_k1_checker_binary"
+    ]
+  },
+  "negative_rejections": [
+    {
+      "id": "au_t3_neg1_missing_intermediate",
+      "expected_first_rejection_boundary": "bootstrap_chain_validation",
+      "observed_first_rejection_boundary": "bootstrap_chain_validation",
+      "rejected": true,
+      "diagnostic": "dangling=(MissingIntermediate: t4_k1_checker_binary->t3_rv64_vm_semantics); spliced=(MissingIntermediate: t4_k1_checker_binary:HelperProoflib)"
+    },
+    {
+      "id": "au_t3_neg2_altered_deploy_tokens",
+      "expected_first_rejection_boundary": "checker_source_binding",
+      "observed_first_rejection_boundary": "checker_source_binding",
+      "rejected": true,
+      "diagnostic": "live check-spec deploy_id shifted (dc720e5c98bd-> 953068bd4716); DeployTokenMismatch: t4_k1_checker_binary"
+    },
+    {
+      "id": "au_t3_neg3_checker_self_dependency",
+      "expected_first_rejection_boundary": "bootstrap_acyclic_self_dep_check",
+      "observed_first_rejection_boundary": "bootstrap_acyclic_self_dep_check",
+      "rejected": true,
+      "diagnostic": "loop=(CheckerSelfDependency: t4_k1_checker_binary); ancestor_cert=(CheckerSelfDependency: t4_k1_checker_binary); self_consumer=(CheckerSelfDependency: t4_k1_checker_binary)"
+    },
+    {
+      "id": "au_t3_neg4_wrong_grammar_epoch",
+      "expected_first_rejection_boundary": "grammar_epoch_check",
+      "observed_first_rejection_boundary": "grammar_epoch_check",
+      "rejected": true,
+      "diagnostic": "validator=(GrammarEpochMismatch: t0_initial_trusted_basis); live_cli=(error: canonical check failed for <tmp>/smoke_add_u64_v2_epoch.wrela: canonical parse error: unsupported checker_version 2 (expected 1))"
+    },
+    {
+      "id": "au_t3_neg5_unauthenticated_target_cache",
+      "expected_first_rejection_boundary": "tcb_olean_cache_auth",
+      "observed_first_rejection_boundary": "tcb_olean_cache_auth",
+      "rejected": true,
+      "diagnostic": "missing=(UnauthenticatedTargetCache: consumer:ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215); tampered=(UnauthenticatedTargetCache: consumer:ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215); live_admit=(error: invalid comparator input: refusing TCB .olean cache inside .lake/: <repo>/.lake/unauthenticated_au_t3_cache)"
+    }
+  ],
+  "host_summary": {
+    "host": "ip-172-31-3-39",
+    "arch": "x86_64",
+    "lean_toolchain": "leanprover/lean4:v4.37.1"
+  }
+}
