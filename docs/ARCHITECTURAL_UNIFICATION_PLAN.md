@@ -535,8 +535,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-T1. **Owners:** `cas_seed/stage2/` bootstrap chain, exact checker inputs and reproducibility harness.
 
-- [ ] Enumerate the initial trusted basis and acyclic checker build sequence, including tool soundness, source encoding, helper libraries, VM, executable words, costs and their actual target closures. Rebuild the current checker from an empty store without an unverified fallback. Bind the checker receipt to consuming source evidence.
-- [ ] **Live:** demonstrate clean bootstrap twice. Reject a missing intermediate, altered deploy tokens, checker self-dependency, wrong grammar epoch and unauthenticated target cache. Record cold time, peak memory and the full trusted cone of a Wasm application certified through RV64.
+- [x] Enumerate the initial trusted basis and acyclic checker build sequence, including tool soundness, source encoding, helper libraries, VM, executable words, costs and their actual target closures. Rebuild the current checker from an empty store without an unverified fallback. Bind the checker receipt to consuming source evidence.
+- [x] **Live:** demonstrate clean bootstrap twice. Reject a missing intermediate, altered deploy tokens, checker self-dependency, wrong grammar epoch and unauthenticated target cache. Record cold time, peak memory and the full trusted cone of a Wasm application certified through RV64.
 
 ## Track E — graph, admission, and store evolution
 
@@ -604,8 +604,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-I1. **Owners:** public generation and sample sinks, isolated sidecar consumers and stream fixtures.
 
-- [ ] Deliver a bounded public command stream and a nonblocking sample stream. Prove generation integrity, visibility and permitted omission under each profile. Validate complete initialization, disjoint data and lifetime; reuse G4 join rules. Keep frame presentation separate from verified command generation.
-- [ ] **Live:** saturate and stop both consumers, cancel a join, reorder completions, and exercise recovery with secret-bearing state. Require no partial frames, no leaked private bytes, explicit sample drops and no lost durable work. Measure latency, copy bytes and queue limits under pressure.
+- [x] Deliver a bounded public command stream and a nonblocking sample stream. Prove generation integrity, visibility and permitted omission under each profile. Validate complete initialization, disjoint data and lifetime; reuse G4 join rules. Keep frame presentation separate from verified command generation.
+- [x] **Live:** saturate and stop both consumers, cancel a join, reorder completions, and exercise recovery with secret-bearing state. Require no partial frames, no leaked private bytes, explicit sample drops and no lost durable work. Measure latency, copy bytes and queue limits under pressure.
 
 ### AU-I4 · Expiring commands and a real receiving endpoint
 
