@@ -91,53 +91,228 @@ const MAX_FUTURE_SKEW_SECS: u64 = 60;
 /// Reserved bucket name when a handler name is unrecognized or cardinality overflows.
 const UNKNOWN_HANDLER_LABEL: &str = "unknown";
 
-/// Forbidden field/prefix tokens that indicate secret, raw-request, credential, or entropy data.
-const FORBIDDEN_SECRET_FIELD_TOKENS: &[&str] = &[
+/// Closed coarse bucket vocabularies (exact allowlist; arbitrary suffixes rejected fail-closed).
+const ALLOWED_SIZE_BUCKETS: &[&str] = &[
+    "size:0",
+    "size:1_4",
+    "size:5_16",
+    "size:17_64",
+    "size:65_256",
+    "size:257_plus",
+];
+const ALLOWED_OCCUPANCY_BUCKETS: &[&str] = &[
+    "occ:0pct",
+    "occ:1_25pct",
+    "occ:26_50pct",
+    "occ:51_75pct",
+    "occ:76_100pct",
+];
+const ALLOWED_DELTA_BUCKETS: &[&str] = &["delta:0", "delta:1", "delta:2_4", "delta:5_plus"];
+const ALLOWED_DECISION_BUCKETS: &[&str] = &[
+    "decision:ok",
+    "decision:reject",
+    "decision:capability_denied",
+];
+const ALLOWED_COST_ALU_BUCKETS: &[&str] = &[
+    "cost_alu:0_64",
+    "cost_alu:65_256",
+    "cost_alu:257_1024",
+    "cost_alu:1025_plus",
+];
+const ALLOWED_LATENCY_US_BUCKETS: &[&str] = &[
+    "lat_us:0_100",
+    "lat_us:101_1000",
+    "lat_us:1001_10000",
+    "lat_us:10001_100000",
+    "lat_us:100001_plus",
+];
+
+/// Closed per-`AllowedFeature` public `source_fields` allowlists.
+const ALLOWED_SOURCE_FIELDS_SIZE: &[&str] = &[
+    "public_size_units",
+    "public_arg_count",
+    "public_effect_count",
+    "public_state_word_count",
+    "public_state_word",
+];
+const ALLOWED_SOURCE_FIELDS_HANDLER: &[&str] = &["handler_name", "decision"];
+const ALLOWED_SOURCE_FIELDS_OCCUPANCY: &[&str] = &[
+    "occupancy_ratio_ppm",
+    "public_count_word",
+    "public_capacity_word",
+    "public_fixed_capacity",
+];
+const ALLOWED_SOURCE_FIELDS_DELTA: &[&str] = &["public_delta_words"];
+const ALLOWED_SOURCE_FIELDS_OPSEQ: &[&str] = &["handler_name", "prev_handler_name"];
+const ALLOWED_SOURCE_FIELDS_STATIC_COST: &[&str] = &["static_cost_alu"];
+const ALLOWED_SOURCE_FIELDS_WALL_LATENCY: &[&str] = &[
+    "wall_latency_us",
+    "primary_exec_us",
+    "total_latency_us",
+    "fsync_us",
+];
+
+/// Normalized (lowercase, stripped of `_`, `-`, `.`, `:`, `/`) timing/latency indicator tokens.
+const NORMALIZED_TIMING_FIELD_TOKENS: &[&str] = &[
+    "walllatency",
+    "latencyus",
+    "primaryexecus",
+    "totallatencyus",
+    "fsyncus",
+    "elapsedus",
+    "elapsedns",
+    "elapsedms",
+    "walltime",
+    "timing",
+];
+
+/// Normalized private derivative tokens (rejects `learnedWeights`, `model_weights`,
+/// `proposed-constants`, `tuned_constants`, `rankerWeights`, etc. regardless of punctuation/case).
+const NORMALIZED_PRIVATE_DERIVATIVE_TOKENS: &[&str] = &[
+    "learnedweight",
+    "modelweight",
+    "rankerweight",
+    "policyweight",
+    "featureweight",
+    "neuralweight",
+    "proposedconstant",
+    "tunedconstant",
+    "learnedconstant",
+    "calibratedconstant",
+    "privatederivative",
+    "modelparam",
+    "gradient",
+    "embedding",
+];
+
+/// Normalized secret, raw-request, credential, or entropy tokens (defense in depth on IDs).
+const NORMALIZED_SECRET_TOKENS: &[&str] = &[
     "secret",
     "private",
-    "bid_val",
-    "bid_amount",
+    "bidval",
+    "bidamount",
     "bid0",
     "bid1",
     "bid2",
     "bid3",
     "credential",
     "password",
+    "passwd",
     "token",
-    "api_key",
-    "auth_header",
+    "apikey",
+    "authheader",
+    "authorization",
+    "bearer",
     "entropy",
-    "rng_seed",
-    "raw_request",
-    "raw_payload",
-    "raw_replay",
-    "raw_args",
-    "raw_reply",
-    "raw_state",
-    "opaque_secret",
-    "learned_weight",
-    "proposed_constant",
+    "rngseed",
+    "rawrequest",
+    "rawpayload",
+    "rawreplay",
+    "rawarg",
+    "rawreply",
+    "rawstate",
+    "opaquesecret",
+    "cookie",
+    "sessionkey",
+    "privatekey",
 ];
 
-/// Forbidden identifying cohort key tokens that attempt per-entity or per-request profiling.
-const FORBIDDEN_IDENTIFYING_COHORT_TOKENS: &[&str] = &[
-    "per_bidder",
+/// Normalized identifying cohort tokens screened on `feature_id` and unlisted handler labels.
+const NORMALIZED_IDENTIFYING_COHORT_TOKENS: &[&str] = &[
+    "perbidder",
     "bidder",
-    "user_id",
-    "per_user",
-    "account_id",
-    "per_account",
-    "buyer_id",
+    "userid",
+    "peruser",
+    "accountid",
+    "peraccount",
+    "buyerid",
+    "perbuyer",
+    "customerid",
+    "percustomer",
+    "tenantid",
+    "pertenant",
+    "walletaddr",
+    "walletid",
     "principal",
-    "session_id",
-    "request_id",
-    "client_ip",
-    "ip_addr",
-    "tenant_secret",
-    "entity_id",
-    "exact_arg",
-    "exact_bid",
+    "sessionid",
+    "requestid",
+    "clientip",
+    "ipaddr",
+    "tenantsecret",
+    "entityid",
+    "exactarg",
+    "exactbid",
 ];
+
+/// Short word-bounded identifying cohort tokens (checked on ASCII-alphanumeric word splits).
+const IDENTIFYING_COHORT_WORDS: &[&str] = &["uid", "cid", "tid", "ip"];
+
+fn normalize_screening_id(raw: &str) -> String {
+    raw.bytes()
+        .filter(|b| !matches!(b, b'_' | b'-' | b'.' | b':' | b'/' | b' '))
+        .map(|b| b.to_ascii_lowercase() as char)
+        .collect()
+}
+
+fn has_identifying_cohort_token(raw: &str) -> bool {
+    let norm = normalize_screening_id(raw);
+    if NORMALIZED_IDENTIFYING_COHORT_TOKENS
+        .iter()
+        .any(|tok| norm.contains(tok))
+    {
+        return true;
+    }
+    let lower = raw.to_ascii_lowercase();
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| IDENTIFYING_COHORT_WORDS.contains(&w))
+}
+
+fn has_private_derivative_token(raw: &str) -> bool {
+    let norm = normalize_screening_id(raw);
+    NORMALIZED_PRIVATE_DERIVATIVE_TOKENS
+        .iter()
+        .any(|tok| norm.contains(tok))
+}
+
+fn has_secret_token(raw: &str) -> bool {
+    let norm = normalize_screening_id(raw);
+    NORMALIZED_SECRET_TOKENS
+        .iter()
+        .any(|tok| norm.contains(tok))
+}
+
+fn is_timing_source_field(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if ALLOWED_SOURCE_FIELDS_WALL_LATENCY
+        .iter()
+        .any(|f| f.eq_ignore_ascii_case(trimmed))
+    {
+        return true;
+    }
+    let norm = normalize_screening_id(trimmed);
+    NORMALIZED_TIMING_FIELD_TOKENS
+        .iter()
+        .any(|tok| norm.contains(tok))
+}
+
+fn is_valid_handler_label(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 48
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn atomic_saturating_inc(counter: &AtomicU64) {
+    let mut cur = counter.load(Ordering::Acquire);
+    while let Some(next) = cur.checked_add(1) {
+        match counter.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => break,
+            Err(observed) => cur = observed,
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Error Type (Fail-Closed with First-Rejection Boundary Classification)
@@ -1271,15 +1446,14 @@ fn validate_profile_directory(dir: &Path, cas_root: Option<&Path>) -> Result<(),
     if let Some(cas) = cas_root {
         reject_path_overlapping_cas(dir, "profile destination directory", cas, true)
             .map_err(ProfileError::UnsafeDestinationPath)?;
-    } else {
-        let canon = canonicalize_with_existing_ancestor(dir)
-            .map_err(ProfileError::UnsafeDestinationPath)?;
-        if canon.components().any(|c| c.as_os_str() == ".cas") {
-            return Err(ProfileError::UnsafeDestinationPath(format!(
-                "refusing profile destination '{}' inside .cas/ store",
-                dir.display()
-            )));
-        }
+    }
+    let canon =
+        canonicalize_with_existing_ancestor(dir).map_err(ProfileError::UnsafeDestinationPath)?;
+    if canon.components().any(|c| c.as_os_str() == ".cas") {
+        return Err(ProfileError::UnsafeDestinationPath(format!(
+            "refusing profile destination '{}' inside .cas/ store",
+            dir.display()
+        )));
     }
     Ok(())
 }
@@ -1474,6 +1648,7 @@ impl DerivedFeatureRequest {
 pub struct FeatureAuthGate;
 
 impl FeatureAuthGate {
+    /// Fail-closed authorization of a derived-feature request using closed allowlists.
     pub fn authorize_request(
         policy: &ProfileOptInPolicy,
         secret_mask: &SecretMask,
@@ -1485,7 +1660,15 @@ impl FeatureAuthGate {
         }
         validate_bounded_ascii_id(&req.feature_id, "feature_id")?;
 
-        if req.is_private_derivative
+        // Screen private derivatives both via explicit flag and normalized identifiers
+        // (`learnedWeights`, `model_weights`, `proposed-constants`, `tuned_constants`, etc.).
+        let implies_private_derivative = req.is_private_derivative
+            || has_private_derivative_token(&req.feature_id)
+            || req
+                .source_fields
+                .iter()
+                .any(|f| has_private_derivative_token(f));
+        if implies_private_derivative
             && (!policy.clear_private_derivatives
                 || matches!(
                     target_surface,
@@ -1497,24 +1680,16 @@ impl FeatureAuthGate {
             ));
         }
 
-        // Reject identifying cohort keys BEFORE checking anything else (per-bidder/per-user/etc.).
+        // Closed cohort-key rule: reject ANY `Some(cohort_key)` fail-closed (windows are pinned
+        // strictly by `ProfilePin`; sub-cohort keys like `per-user`, `customer_id`, `tenant_id`,
+        // `per_buyer`, `wallet_addr`, `uid`, `per_bidder` are never permitted).
         if let Some(ref ck) = req.cohort_key {
-            let ck_lower = ck.to_ascii_lowercase();
-            if FORBIDDEN_IDENTIFYING_COHORT_TOKENS
-                .iter()
-                .any(|tok| ck_lower.contains(tok))
-            {
-                return Err(ProfileError::IdentifyingCohortKey {
-                    feature_id: req.feature_id.clone(),
-                    key: ck.clone(),
-                });
-            }
+            return Err(ProfileError::IdentifyingCohortKey {
+                feature_id: req.feature_id.clone(),
+                key: ck.clone(),
+            });
         }
-        let fid_lower = req.feature_id.to_ascii_lowercase();
-        if FORBIDDEN_IDENTIFYING_COHORT_TOKENS
-            .iter()
-            .any(|tok| fid_lower.contains(tok))
-        {
+        if has_identifying_cohort_token(&req.feature_id) {
             return Err(ProfileError::IdentifyingCohortKey {
                 feature_id: req.feature_id.clone(),
                 key: req.feature_id.clone(),
@@ -1559,13 +1734,18 @@ impl FeatureAuthGate {
             }
         }
 
-        // Reject any source handler argument in SecretMask.
+        // Check `source_handler_args` case-insensitively against SecretMask AND forbid ALL raw
+        // handler-argument sources fail-closed (coarse aggregates never read raw handler args).
         for (hname, arg_idx) in &req.source_handler_args {
-            if secret_mask.is_secret_handler_arg_for(u64::MAX, hname, *arg_idx)
+            let matches_secret_arg = secret_mask
+                .handler_name_args
+                .iter()
+                .any(|(sh, sidx)| *sidx == *arg_idx && sh.eq_ignore_ascii_case(hname))
                 || secret_mask
-                    .handler_name_args
-                    .contains(&(hname.clone(), *arg_idx))
-            {
+                    .handler_args
+                    .iter()
+                    .any(|(_, sidx)| *sidx == *arg_idx);
+            if matches_secret_arg {
                 return Err(ProfileError::SecretCorrelatedFeature {
                     feature_id: req.feature_id.clone(),
                     detail: format!(
@@ -1574,6 +1754,14 @@ impl FeatureAuthGate {
                 });
             }
         }
+        if let Some((hname, arg_idx)) = req.source_handler_args.first() {
+            return Err(ProfileError::SecretCorrelatedFeature {
+                feature_id: req.feature_id.clone(),
+                detail: format!(
+                    "raw handler argument source ('{hname}', arg {arg_idx}) is forbidden: only closed public aggregates are allowed"
+                ),
+            });
+        }
 
         // Reject any source field attempting to read a secret-classified reply.
         if (!secret_mask.secret_reply_cmds.is_empty()
@@ -1581,7 +1769,7 @@ impl FeatureAuthGate {
             && req
                 .source_fields
                 .iter()
-                .any(|f| f.to_ascii_lowercase().contains("reply"))
+                .any(|f| normalize_screening_id(f).contains("reply"))
         {
             return Err(ProfileError::SecretCorrelatedFeature {
                 feature_id: req.feature_id.clone(),
@@ -1589,26 +1777,61 @@ impl FeatureAuthGate {
             });
         }
 
-        // Reject any source field or feature_id referencing secret, credential, raw-request,
-        // entropy, or private-derivative tokens — even if output is only a coarse bucket!
+        // Require non-empty `source_fields` belonging strictly to the closed per-`AllowedFeature`
+        // public source-field allowlist, with strict timing-channel gating on latency fields.
+        if req.source_fields.is_empty() {
+            return Err(ProfileError::SecretCorrelatedFeature {
+                feature_id: req.feature_id.clone(),
+                detail: "source_fields must declare at least one allowlisted public source field"
+                    .into(),
+            });
+        }
+        let wall_latency_permitted = allowed_feat == AllowedFeature::AggregateCostLatency
+            && rule.allow_wall_latency
+            && rule.granularity != BucketGranularity::ConstantCostModelOnly
+            && (secret_mask.is_empty() || rule.timing_channel_cleared);
+
         for field in &req.source_fields {
-            let fl = field.to_ascii_lowercase();
-            if FORBIDDEN_SECRET_FIELD_TOKENS
-                .iter()
-                .any(|tok| fl.contains(tok))
-            {
+            if is_timing_source_field(field) && !wall_latency_permitted {
+                return Err(ProfileError::SecretTimingChannelNotCleared(format!(
+                    "timing/latency source field '{field}' is forbidden when wall latency is disabled or secret timing channel is not cleared"
+                )));
+            }
+            let allowed = match allowed_feat {
+                AllowedFeature::PublicSizeBuckets => {
+                    ALLOWED_SOURCE_FIELDS_SIZE.contains(&field.as_str())
+                }
+                AllowedFeature::HandlerFrequencies => {
+                    ALLOWED_SOURCE_FIELDS_HANDLER.contains(&field.as_str())
+                }
+                AllowedFeature::OccupancyBuckets => {
+                    ALLOWED_SOURCE_FIELDS_OCCUPANCY.contains(&field.as_str())
+                }
+                AllowedFeature::DeltaBuckets => {
+                    ALLOWED_SOURCE_FIELDS_DELTA.contains(&field.as_str())
+                }
+                AllowedFeature::AllowedOpSequences => {
+                    ALLOWED_SOURCE_FIELDS_OPSEQ.contains(&field.as_str())
+                }
+                AllowedFeature::AggregateCostLatency => {
+                    ALLOWED_SOURCE_FIELDS_STATIC_COST.contains(&field.as_str())
+                        || (wall_latency_permitted
+                            && ALLOWED_SOURCE_FIELDS_WALL_LATENCY.contains(&field.as_str()))
+                }
+            };
+            if !allowed {
                 return Err(ProfileError::SecretCorrelatedFeature {
                     feature_id: req.feature_id.clone(),
                     detail: format!(
-                        "source field '{field}' is protected/secret/raw/entropy-correlated"
+                        "source field '{field}' is not in closed public source-field allowlist for '{}'",
+                        allowed_feat.as_str()
                     ),
                 });
             }
         }
-        if FORBIDDEN_SECRET_FIELD_TOKENS
-            .iter()
-            .any(|tok| fid_lower.contains(tok))
-        {
+
+        // Defense-in-depth normalized secret-name screening on `feature_id`.
+        if has_secret_token(&req.feature_id) {
             return Err(ProfileError::SecretCorrelatedFeature {
                 feature_id: req.feature_id.clone(),
                 detail: format!(
@@ -1631,57 +1854,138 @@ impl FeatureAuthGate {
         Ok(allowed_feat)
     }
 
-    /// Validates that a raw bucket key belongs strictly to an opted-in feature family
-    /// and passes `wrela_policy::search::ProfileSnapshot` identifier rules.
+    /// Validates that a raw bucket key belongs strictly to an opted-in feature family,
+    /// matches closed coarse bucket vocabularies, obeys timing-channel clearance for `lat_us:*`,
+    /// enforces `allowed_handlers` membership for `handler:*` / `opseq:*`, and passes
+    /// `wrela_policy::search::ProfileSnapshot` identifier rules.
     pub fn validate_bucket_key(
         policy: &ProfileOptInPolicy,
+        secret_mask: &SecretMask,
         key: &str,
     ) -> Result<AllowedFeature, ProfileError> {
         validate_bounded_ascii_id(key, "profile bucket key")?;
-        let lower = key.to_ascii_lowercase();
-        if FORBIDDEN_IDENTIFYING_COHORT_TOKENS
-            .iter()
-            .any(|tok| lower.contains(tok))
-        {
+        if has_identifying_cohort_token(key) {
             return Err(ProfileError::IdentifyingCohortKey {
                 feature_id: key.to_string(),
                 key: key.to_string(),
             });
         }
-        // Explicitly allowlisted public handler names (`handler:<h>` / `opseq:<h1>:<h2>`) may
-        // legally contain words like `secret` in the public endpoint name (e.g. `submit_secret_bid`);
-        // all other bucket keys are strictly screened against `FORBIDDEN_SECRET_FIELD_TOKENS`.
-        let is_declared_public_handler_bucket = if let Some(h) = key.strip_prefix("handler:") {
-            h == UNKNOWN_HANDLER_LABEL
-                || (!policy.allowed_handlers.is_empty() && policy.allowed_handlers.contains(h))
-        } else if let Some(rest) = key.strip_prefix("opseq:") {
-            if let Some((h1, h2)) = rest.split_once(':') {
-                !policy.allowed_handlers.is_empty()
-                    && policy.allowed_handlers.contains(h1)
-                    && policy.allowed_handlers.contains(h2)
-            } else {
-                false
+        if has_private_derivative_token(key) {
+            return Err(ProfileError::UnapprovedPrivateDerivative(key.to_string()));
+        }
+
+        let ensure_opted_in = |feat: AllowedFeature| -> Result<&FeatureReleaseRule, ProfileError> {
+            if !policy.allowed_features.contains(&feat) {
+                return Err(ProfileError::FeatureNotOptedIn(feat.as_str().to_string()));
             }
-        } else {
-            false
+            policy
+                .release_rules
+                .get(&feat)
+                .ok_or_else(|| ProfileError::MissingReleaseRule(feat.as_str().to_string()))
         };
-        if !is_declared_public_handler_bucket
-            && FORBIDDEN_SECRET_FIELD_TOKENS
-                .iter()
-                .any(|tok| lower.contains(tok))
-        {
+
+        if key.starts_with("size:") {
+            let _ = ensure_opted_in(AllowedFeature::PublicSizeBuckets)?;
+            if ALLOWED_SIZE_BUCKETS.contains(&key) {
+                return Ok(AllowedFeature::PublicSizeBuckets);
+            }
+            return Err(ProfileError::UnauthorizedFeatureKind(key.to_string()));
+        }
+        if key.starts_with("occ:") {
+            let _ = ensure_opted_in(AllowedFeature::OccupancyBuckets)?;
+            if ALLOWED_OCCUPANCY_BUCKETS.contains(&key) {
+                return Ok(AllowedFeature::OccupancyBuckets);
+            }
+            return Err(ProfileError::UnauthorizedFeatureKind(key.to_string()));
+        }
+        if key.starts_with("delta:") {
+            let _ = ensure_opted_in(AllowedFeature::DeltaBuckets)?;
+            if ALLOWED_DELTA_BUCKETS.contains(&key) {
+                return Ok(AllowedFeature::DeltaBuckets);
+            }
+            return Err(ProfileError::UnauthorizedFeatureKind(key.to_string()));
+        }
+        if key.starts_with("decision:") {
+            let _ = ensure_opted_in(AllowedFeature::HandlerFrequencies)?;
+            if ALLOWED_DECISION_BUCKETS.contains(&key) {
+                return Ok(AllowedFeature::HandlerFrequencies);
+            }
+            return Err(ProfileError::UnauthorizedFeatureKind(key.to_string()));
+        }
+        if key.starts_with("cost_alu:") {
+            let _ = ensure_opted_in(AllowedFeature::AggregateCostLatency)?;
+            if ALLOWED_COST_ALU_BUCKETS.contains(&key) {
+                return Ok(AllowedFeature::AggregateCostLatency);
+            }
+            return Err(ProfileError::UnauthorizedFeatureKind(key.to_string()));
+        }
+        if key.starts_with("lat_us:") {
+            let rule = ensure_opted_in(AllowedFeature::AggregateCostLatency)?;
+            if !rule.allow_wall_latency
+                || rule.granularity == BucketGranularity::ConstantCostModelOnly
+                || (!secret_mask.is_empty() && !rule.timing_channel_cleared)
+            {
+                return Err(ProfileError::SecretTimingChannelNotCleared(format!(
+                    "bucket key '{key}' is forbidden when wall latency is disabled or secret timing channel is not cleared"
+                )));
+            }
+            if ALLOWED_LATENCY_US_BUCKETS.contains(&key) {
+                return Ok(AllowedFeature::AggregateCostLatency);
+            }
+            return Err(ProfileError::UnauthorizedFeatureKind(key.to_string()));
+        }
+        if let Some(h) = key.strip_prefix("handler:") {
+            let _ = ensure_opted_in(AllowedFeature::HandlerFrequencies)?;
+            if !is_valid_handler_label(h) {
+                return Err(ProfileError::UnauthorizedFeatureKind(key.to_string()));
+            }
+            if !policy.allowed_handlers.is_empty() {
+                if h == UNKNOWN_HANDLER_LABEL || policy.allowed_handlers.contains(h) {
+                    return Ok(AllowedFeature::HandlerFrequencies);
+                }
+                return Err(ProfileError::UnauthorizedFeatureKind(key.to_string()));
+            }
+            if has_secret_token(h) {
+                return Err(ProfileError::SecretCorrelatedFeature {
+                    feature_id: key.to_string(),
+                    detail: format!("bucket key '{key}' contains forbidden secret/raw token"),
+                });
+            }
+            return Ok(AllowedFeature::HandlerFrequencies);
+        }
+        if let Some(rest) = key.strip_prefix("opseq:") {
+            let _ = ensure_opted_in(AllowedFeature::AllowedOpSequences)?;
+            let Some((h1, h2)) = rest.split_once(':') else {
+                return Err(ProfileError::UnauthorizedFeatureKind(key.to_string()));
+            };
+            if h2.contains(':')
+                || !is_valid_handler_label(h1)
+                || !is_valid_handler_label(h2)
+                || h1 == UNKNOWN_HANDLER_LABEL
+                || h2 == UNKNOWN_HANDLER_LABEL
+            {
+                return Err(ProfileError::UnauthorizedFeatureKind(key.to_string()));
+            }
+            if !policy.allowed_handlers.is_empty() {
+                if policy.allowed_handlers.contains(h1) && policy.allowed_handlers.contains(h2) {
+                    return Ok(AllowedFeature::AllowedOpSequences);
+                }
+                return Err(ProfileError::UnauthorizedFeatureKind(key.to_string()));
+            }
+            if has_secret_token(h1) || has_secret_token(h2) {
+                return Err(ProfileError::SecretCorrelatedFeature {
+                    feature_id: key.to_string(),
+                    detail: format!("bucket key '{key}' contains forbidden secret/raw token"),
+                });
+            }
+            return Ok(AllowedFeature::AllowedOpSequences);
+        }
+
+        if has_secret_token(key) {
             return Err(ProfileError::SecretCorrelatedFeature {
                 feature_id: key.to_string(),
                 detail: format!("bucket key '{key}' contains forbidden secret/raw token"),
             });
-        }
-        for &feat in &AllowedFeature::ALL {
-            if feat.bucket_prefixes().iter().any(|p| key.starts_with(p)) {
-                if policy.allowed_features.contains(&feat) {
-                    return Ok(feat);
-                }
-                return Err(ProfileError::FeatureNotOptedIn(feat.as_str().to_string()));
-            }
         }
         Err(ProfileError::UnauthorizedFeatureKind(key.to_string()))
     }
@@ -1892,11 +2196,13 @@ impl PublicDecisionKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicObservationSample {
     pub observed_unix_secs: u64,
+    pub service_id: String,
     pub activation_id: String,
     pub behavior_id: BehaviorId,
     pub realization_id: Digest,
     pub target_id: TargetId,
     pub plan_id: ExecutionPlanId,
+    pub host_class: String,
     pub handler_name: String,
     pub decision: PublicDecisionKind,
     /// Public working-set / non-secret size units (NEVER secret-derived).
@@ -1912,6 +2218,17 @@ pub struct PublicObservationSample {
 }
 
 impl PublicObservationSample {
+    /// Checks exact equality across ALL 7 `ProfilePin` fields.
+    pub fn matches_pin(&self, pin: &ProfilePin) -> bool {
+        self.service_id == pin.service_id
+            && self.activation_id == pin.activation_id
+            && self.behavior_id == pin.behavior_id
+            && self.realization_id == pin.realization_id
+            && self.target_id == pin.target_id
+            && self.plan_id == pin.plan_id
+            && self.host_class == pin.host_class
+    }
+
     /// Extracts ONLY strictly public aggregate signals from a `SidecarEventFrame`.
     ///
     /// Ignores `public_args` raw values, `reply` raw values, `effects` raw arguments,
@@ -1997,11 +2314,18 @@ impl PublicObservationSample {
         });
 
         // Suppress wall-clock latency unless explicitly permitted and timing-safe.
+        // Treat non-empty frame redaction metadata as secret-bearing even if `secret_mask` is empty.
+        let secret_bearing = !secret_mask.is_empty()
+            || !frame.redacted_word_indices.is_empty()
+            || !frame.redacted_arg_indices.is_empty()
+            || frame.reply_redacted;
         let allow_wall = policy
             .release_rules
             .get(&AllowedFeature::AggregateCostLatency)
             .is_some_and(|rule| {
-                rule.allow_wall_latency && (secret_mask.is_empty() || rule.timing_channel_cleared)
+                rule.allow_wall_latency
+                    && rule.granularity != BucketGranularity::ConstantCostModelOnly
+                    && (!secret_bearing || rule.timing_channel_cleared)
             });
         let wall_latency_us = if allow_wall {
             let lat = if frame.total_latency_us > 0 {
@@ -2016,11 +2340,13 @@ impl PublicObservationSample {
 
         Self {
             observed_unix_secs,
+            service_id: pin.service_id.clone(),
             activation_id: pin.activation_id.clone(),
             behavior_id: pin.behavior_id,
             realization_id: pin.realization_id,
             target_id: pin.target_id,
             plan_id: pin.plan_id,
+            host_class: pin.host_class.clone(),
             handler_name: sanitize_handler_label(&frame.handler_name),
             decision: PublicDecisionKind::from_decision_str(&frame.decision),
             public_size_units,
@@ -2156,18 +2482,18 @@ impl NonBlockingProfileRing {
         match self.queue.try_lock() {
             Ok(mut q) => {
                 if q.len() >= self.capacity {
-                    self.dropped_since_drain.fetch_add(1, Ordering::AcqRel);
-                    self.dropped_total.fetch_add(1, Ordering::AcqRel);
+                    atomic_saturating_inc(&self.dropped_since_drain);
+                    atomic_saturating_inc(&self.dropped_total);
                     false
                 } else {
                     q.push_back(sample);
-                    self.accepted_total.fetch_add(1, Ordering::AcqRel);
+                    atomic_saturating_inc(&self.accepted_total);
                     true
                 }
             }
             Err(_) => {
-                self.dropped_since_drain.fetch_add(1, Ordering::AcqRel);
-                self.dropped_total.fetch_add(1, Ordering::AcqRel);
+                atomic_saturating_inc(&self.dropped_since_drain);
+                atomic_saturating_inc(&self.dropped_total);
                 false
             }
         }
@@ -2175,8 +2501,8 @@ impl NonBlockingProfileRing {
 
     /// Records an explicit nonblocking drop (e.g. contention on sink metadata lock).
     pub fn record_drop(&self) {
-        self.dropped_since_drain.fetch_add(1, Ordering::AcqRel);
-        self.dropped_total.fetch_add(1, Ordering::AcqRel);
+        atomic_saturating_inc(&self.dropped_since_drain);
+        atomic_saturating_inc(&self.dropped_total);
     }
 
     /// Drains all currently queued samples and atomically collects any drops since the last drain.
@@ -2275,11 +2601,11 @@ impl SidecarSink for ProfileSidecarSink {
                     self.static_cost_alu
                         .store(meta.representative_cost.alu, Ordering::Release);
                 }
-                self.emitted += 1;
+                self.emitted = self.emitted.saturating_add(1);
                 true
             }
             SidecarFrame::RunEnd { .. } => {
-                self.emitted += 1;
+                self.emitted = self.emitted.saturating_add(1);
                 true
             }
             SidecarFrame::Event(ev) => {
@@ -2287,7 +2613,7 @@ impl SidecarSink for ProfileSidecarSink {
                     Ok(g) => g.clone(),
                     Err(_) => {
                         self.ring.record_drop();
-                        self.dropped += 1;
+                        self.dropped = self.dropped.saturating_add(1);
                         return false;
                     }
                 };
@@ -2300,10 +2626,10 @@ impl SidecarSink for ProfileSidecarSink {
                     self.current_unix_secs(),
                 );
                 if self.ring.try_push(sample) {
-                    self.emitted += 1;
+                    self.emitted = self.emitted.saturating_add(1);
                     true
                 } else {
-                    self.dropped += 1;
+                    self.dropped = self.dropped.saturating_add(1);
                     false
                 }
             }
@@ -2389,14 +2715,44 @@ impl ProfileWindowRecord {
         }
         validate_bounded_ascii_id(&self.profile_id, "profile_id")?;
         self.pin.validate()?;
+        if self.window_start_unix_secs > self.window_end_unix_secs {
+            return Err(ProfileError::MalformedRecord(format!(
+                "window_start_unix_secs ({}) exceeds window_end_unix_secs ({})",
+                self.window_start_unix_secs, self.window_end_unix_secs
+            )));
+        }
+        if self.accepted_samples > self.total_observed_samples {
+            return Err(ProfileError::MalformedRecord(format!(
+                "accepted_samples ({}) exceeds total_observed_samples ({})",
+                self.accepted_samples, self.total_observed_samples
+            )));
+        }
         if self.public_buckets.len() > MAX_PROFILE_BUCKETS {
             return Err(ProfileError::MalformedRecord(format!(
                 "public_buckets len {} exceeds MAX_PROFILE_BUCKETS ({MAX_PROFILE_BUCKETS})",
                 self.public_buckets.len()
             )));
         }
-        for k in self.public_buckets.keys() {
+        let mut family_sums: BTreeMap<&'static str, u128> = BTreeMap::new();
+        for (k, &v) in &self.public_buckets {
             validate_bounded_ascii_id(k, "public bucket key")?;
+            if let Some(fam) = bucket_family_name(k) {
+                *family_sums.entry(fam).or_insert(0) += u128::from(v);
+            }
+        }
+        let max_transitions = u128::from(self.accepted_samples.saturating_sub(1));
+        let max_samples = u128::from(self.accepted_samples);
+        for (fam, sum) in family_sums {
+            let cap = if fam == "opseq" {
+                max_transitions
+            } else {
+                max_samples
+            };
+            if sum > cap {
+                return Err(ProfileError::MalformedRecord(format!(
+                    "public_buckets family '{fam}' sum ({sum}) exceeds window capacity ({cap})"
+                )));
+            }
         }
         let expected = self.compute_digest();
         if self.window_digest != expected {
@@ -2722,6 +3078,11 @@ impl DriftReport {
                 "drift_threshold_ppm {drift_threshold_ppm} outside 1..={PPM_SCALE}"
             )));
         }
+        if min_samples_for_drift == 0 {
+            return Err(ProfileError::InvalidPolicy(
+                "min_samples_for_drift must be >= 1".into(),
+            ));
+        }
 
         let mut base_by_fam: BTreeMap<String, BTreeMap<&str, u64>> = BTreeMap::new();
         let mut curr_by_fam: BTreeMap<String, BTreeMap<&str, u64>> = BTreeMap::new();
@@ -2755,14 +3116,26 @@ impl DriftReport {
             let empty_map = BTreeMap::new();
             let bm = base_by_fam.get(&fam).unwrap_or(&empty_map);
             let cm = curr_by_fam.get(&fam).unwrap_or(&empty_map);
-            let n_a: u64 = bm.values().copied().fold(0u64, u64::saturating_add);
-            let n_b: u64 = cm.values().copied().fold(0u64, u64::saturating_add);
-            if n_a < min_samples_for_drift || n_b < min_samples_for_drift {
+            let n_a_u128: u128 = bm
+                .values()
+                .copied()
+                .fold(0u128, |acc, v| acc + u128::from(v));
+            let n_b_u128: u128 = cm
+                .values()
+                .copied()
+                .fold(0u128, |acc, v| acc + u128::from(v));
+            let n_a_sat = u64::try_from(n_a_u128).unwrap_or(u64::MAX);
+            let n_b_sat = u64::try_from(n_b_u128).unwrap_or(u64::MAX);
+            if n_a_u128 == 0
+                || n_b_u128 == 0
+                || n_a_u128 < u128::from(min_samples_for_drift)
+                || n_b_u128 < u128::from(min_samples_for_drift)
+            {
                 per_family_distances.insert(
                     fam,
                     FamilyDriftMetrics {
-                        baseline_samples: n_a,
-                        current_samples: n_b,
+                        baseline_samples: n_a_sat,
+                        current_samples: n_b_sat,
                         comparable: false,
                         l1_distance_ppm: 0,
                         tv_distance_ppm: 0,
@@ -2771,7 +3144,7 @@ impl DriftReport {
                 );
                 continue;
             }
-            let (l1_ppm, tv_ppm) = exact_integer_l1_tv_ppm(bm, n_a, cm, n_b);
+            let (l1_ppm, tv_ppm) = exact_integer_l1_tv_ppm_u128(bm, n_a_u128, cm, n_b_u128);
             let exceeded = tv_ppm >= drift_threshold_ppm;
             if exceeded {
                 drift_detected = true;
@@ -2785,8 +3158,8 @@ impl DriftReport {
             per_family_distances.insert(
                 fam,
                 FamilyDriftMetrics {
-                    baseline_samples: n_a,
-                    current_samples: n_b,
+                    baseline_samples: n_a_sat,
+                    current_samples: n_b_sat,
                     comparable: true,
                     l1_distance_ppm: l1_ppm,
                     tv_distance_ppm: tv_ppm,
@@ -2901,6 +3274,181 @@ impl DriftReport {
     }
 }
 
+/// Exact 320-bit unsigned integer (5 little-endian `u64` limbs) for overflow-free
+/// integer L1 / Total Variation drift math without floating point or third-party crates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct U320([u64; 5]);
+
+impl U320 {
+    const ZERO: Self = Self([0; 5]);
+
+    fn is_zero(self) -> bool {
+        self.0 == [0; 5]
+    }
+
+    fn cmp_val(self, other: Self) -> std::cmp::Ordering {
+        for i in (0..5).rev() {
+            match self.0[i].cmp(&other.0[i]) {
+                std::cmp::Ordering::Equal => continue,
+                ord => return ord,
+            }
+        }
+        std::cmp::Ordering::Equal
+    }
+
+    fn saturating_add(self, rhs: Self) -> Self {
+        let mut out = [0u64; 5];
+        let mut carry = 0u128;
+        for i in 0..5 {
+            let sum = u128::from(self.0[i]) + u128::from(rhs.0[i]) + carry;
+            out[i] = sum as u64;
+            carry = sum >> 64;
+        }
+        if carry == 0 {
+            Self(out)
+        } else {
+            Self([u64::MAX; 5])
+        }
+    }
+
+    fn sub(self, rhs: Self) -> Self {
+        let mut out = [0u64; 5];
+        let mut borrow = 0u128;
+        for i in 0..5 {
+            let a = u128::from(self.0[i]);
+            let b = u128::from(rhs.0[i]) + borrow;
+            if a >= b {
+                out[i] = (a - b) as u64;
+                borrow = 0;
+            } else {
+                out[i] = ((1u128 << 64) + a - b) as u64;
+                borrow = 1;
+            }
+        }
+        Self(out)
+    }
+
+    fn abs_diff(self, rhs: Self) -> Self {
+        if self.cmp_val(rhs) == std::cmp::Ordering::Less {
+            rhs.sub(self)
+        } else {
+            self.sub(rhs)
+        }
+    }
+
+    fn mul_u64(self, rhs: u64) -> Self {
+        let mut out = [0u64; 5];
+        let mut carry = 0u128;
+        let r = u128::from(rhs);
+        for i in 0..5 {
+            let prod = u128::from(self.0[i]) * r + carry;
+            out[i] = prod as u64;
+            carry = prod >> 64;
+        }
+        if carry == 0 {
+            Self(out)
+        } else {
+            Self([u64::MAX; 5])
+        }
+    }
+
+    fn mul_u128(a: u128, b: u128) -> Self {
+        let a_limbs = [a as u64, (a >> 64) as u64];
+        let b_limbs = [b as u64, (b >> 64) as u64];
+        let mut out = [0u64; 5];
+        for (i, &al) in a_limbs.iter().enumerate() {
+            let mut carry = 0u128;
+            for (j, &bl) in b_limbs.iter().enumerate() {
+                let idx = i + j;
+                let prod = u128::from(al) * u128::from(bl) + u128::from(out[idx]) + carry;
+                out[idx] = prod as u64;
+                carry = prod >> 64;
+            }
+            let mut k = i + b_limbs.len();
+            while carry > 0 && k < 5 {
+                let sum = u128::from(out[k]) + carry;
+                out[k] = sum as u64;
+                carry = sum >> 64;
+                k += 1;
+            }
+        }
+        Self(out)
+    }
+
+    fn bit(self, idx: usize) -> bool {
+        ((self.0[idx / 64] >> (idx % 64)) & 1) != 0
+    }
+
+    fn shl1(self) -> Self {
+        let mut out = [0u64; 5];
+        let mut carry = 0u64;
+        for i in 0..5 {
+            let next_carry = self.0[i] >> 63;
+            out[i] = (self.0[i] << 1) | carry;
+            carry = next_carry;
+        }
+        Self(out)
+    }
+
+    fn div_floor(self, denom: Self) -> Self {
+        if denom.is_zero() {
+            return Self::ZERO;
+        }
+        let mut q = [0u64; 5];
+        let mut r = Self::ZERO;
+        for bit_idx in (0..320).rev() {
+            r = r.shl1();
+            if self.bit(bit_idx) {
+                r.0[0] |= 1;
+            }
+            if r.cmp_val(denom) != std::cmp::Ordering::Less {
+                r = r.sub(denom);
+                q[bit_idx / 64] |= 1u64 << (bit_idx % 64);
+            }
+        }
+        Self(q)
+    }
+
+    fn to_u64_saturating(self) -> u64 {
+        if self.0[1] == 0 && self.0[2] == 0 && self.0[3] == 0 && self.0[4] == 0 {
+            self.0[0]
+        } else {
+            u64::MAX
+        }
+    }
+}
+
+/// Overflow-free exact integer L1 and TV distance in parts-per-million (`PPM_SCALE = 1_000_000`)
+/// accepting full `u128` histogram totals (never panics or wraps even for `u64::MAX` bucket counts).
+pub fn exact_integer_l1_tv_ppm_u128(
+    a: &BTreeMap<&str, u64>,
+    total_a: u128,
+    b: &BTreeMap<&str, u64>,
+    total_b: u128,
+) -> (u64, u64) {
+    if total_a == 0 || total_b == 0 {
+        return (0, 0);
+    }
+    let mut keys: BTreeSet<&str> = BTreeSet::new();
+    keys.extend(a.keys().copied());
+    keys.extend(b.keys().copied());
+
+    let mut abs_diff_sum = U320::ZERO;
+    for k in keys {
+        let ca = u128::from(a.get(k).copied().unwrap_or(0));
+        let cb = u128::from(b.get(k).copied().unwrap_or(0));
+        let lhs = U320::mul_u128(ca, total_b);
+        let rhs = U320::mul_u128(cb, total_a);
+        abs_diff_sum = abs_diff_sum.saturating_add(lhs.abs_diff(rhs));
+    }
+    let denom = U320::mul_u128(total_a, total_b);
+    let denom2 = denom.mul_u64(2);
+    let scaled = abs_diff_sum.mul_u64(PPM_SCALE);
+    let l1_ppm = scaled.div_floor(denom).to_u64_saturating();
+    let tv_ppm = scaled.div_floor(denom2).to_u64_saturating();
+    (l1_ppm, tv_ppm)
+}
+
 /// Exact integer L1 and TV distance in parts-per-million (`PPM_SCALE = 1_000_000`).
 pub fn exact_integer_l1_tv_ppm(
     a: &BTreeMap<&str, u64>,
@@ -2908,27 +3456,25 @@ pub fn exact_integer_l1_tv_ppm(
     b: &BTreeMap<&str, u64>,
     total_b: u64,
 ) -> (u64, u64) {
-    if total_a == 0 || total_b == 0 {
-        return (0, 0);
-    }
-    let na = u128::from(total_a);
-    let nb = u128::from(total_b);
-    let mut keys: BTreeSet<&str> = BTreeSet::new();
-    keys.extend(a.keys().copied());
-    keys.extend(b.keys().copied());
-
-    let mut abs_diff_sum: u128 = 0;
-    for k in keys {
-        let ca = u128::from(a.get(k).copied().unwrap_or(0));
-        let cb = u128::from(b.get(k).copied().unwrap_or(0));
-        let lhs = ca * nb;
-        let rhs = cb * na;
-        abs_diff_sum += lhs.abs_diff(rhs);
-    }
-    let denom = na * nb;
-    let l1_ppm = (abs_diff_sum * u128::from(PPM_SCALE)) / denom;
-    let tv_ppm = (abs_diff_sum * u128::from(PPM_SCALE)) / (2u128 * denom);
-    (l1_ppm as u64, tv_ppm as u64)
+    let sum_a: u128 = a
+        .values()
+        .copied()
+        .fold(0u128, |acc, v| acc + u128::from(v));
+    let sum_b: u128 = b
+        .values()
+        .copied()
+        .fold(0u128, |acc, v| acc + u128::from(v));
+    let eff_a = if total_a == 0 {
+        0
+    } else {
+        sum_a.max(u128::from(total_a))
+    };
+    let eff_b = if total_b == 0 {
+        0
+    } else {
+        sum_b.max(u128::from(total_b))
+    };
+    exact_integer_l1_tv_ppm_u128(a, eff_a, b, eff_b)
 }
 
 // ---------------------------------------------------------------------------
@@ -3518,9 +4064,158 @@ impl ActiveWindowAccumulator {
 
     fn inc_bucket(&mut self, key: String) {
         if self.raw_buckets.contains_key(&key) || self.raw_buckets.len() < MAX_PROFILE_BUCKETS {
-            *self.raw_buckets.entry(key).or_insert(0) += 1;
+            let entry = self.raw_buckets.entry(key).or_insert(0);
+            *entry = entry.saturating_add(1);
         }
     }
+}
+
+struct SuppressionOutcome {
+    kept: BTreeMap<String, u64>,
+    suppressed_count: u64,
+}
+
+/// Applies deterministic primary + complementary k-anonymity suppression per bucket family,
+/// together with `opseq`-to-`handler` coupling across ALL export surfaces.
+///
+/// Invariants guaranteed for EVERY exported bucket family `F` on the output:
+/// 1. Every kept bucket satisfies `count >= eff_min(F)`.
+/// 2. Let `R = family_total(F) - sum(kept_F)` (`family_total = accepted_samples` for non-`opseq`,
+///    `accepted_samples.saturating_sub(1)` for `opseq`). Either `kept_F` is empty, `R == 0`, or
+///    `R >= eff_min(F)` — NEVER `0 < R < eff_min(F)`.
+/// 3. Whenever `HandlerFrequencies` is enabled, `opseq_eff_min = max(opseq_eff_min, handler_eff_min)`
+///    and any `opseq:<h1>:<h2>` whose `handler:<h1>` or `handler:<h2>` is not in the final kept
+///    `handler` set is suppressed before complementary suppression over `total_transitions`.
+fn suppress_buckets_for_surface(
+    policy: &ProfileOptInPolicy,
+    secret_mask: &SecretMask,
+    surface: ExportSurface,
+    accepted_samples: u64,
+    input_buckets: &BTreeMap<String, u64>,
+) -> Result<SuppressionOutcome, ProfileError> {
+    let mut by_family: BTreeMap<&'static str, BTreeMap<String, u64>> = BTreeMap::new();
+    for (key, &count) in input_buckets {
+        let _feat = FeatureAuthGate::validate_bucket_key(policy, secret_mask, key)?;
+        let fam = bucket_family_name(key)
+            .ok_or_else(|| ProfileError::UnauthorizedFeatureKind(key.clone()))?;
+        by_family.entry(fam).or_default().insert(key.clone(), count);
+    }
+
+    let handler_enabled = policy
+        .allowed_features
+        .contains(&AllowedFeature::HandlerFrequencies);
+    let handler_eff_min =
+        policy.effective_min_cohort_size(AllowedFeature::HandlerFrequencies, surface);
+    let opseq_eff_min = if handler_enabled {
+        policy
+            .effective_min_cohort_size(AllowedFeature::AllowedOpSequences, surface)
+            .max(handler_eff_min)
+    } else {
+        policy.effective_min_cohort_size(AllowedFeature::AllowedOpSequences, surface)
+    };
+
+    let apply_complementary = |fam_buckets: &BTreeMap<String, u64>,
+                               eff_min: u64,
+                               expected_total: u64,
+                               pred_keep: &dyn Fn(&str, u64) -> bool|
+     -> (BTreeMap<String, u64>, u64) {
+        let raw_sum = fam_buckets
+            .values()
+            .copied()
+            .fold(0u64, u64::saturating_add);
+        let family_total = expected_total.max(raw_sum);
+
+        let mut kept = BTreeMap::new();
+        let mut suppressed = 0u64;
+        for (k, &v) in fam_buckets {
+            if v >= eff_min && pred_keep(k, v) {
+                kept.insert(k.clone(), v);
+            } else {
+                suppressed = suppressed.saturating_add(1);
+            }
+        }
+
+        loop {
+            let kept_sum = kept.values().copied().fold(0u64, u64::saturating_add);
+            let residual = family_total.saturating_sub(kept_sum);
+            if residual == 0 || residual >= eff_min || kept.is_empty() {
+                break;
+            }
+            // Deterministic complementary suppression: smallest kept bucket, lexicographical key tie-break.
+            let Some(victim_key) = kept
+                .iter()
+                .min_by(|(k1, v1), (k2, v2)| v1.cmp(v2).then_with(|| k1.cmp(k2)))
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            kept.remove(&victim_key);
+            suppressed = suppressed.saturating_add(1);
+        }
+
+        (kept, suppressed)
+    };
+
+    let mut final_kept = BTreeMap::new();
+    let mut total_suppressed = 0u64;
+
+    // 1. Suppress `handler` family first so `opseq` can couple strictly to the surviving handlers.
+    let mut kept_handler_names: BTreeSet<String> = BTreeSet::new();
+    if let Some(handler_map) = by_family.get("handler") {
+        let (kept_h, sup_h) =
+            apply_complementary(handler_map, handler_eff_min, accepted_samples, &|_, _| true);
+        total_suppressed = total_suppressed.saturating_add(sup_h);
+        for (k, v) in kept_h {
+            if let Some(h) = k.strip_prefix("handler:") {
+                kept_handler_names.insert(h.to_string());
+            }
+            final_kept.insert(k, v);
+        }
+    }
+
+    // 2. Suppress `opseq` with handler coupling + `max(opseq_eff_min, handler_eff_min)` +
+    //    complementary suppression over total window transitions.
+    if let Some(opseq_map) = by_family.get("opseq") {
+        let total_transitions = accepted_samples.saturating_sub(1);
+        let (kept_o, sup_o) =
+            apply_complementary(opseq_map, opseq_eff_min, total_transitions, &|k, _| {
+                if !handler_enabled {
+                    return true;
+                }
+                let Some(rest) = k.strip_prefix("opseq:") else {
+                    return false;
+                };
+                let Some((h1, h2)) = rest.split_once(':') else {
+                    return false;
+                };
+                kept_handler_names.contains(h1) && kept_handler_names.contains(h2)
+            });
+        total_suppressed = total_suppressed.saturating_add(sup_o);
+        final_kept.extend(kept_o);
+    }
+
+    // 3. Suppress the remaining 6 bucket families independently against `accepted_samples`.
+    for (fam, feat) in [
+        ("size", AllowedFeature::PublicSizeBuckets),
+        ("decision", AllowedFeature::HandlerFrequencies),
+        ("occ", AllowedFeature::OccupancyBuckets),
+        ("delta", AllowedFeature::DeltaBuckets),
+        ("cost_alu", AllowedFeature::AggregateCostLatency),
+        ("lat_us", AllowedFeature::AggregateCostLatency),
+    ] {
+        if let Some(fam_map) = by_family.get(fam) {
+            let eff_min = policy.effective_min_cohort_size(feat, surface);
+            let (kept_f, sup_f) =
+                apply_complementary(fam_map, eff_min, accepted_samples, &|_, _| true);
+            total_suppressed = total_suppressed.saturating_add(sup_f);
+            final_kept.extend(kept_f);
+        }
+    }
+
+    Ok(SuppressionOutcome {
+        kept: final_kept,
+        suppressed_count: total_suppressed,
+    })
 }
 
 /// Privacy-scoped production profile observer sidecar.
@@ -3674,11 +4369,7 @@ impl ProfileObserver {
     }
 
     fn sample_matches_active_pin(&self, sample: &PublicObservationSample) -> bool {
-        sample.activation_id == self.active_pin.activation_id
-            && sample.behavior_id == self.active_pin.behavior_id
-            && sample.realization_id == self.active_pin.realization_id
-            && sample.target_id == self.active_pin.target_id
-            && sample.plan_id == self.active_pin.plan_id
+        sample.matches_pin(&self.active_pin)
     }
 
     fn is_sample_stale(&self, sample_ts: u64, now_unix_secs: u64) -> bool {
@@ -3828,8 +4519,6 @@ impl ProfileObserver {
         self.next_revision = self.next_revision.saturating_add(1);
         self.next_window_seq = self.next_window_seq.saturating_add(1);
 
-        let mut public_buckets = BTreeMap::new();
-        let mut suppressed_cohort_buckets = 0u64;
         let surface = match self.policy.destination {
             ProfileDestination::PrivateFleetExport => ExportSurface::FleetExport,
             ProfileDestination::PublicSummary => ExportSurface::PublicSummary,
@@ -3839,20 +4528,22 @@ impl ProfileObserver {
             }
         };
 
-        for (key, &count) in &self.active.raw_buckets {
-            let feat = FeatureAuthGate::validate_bucket_key(&self.policy, key)?;
-            let eff_min = self.policy.effective_min_cohort_size(feat, surface);
-            if count < eff_min {
-                suppressed_cohort_buckets = suppressed_cohort_buckets.saturating_add(1);
-            } else {
-                public_buckets.insert(key.clone(), count);
-            }
-        }
+        let suppression = suppress_buckets_for_surface(
+            &self.policy,
+            &self.secret_mask,
+            surface,
+            self.active.accepted_samples,
+            &self.active.raw_buckets,
+        )?;
+        let public_buckets = suppression.kept;
+        let suppressed_cohort_buckets = suppression.suppressed_count;
 
         let bid_hex = self.active_pin.behavior_id.to_hex();
         let profile_id = format!("{}:{}:r{}", self.active_pin.service_id, &bid_hex[..12], rev);
+        // Never advance `window_end` to a later `now_unix_secs` when samples were observed
+        // earlier — prevents staleness/retention clock laundering via delayed `seal_window`.
         let window_end = if self.active.last_sample_unix_secs > 0 {
-            self.active.last_sample_unix_secs.max(now_unix_secs)
+            self.active.last_sample_unix_secs
         } else {
             now_unix_secs
         };
@@ -3919,6 +4610,14 @@ impl ProfileObserver {
             if let Some(ref cas) = self.cas_root {
                 reject_path_overlapping_cas(&target_path, "profile window file", cas, false)
                     .map_err(ProfileError::UnsafeDestinationPath)?;
+            }
+            let canon_target = canonicalize_with_existing_ancestor(&target_path)
+                .map_err(ProfileError::UnsafeDestinationPath)?;
+            if canon_target.components().any(|c| c.as_os_str() == ".cas") {
+                return Err(ProfileError::UnsafeDestinationPath(format!(
+                    "refusing profile window file '{}' inside .cas/ store",
+                    target_path.display()
+                )));
             }
             let artifact_json = StoredProfileArtifact {
                 path: None,
@@ -3988,12 +4687,7 @@ impl ProfileObserver {
                 } else {
                     self.accumulate_sample(&sample);
                 }
-            } else if sample.activation_id == incoming_pin.activation_id
-                && sample.behavior_id == incoming_pin.behavior_id
-                && sample.realization_id == incoming_pin.realization_id
-                && sample.target_id == incoming_pin.target_id
-                && sample.plan_id == incoming_pin.plan_id
-            {
+            } else if sample.matches_pin(&incoming_pin) {
                 pending_incoming.push(sample);
             } else {
                 self.active.total_observed_samples =
@@ -4056,6 +4750,7 @@ impl ProfileObserver {
         if !self.policy.enabled {
             return Err(ProfileError::ProfilingDisabled);
         }
+        window.verify_integrity()?;
         let fresh = self.assess_freshness(window, now_unix_secs, drift_report);
         if require_fresh && fresh.stale {
             return Err(ProfileError::StaleProfile {
@@ -4070,17 +4765,14 @@ impl ProfileObserver {
             return Ok(WorkerProfileSnapshot::empty(&window.pin.host_class));
         }
 
-        let mut buckets = BTreeMap::new();
-        for (k, &v) in &window.public_buckets {
-            let feat = FeatureAuthGate::validate_bucket_key(&self.policy, k)?;
-            let eff_min = self
-                .policy
-                .effective_min_cohort_size(feat, ExportSurface::WorkerInput);
-            if v >= eff_min {
-                buckets.insert(k.clone(), v);
-            }
-        }
-        if buckets.is_empty() {
+        let suppression = suppress_buckets_for_surface(
+            &self.policy,
+            &self.secret_mask,
+            ExportSurface::WorkerInput,
+            window.accepted_samples,
+            &window.public_buckets,
+        )?;
+        if suppression.kept.is_empty() {
             return Ok(WorkerProfileSnapshot::empty(&window.pin.host_class));
         }
         let snap = WorkerProfileSnapshot {
@@ -4088,7 +4780,7 @@ impl ProfileObserver {
             revision: window.profile_revision,
             visibility_scope: WorkerProfileVisibility::PublicAggregatesOnly,
             host_class: window.pin.host_class.clone(),
-            feature_buckets: buckets,
+            feature_buckets: suppression.kept,
             captured_unix_secs: window.window_end_unix_secs,
         };
         snap.validate()?;
@@ -4105,6 +4797,7 @@ impl ProfileObserver {
         if !self.policy.enabled {
             return Err(ProfileError::ProfilingDisabled);
         }
+        window.verify_integrity()?;
         if self.policy.min_cohort_size < MIN_FLEET_OR_PUBLIC_COHORT_SIZE {
             return Err(ProfileError::InsufficientCohortSize {
                 surface: ExportSurface::FleetExport,
@@ -4113,19 +4806,15 @@ impl ProfileObserver {
             });
         }
         let fresh = self.assess_freshness(window, now_unix_secs, drift_report);
-        let mut buckets = BTreeMap::new();
-        let mut suppressed_any = window.suppressed_cohort_buckets > 0;
-        for (k, &v) in &window.public_buckets {
-            let feat = FeatureAuthGate::validate_bucket_key(&self.policy, k)?;
-            let eff_min = self
-                .policy
-                .effective_min_cohort_size(feat, ExportSurface::FleetExport);
-            if v >= eff_min {
-                buckets.insert(k.clone(), v);
-            } else {
-                suppressed_any = true;
-            }
-        }
+        let suppression = suppress_buckets_for_surface(
+            &self.policy,
+            &self.secret_mask,
+            ExportSurface::FleetExport,
+            window.accepted_samples,
+            &window.public_buckets,
+        )?;
+        let suppressed_any =
+            window.suppressed_cohort_buckets > 0 || suppression.suppressed_count > 0;
         Ok(FleetProfileExport {
             schema_kind: "wrela.mining.fleet_profile_export".to_string(),
             schema_version: PROFILE_SCHEMA_VERSION,
@@ -4142,7 +4831,7 @@ impl ProfileObserver {
             suppressed_any,
             stale: fresh.stale,
             drift_invalidates_ranking: drift_report.is_some_and(|d| d.invalidates_ranking),
-            public_buckets: buckets,
+            public_buckets: suppression.kept,
         })
     }
 
@@ -4156,6 +4845,7 @@ impl ProfileObserver {
         if !self.policy.enabled {
             return Err(ProfileError::ProfilingDisabled);
         }
+        window.verify_integrity()?;
         if self.policy.min_cohort_size < MIN_FLEET_OR_PUBLIC_COHORT_SIZE {
             return Err(ProfileError::InsufficientCohortSize {
                 surface: ExportSurface::PublicSummary,
@@ -4164,19 +4854,15 @@ impl ProfileObserver {
             });
         }
         let fresh = self.assess_freshness(window, now_unix_secs, drift_report);
-        let mut buckets = BTreeMap::new();
-        let mut suppressed_any = window.suppressed_cohort_buckets > 0;
-        for (k, &v) in &window.public_buckets {
-            let feat = FeatureAuthGate::validate_bucket_key(&self.policy, k)?;
-            let eff_min = self
-                .policy
-                .effective_min_cohort_size(feat, ExportSurface::PublicSummary);
-            if v >= eff_min {
-                buckets.insert(k.clone(), v);
-            } else {
-                suppressed_any = true;
-            }
-        }
+        let suppression = suppress_buckets_for_surface(
+            &self.policy,
+            &self.secret_mask,
+            ExportSurface::PublicSummary,
+            window.accepted_samples,
+            &window.public_buckets,
+        )?;
+        let suppressed_any =
+            window.suppressed_cohort_buckets > 0 || suppression.suppressed_count > 0;
         Ok(PublicProfileSummary {
             schema_kind: "wrela.mining.public_profile_summary".to_string(),
             schema_version: PROFILE_SCHEMA_VERSION,
@@ -4192,7 +4878,7 @@ impl ProfileObserver {
             dropped_samples: window.dropped_samples,
             stale: fresh.stale,
             drift_detected: drift_report.is_some_and(|d| d.drift_detected),
-            public_buckets: buckets,
+            public_buckets: suppression.kept,
         })
     }
 

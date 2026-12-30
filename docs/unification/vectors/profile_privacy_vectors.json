@@ -161,8 +161,8 @@
     },
     {
       "id": "vec_window_seats_regime2_high_occupancy_burst",
-      "description": "Regime 2 high-occupancy burst seats_bitset window with monotonic profile_revision=2 and AU-O1 ProfileSnapshot parity.",
-      "expected_window_digest": "5b9afafdec6f396a2827b0e036749a38868df13b6cc212aa3dc36ae7442cafd9",
+      "description": "Regime 2 high-occupancy burst seats_bitset window with monotonic profile_revision=2, complementary suppression on size (size:1_4 primary + size:5_16 complementary -> suppressed_cohort_buckets=2, residual=16>=5), and AU-O1 ProfileSnapshot parity.",
+      "expected_window_digest": "10e55d0083d2b8a279f463f930663300d494ee1b052a7f66a38c8d3738c14ea2",
       "window": {
         "schema_kind": "wrela.mining.production_profile",
         "schema_version": 1,
@@ -189,7 +189,7 @@
         "dropped_samples": 0,
         "stale_samples_rejected": 0,
         "mismatched_pin_samples_rejected": 0,
-        "suppressed_cohort_buckets": 0,
+        "suppressed_cohort_buckets": 2,
         "public_buckets": {
           "cost_alu:65_256": 42,
           "decision:ok": 42,
@@ -199,12 +199,11 @@
           "occ:26_50pct": 16,
           "occ:51_75pct": 10,
           "opseq:reserve:reserve": 41,
-          "size:17_64": 26,
-          "size:5_16": 12
+          "size:17_64": 26
         },
-        "window_digest": "5b9afafdec6f396a2827b0e036749a38868df13b6cc212aa3dc36ae7442cafd9"
+        "window_digest": "10e55d0083d2b8a279f463f930663300d494ee1b052a7f66a38c8d3738c14ea2"
       },
-      "expected_worker_snapshot_digest": "532915674703b772a219ea057481083b1aba8a40af301b02991e7ed52cd57d5e",
+      "expected_worker_snapshot_digest": "fa4ce703f88b96430a9322de9b65e9a546f890b4b33710a685a4a71a1857c97d",
       "expected_worker_snapshot": {
         "profile_id": "seats-booking-svc:cd40097a2c7c:r2",
         "revision": 2,
@@ -219,8 +218,7 @@
           "occ:26_50pct": 16,
           "occ:51_75pct": 10,
           "opseq:reserve:reserve": 41,
-          "size:17_64": 26,
-          "size:5_16": 12
+          "size:17_64": 26
         },
         "captured_unix_secs": 1700000060
       }
@@ -237,7 +235,7 @@
     "expected_invalidates_ranking": true,
     "expected_invalidates_proofs": false,
     "expected_changes_behavior_id": false,
-    "expected_report_digest": "9fb41cf3c878828e9dded66714abbf60ea33548711d04f98171136567af55fa8"
+    "expected_report_digest": "468cebc7cfce42e18c35bf19e1ec6a6a0a42a22e5cf6049ae9adc15ea202edfc"
   },
   "negative_vectors": [
     {

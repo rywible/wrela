@@ -35,8 +35,8 @@ use wrela_sidecars::mining::profile_observer::{
     ProfilePurpose, ProfileWindowRecord, PublicDecisionKind, PublicObservationSample,
     PublicOccupancyFieldSpec, PublicSizeFieldSpec, SecretCanaryScanner, WindowCloseReason,
     WorkerProfileSnapshot, WorkerProfileVisibility, bucket_family_name, compute_occupancy_ppm,
-    cost_alu_bucket_key, delta_bucket_key, exact_integer_l1_tv_ppm, latency_us_bucket_key,
-    occupancy_bucket_key, size_bucket_key,
+    cost_alu_bucket_key, delta_bucket_key, exact_integer_l1_tv_ppm, exact_integer_l1_tv_ppm_u128,
+    latency_us_bucket_key, occupancy_bucket_key, size_bucket_key,
 };
 use wrela_spec::{canonical::check_canonical_bytes, check_bytes};
 
@@ -525,13 +525,72 @@ fn independent_reference_buckets(
         }
     }
 
+    let accepted = events.len() as u64;
+    let total_transitions = accepted.saturating_sub(1);
+    let mut by_fam: BTreeMap<&'static str, BTreeMap<String, u64>> = BTreeMap::new();
+    for (k, v) in raw {
+        let fam = bucket_family_name(&k).expect("known family");
+        by_fam.entry(fam).or_default().insert(k, v);
+    }
+
     let mut kept = BTreeMap::new();
     let mut suppressed = 0u64;
-    for (k, v) in raw {
-        if v >= min_cohort_size {
+
+    let suppress_fam = |fam_map: &BTreeMap<String, u64>,
+                        fam_total: u64,
+                        keep_pred: &dyn Fn(&str) -> bool|
+     -> (BTreeMap<String, u64>, u64) {
+        let mut fam_kept = BTreeMap::new();
+        let mut fam_sup = 0u64;
+        for (k, &v) in fam_map {
+            if v >= min_cohort_size && keep_pred(k) {
+                fam_kept.insert(k.clone(), v);
+            } else {
+                fam_sup += 1;
+            }
+        }
+        loop {
+            let sum: u64 = fam_kept.values().copied().sum();
+            let residual = fam_total.saturating_sub(sum);
+            if residual == 0 || residual >= min_cohort_size || fam_kept.is_empty() {
+                break;
+            }
+            let victim = fam_kept
+                .iter()
+                .min_by(|(k1, v1), (k2, v2)| v1.cmp(v2).then_with(|| k1.cmp(k2)))
+                .map(|(k, _)| k.clone())
+                .unwrap();
+            fam_kept.remove(&victim);
+            fam_sup += 1;
+        }
+        (fam_kept, fam_sup)
+    };
+
+    let mut kept_handlers = BTreeSet::new();
+    if let Some(hm) = by_fam.get("handler") {
+        let (kh, sh) = suppress_fam(hm, accepted, &|_| true);
+        suppressed += sh;
+        for (k, v) in kh {
+            if let Some(h) = k.strip_prefix("handler:") {
+                kept_handlers.insert(h.to_string());
+            }
             kept.insert(k, v);
-        } else {
-            suppressed += 1;
+        }
+    }
+    if let Some(om) = by_fam.get("opseq") {
+        let (ko, so) = suppress_fam(om, total_transitions, &|k| {
+            k.strip_prefix("opseq:")
+                .and_then(|r| r.split_once(':'))
+                .is_some_and(|(h1, h2)| kept_handlers.contains(h1) && kept_handlers.contains(h2))
+        });
+        suppressed += so;
+        kept.extend(ko);
+    }
+    for fam in ["size", "decision", "occ", "delta", "cost_alu", "lat_us"] {
+        if let Some(fm) = by_fam.get(fam) {
+            let (kf, sf) = suppress_fam(fm, accepted, &|_| true);
+            suppressed += sf;
+            kept.extend(kf);
         }
     }
     (kept, suppressed)
@@ -741,6 +800,12 @@ fn live_three_regime_seats_bitset_service_exact_reference_drift_and_handoff_spli
         "Regime 2 buckets MUST match independent exact reference calculation"
     );
     assert_eq!(art2.window.suppressed_cohort_buckets, ref2_suppressed);
+    assert_eq!(
+        art2.window.suppressed_cohort_buckets, 2,
+        "Regime 2 MUST suppress both size:1_4 (4<5) and complementarily size:5_16 (12) so residual=16>=5"
+    );
+    assert!(!art2.window.public_buckets.contains_key("size:1_4"));
+    assert!(!art2.window.public_buckets.contains_key("size:5_16"));
     assert_eq!(art2.window.public_buckets.get("handler:reserve"), Some(&42));
     assert_eq!(
         art2.window.public_buckets.get("opseq:reserve:reserve"),
@@ -894,11 +959,13 @@ fn live_three_regime_seats_bitset_service_exact_reference_drift_and_handoff_spli
     }
     assert!(observer.try_enqueue_sample(PublicObservationSample {
         observed_unix_secs: 1_700_000_151,
+        service_id: "seats-booking-svc".to_string(),
         activation_id: "act-seats-v1".to_string(),
         behavior_id: bid,
         realization_id: receipt_id,
         target_id,
         plan_id,
+        host_class: "x86_64-linux-rv64".to_string(),
         handler_name: "reserve".to_string(),
         decision: PublicDecisionKind::Ok,
         public_size_units: 1,
@@ -1109,11 +1176,13 @@ fn profiling_off_by_default_emits_zero_files_samples_and_exports() {
     // Direct sample enqueue returns false and leaves ring empty.
     assert!(!observer.try_enqueue_sample(PublicObservationSample {
         observed_unix_secs: 1_700_000_021,
+        service_id: "seats-booking-svc".into(),
         activation_id: "act-off".into(),
         behavior_id: bid,
         realization_id: receipt_id,
         target_id,
         plan_id,
+        host_class: "x86_64-linux-rv64".into(),
         handler_name: "reserve".into(),
         decision: PublicDecisionKind::Ok,
         public_size_units: 1,
@@ -1312,11 +1381,13 @@ fn stale_samples_rejected_stale_windows_ineligible_and_retention_pruned() {
 
     let mk_sample = |ts: u64, handler: &str| PublicObservationSample {
         observed_unix_secs: ts,
+        service_id: "seats-booking-svc".into(),
         activation_id: "act-stale".into(),
         behavior_id: bid,
         realization_id: rid,
         target_id: tid,
         plan_id: pid,
+        host_class: "x86_64-linux-rv64".into(),
         handler_name: handler.into(),
         decision: PublicDecisionKind::Ok,
         public_size_units: 2,
@@ -1901,11 +1972,13 @@ fn small_cohort_suppression_fail_closed_across_all_surfaces() {
     for _ in 0..4 {
         assert!(obs_k3.try_enqueue_sample(PublicObservationSample {
             observed_unix_secs: 1_700_000_005,
+            service_id: "seats-booking-svc".into(),
             activation_id: "act-k3".into(),
             behavior_id: bid,
             realization_id: rid,
             target_id: tid,
             plan_id: pid,
+            host_class: "x86_64-linux-rv64".into(),
             handler_name: "reserve".into(),
             decision: PublicDecisionKind::Ok,
             public_size_units: 2,
@@ -1938,8 +2011,10 @@ fn small_cohort_suppression_fail_closed_across_all_surfaces() {
         "k_anonymity_suppression"
     );
 
-    // 3. Policy with min_cohort_size=5 suppresses rare cohorts (count 3 and count 1) across ALL surfaces!
-    let policy_k5 = make_seats_policy(dir.join("p_k5"), 5);
+    // 3. Policy with min_cohort_size=5 suppresses rare cohorts (count 3 and count 2, residual=5>=5
+    //    on handler/size/delta/occ, and count 1 with complementary suppression on decision) across ALL surfaces!
+    let mut policy_k5 = make_seats_policy(dir.join("p_k5"), 5);
+    policy_k5.allowed_handlers.insert("cancel".into());
     let mut obs_k5 = ProfileObserver::new(
         policy_k5,
         pin,
@@ -1948,15 +2023,19 @@ fn small_cohort_suppression_fail_closed_across_all_surfaces() {
         1_700_000_000,
     )
     .unwrap();
-    // 6 reserve (survives >= 5), 3 release (suppressed < 5), 1 reject (suppressed < 5).
+    // 6 reserve (survives >= 5 with suppressed residual 3+2=5 >= 5),
+    // 3 release (suppressed < 5), 2 cancel (suppressed < 5; 1 of them Reject -> complementary
+    // suppression suppresses decision:ok too because residual 1 < 5!).
     for _ in 0..6 {
         obs_k5.try_enqueue_sample(PublicObservationSample {
             observed_unix_secs: 1_700_000_005,
+            service_id: "seats-booking-svc".into(),
             activation_id: "act-k3".into(),
             behavior_id: bid,
             realization_id: rid,
             target_id: tid,
             plan_id: pid,
+            host_class: "x86_64-linux-rv64".into(),
             handler_name: "reserve".into(),
             decision: PublicDecisionKind::Ok,
             public_size_units: 2,
@@ -1969,11 +2048,13 @@ fn small_cohort_suppression_fail_closed_across_all_surfaces() {
     for _ in 0..3 {
         obs_k5.try_enqueue_sample(PublicObservationSample {
             observed_unix_secs: 1_700_000_006,
+            service_id: "seats-booking-svc".into(),
             activation_id: "act-k3".into(),
             behavior_id: bid,
             realization_id: rid,
             target_id: tid,
             plan_id: pid,
+            host_class: "x86_64-linux-rv64".into(),
             handler_name: "release".into(),
             decision: PublicDecisionKind::Ok,
             public_size_units: 10,
@@ -1985,12 +2066,31 @@ fn small_cohort_suppression_fail_closed_across_all_surfaces() {
     }
     obs_k5.try_enqueue_sample(PublicObservationSample {
         observed_unix_secs: 1_700_000_007,
+        service_id: "seats-booking-svc".into(),
         activation_id: "act-k3".into(),
         behavior_id: bid,
         realization_id: rid,
         target_id: tid,
         plan_id: pid,
-        handler_name: "release".into(),
+        host_class: "x86_64-linux-rv64".into(),
+        handler_name: "cancel".into(),
+        decision: PublicDecisionKind::Ok,
+        public_size_units: 99,
+        public_delta_words: 0,
+        occupancy_ratio_ppm: Some(900_000),
+        static_cost_alu: 100,
+        wall_latency_us: None,
+    });
+    obs_k5.try_enqueue_sample(PublicObservationSample {
+        observed_unix_secs: 1_700_000_008,
+        service_id: "seats-booking-svc".into(),
+        activation_id: "act-k3".into(),
+        behavior_id: bid,
+        realization_id: rid,
+        target_id: tid,
+        plan_id: pid,
+        host_class: "x86_64-linux-rv64".into(),
+        handler_name: "cancel".into(),
         decision: PublicDecisionKind::Reject,
         public_size_units: 99,
         public_delta_words: 0,
@@ -2003,13 +2103,16 @@ fn small_cohort_suppression_fail_closed_across_all_surfaces() {
         .seal_window(1_700_000_010, WindowCloseReason::ManualFlush)
         .unwrap();
     let art_k5 = art_k5.unwrap();
-    assert!(art_k5.window.suppressed_cohort_buckets >= 6);
+    assert!(art_k5.window.suppressed_cohort_buckets >= 8);
     assert_eq!(
         art_k5.window.public_buckets.get("handler:reserve"),
         Some(&6)
     );
     assert!(!art_k5.window.public_buckets.contains_key("handler:release"));
+    assert!(!art_k5.window.public_buckets.contains_key("handler:cancel"));
+    // Singleton reject (1) triggers complementary suppression of decision:ok (10) -> both absent!
     assert!(!art_k5.window.public_buckets.contains_key("decision:reject"));
+    assert!(!art_k5.window.public_buckets.contains_key("decision:ok"));
     assert!(!art_k5.window.public_buckets.contains_key("size:65_256"));
     assert!(!art_k5.window.public_buckets.contains_key("occ:76_100pct"));
 
@@ -2033,11 +2136,13 @@ fn small_cohort_suppression_fail_closed_across_all_surfaces() {
     for _ in 0..3 {
         obs_k5.try_enqueue_sample(PublicObservationSample {
             observed_unix_secs: 1_700_000_030,
+            service_id: "seats-booking-svc".into(),
             activation_id: "act-k3".into(),
             behavior_id: bid,
             realization_id: rid,
             target_id: tid,
             plan_id: pid,
+            host_class: "x86_64-linux-rv64".into(),
             handler_name: "reserve".into(),
             decision: PublicDecisionKind::Ok,
             public_size_units: 2,
@@ -2546,4 +2651,1254 @@ fn profile_privacy_vectors_json_roundtrip_and_negative_rejection() {
             "vector '{id}' error '{msg}' did not contain expected substring '{expected_substr}'"
         );
     }
+
+    // 5. Prove live `ProfileObserver` reproduces BOTH Regime 1 and Regime 2 pinned vectors 100%!
+    let mut live_obs = ProfileObserver::new(
+        policy.clone(),
+        parsed_windows[0].pin.clone(),
+        SecretMask::new(),
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    // Regime 1: 10 alternating (reserve, release) on seats_bitset (cap=64, alu=204)
+    for i in 0..10u64 {
+        assert!(live_obs.try_enqueue_sample(PublicObservationSample {
+            observed_unix_secs: 1_700_000_001 + i * 2,
+            service_id: parsed_windows[0].pin.service_id.clone(),
+            activation_id: parsed_windows[0].pin.activation_id.clone(),
+            behavior_id: parsed_windows[0].pin.behavior_id,
+            realization_id: parsed_windows[0].pin.realization_id,
+            target_id: parsed_windows[0].pin.target_id,
+            plan_id: parsed_windows[0].pin.plan_id,
+            host_class: parsed_windows[0].pin.host_class.clone(),
+            handler_name: "reserve".into(),
+            decision: PublicDecisionKind::Ok,
+            public_size_units: 1,
+            public_delta_words: 2,
+            occupancy_ratio_ppm: compute_occupancy_ppm(1, 64),
+            static_cost_alu: 204,
+            wall_latency_us: None,
+        }));
+        assert!(live_obs.try_enqueue_sample(PublicObservationSample {
+            observed_unix_secs: 1_700_000_002 + i * 2,
+            service_id: parsed_windows[0].pin.service_id.clone(),
+            activation_id: parsed_windows[0].pin.activation_id.clone(),
+            behavior_id: parsed_windows[0].pin.behavior_id,
+            realization_id: parsed_windows[0].pin.realization_id,
+            target_id: parsed_windows[0].pin.target_id,
+            plan_id: parsed_windows[0].pin.plan_id,
+            host_class: parsed_windows[0].pin.host_class.clone(),
+            handler_name: "release".into(),
+            decision: PublicDecisionKind::Ok,
+            public_size_units: 0,
+            public_delta_words: 2,
+            occupancy_ratio_ppm: compute_occupancy_ppm(0, 64),
+            static_cost_alu: 204,
+            wall_latency_us: None,
+        }));
+    }
+    let (live_r1_art, _) = live_obs
+        .seal_window(1_700_000_050, WindowCloseReason::ScheduledRollover)
+        .unwrap();
+    let live_r1 = live_r1_art.unwrap().window;
+    assert_eq!(
+        live_r1, parsed_windows[0],
+        "live Regime 1 must match pinned vector"
+    );
+
+    // Regime 2: 42 consecutive reserves (count 1..=42 out of cap 64) ending at t=1700000060.
+    for count in 1..=42u64 {
+        let ts = if count == 42 {
+            1_700_000_060
+        } else {
+            1_700_000_050
+        };
+        assert!(live_obs.try_enqueue_sample(PublicObservationSample {
+            observed_unix_secs: ts,
+            service_id: parsed_windows[1].pin.service_id.clone(),
+            activation_id: parsed_windows[1].pin.activation_id.clone(),
+            behavior_id: parsed_windows[1].pin.behavior_id,
+            realization_id: parsed_windows[1].pin.realization_id,
+            target_id: parsed_windows[1].pin.target_id,
+            plan_id: parsed_windows[1].pin.plan_id,
+            host_class: parsed_windows[1].pin.host_class.clone(),
+            handler_name: "reserve".into(),
+            decision: PublicDecisionKind::Ok,
+            public_size_units: count,
+            public_delta_words: 2,
+            occupancy_ratio_ppm: compute_occupancy_ppm(count, 64),
+            static_cost_alu: 204,
+            wall_latency_us: None,
+        }));
+    }
+    let (live_r2_art, live_drift_opt) = live_obs
+        .seal_window(1_700_000_060, WindowCloseReason::ScheduledRollover)
+        .unwrap();
+    let live_r2 = live_r2_art.unwrap().window;
+    let live_drift = live_drift_opt.unwrap();
+    let live_r2_snap = live_obs
+        .export_worker_snapshot(&live_r2, 1_700_000_065, None, true)
+        .unwrap();
+    let pinned_r2_snap = WorkerProfileSnapshot::from_json(
+        pos_windows[1]
+            .req_object("expected_worker_snapshot")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        live_r2, parsed_windows[1],
+        "live Regime 2 must match pinned vector"
+    );
+    assert_eq!(live_r2_snap, pinned_r2_snap);
+    assert_eq!(
+        live_r2_snap.snapshot_digest().to_hex(),
+        pos_windows[1]
+            .req_str("expected_worker_snapshot_digest")
+            .unwrap()
+    );
+    assert_eq!(live_drift.report_digest, drift.report_digest);
+}
+
+// ===========================================================================
+// TEST 10: Adversarial Complementary Suppression & `opseq`-`handler` Coupling
+//          Across ALL 4 Export Surfaces
+// ===========================================================================
+
+fn assert_no_residual_leak_across_families(
+    surface_name: &str,
+    buckets: &BTreeMap<String, u64>,
+    accepted_samples: u64,
+    policy: &ProfileOptInPolicy,
+    surface: ExportSurface,
+) {
+    let handler_enabled = policy
+        .allowed_features
+        .contains(&AllowedFeature::HandlerFrequencies);
+    let handler_eff_min =
+        policy.effective_min_cohort_size(AllowedFeature::HandlerFrequencies, surface);
+
+    let mut by_fam: BTreeMap<&'static str, BTreeMap<&str, u64>> = BTreeMap::new();
+    for (k, &v) in buckets {
+        let fam = bucket_family_name(k).expect("valid family");
+        by_fam.entry(fam).or_default().insert(k.as_str(), v);
+    }
+
+    let kept_handlers: BTreeSet<&str> = by_fam
+        .get("handler")
+        .into_iter()
+        .flat_map(|m| m.keys())
+        .filter_map(|k| k.strip_prefix("handler:"))
+        .collect();
+
+    for (fam, fam_map) in &by_fam {
+        let eff_min = match *fam {
+            "size" => policy.effective_min_cohort_size(AllowedFeature::PublicSizeBuckets, surface),
+            "handler" | "decision" => handler_eff_min,
+            "occ" => policy.effective_min_cohort_size(AllowedFeature::OccupancyBuckets, surface),
+            "delta" => policy.effective_min_cohort_size(AllowedFeature::DeltaBuckets, surface),
+            "opseq" => {
+                let base =
+                    policy.effective_min_cohort_size(AllowedFeature::AllowedOpSequences, surface);
+                if handler_enabled {
+                    base.max(handler_eff_min)
+                } else {
+                    base
+                }
+            }
+            "cost_alu" | "lat_us" => {
+                policy.effective_min_cohort_size(AllowedFeature::AggregateCostLatency, surface)
+            }
+            other => panic!("unexpected family '{other}' on {surface_name}"),
+        };
+        let fam_total = if *fam == "opseq" {
+            accepted_samples.saturating_sub(1)
+        } else {
+            accepted_samples
+        };
+        let mut kept_sum = 0u64;
+        for (k, &v) in fam_map {
+            assert!(
+                v >= eff_min,
+                "{surface_name}: bucket '{k}'={v} violates eff_min={eff_min}"
+            );
+            kept_sum = kept_sum.saturating_add(v);
+            if *fam == "opseq" && handler_enabled {
+                let (h1, h2) = k
+                    .strip_prefix("opseq:")
+                    .and_then(|r| r.split_once(':'))
+                    .expect("valid opseq key");
+                assert!(
+                    kept_handlers.contains(h1) && kept_handlers.contains(h2),
+                    "{surface_name}: opseq '{k}' leaked suppressed handler (kept_handlers={kept_handlers:?})"
+                );
+            }
+        }
+        let residual = fam_total.saturating_sub(kept_sum);
+        assert!(
+            residual == 0 || residual >= eff_min,
+            "{surface_name}: family '{fam}' leaks suppressed residual {residual} (0 < {residual} < eff_min={eff_min}, fam_total={fam_total}, kept_sum={kept_sum}, buckets={fam_map:?})"
+        );
+    }
+}
+
+#[test]
+fn adversarial_complementary_suppression_and_opseq_handler_coupling_all_surfaces() {
+    let dir = temp_dir("adv_comp_supp");
+    let cas_root = dir.join(".cas");
+    fs::create_dir_all(&cas_root).unwrap();
+
+    let bid = AdmitBehaviorId::new(sha256(b"comp_supp_bid"));
+    let rid = sha256(b"comp_supp_rid");
+    let tdesc = TargetDescriptor::rv64im_default();
+    let tid = tdesc.target_id();
+    let pid = ExecutionPlanDescriptor::serial_for_target(&tdesc, rid, 1).execution_plan_id();
+    let pin = ProfilePin {
+        service_id: "seats-booking-svc".into(),
+        activation_id: "act-cs".into(),
+        behavior_id: bid,
+        realization_id: rid,
+        target_id: tid,
+        plan_id: pid,
+        host_class: "x86_64-linux-rv64".into(),
+    };
+    let mk = |ts: u64,
+              handler: &str,
+              decision: PublicDecisionKind,
+              size: u64,
+              delta: u64,
+              occ: Option<u64>| PublicObservationSample {
+        observed_unix_secs: ts,
+        service_id: "seats-booking-svc".into(),
+        activation_id: "act-cs".into(),
+        behavior_id: bid,
+        realization_id: rid,
+        target_id: tid,
+        plan_id: pid,
+        host_class: "x86_64-linux-rv64".into(),
+        handler_name: handler.into(),
+        decision,
+        public_size_units: size,
+        public_delta_words: delta,
+        occupancy_ratio_ppm: occ,
+        static_cost_alu: 100,
+        wall_latency_us: None,
+    };
+
+    // -----------------------------------------------------------------------
+    // Attack A: 9 `reserve/Ok` + 1 singleton `release/Reject` (eff_min = 5)
+    // -----------------------------------------------------------------------
+    let policy_k5 = make_seats_policy(dir.join("p_attack_a"), 5);
+    let mut obs_a = ProfileObserver::new(
+        policy_k5.clone(),
+        pin.clone(),
+        SecretMask::new(),
+        Some(cas_root.clone()),
+        1_700_000_000,
+    )
+    .unwrap();
+    for i in 0..9u64 {
+        assert!(obs_a.try_enqueue_sample(mk(
+            1_700_000_001 + i,
+            "reserve",
+            PublicDecisionKind::Ok,
+            2,
+            2,
+            Some(50_000),
+        )));
+    }
+    // Singleton outlier with `occ = None` to also exercise cross-family None-differencing!
+    assert!(obs_a.try_enqueue_sample(mk(
+        1_700_000_010,
+        "release",
+        PublicDecisionKind::Reject,
+        99,
+        0,
+        None,
+    )));
+    let (art_a_opt, _) = obs_a
+        .seal_window(1_700_000_020, WindowCloseReason::ManualFlush)
+        .unwrap();
+    let art_a = art_a_opt.unwrap();
+    let wk_a = obs_a
+        .export_worker_snapshot(&art_a.window, 1_700_000_025, None, true)
+        .unwrap();
+    let fl_a = obs_a
+        .export_fleet_summary(&art_a.window, 1_700_000_025, None)
+        .unwrap();
+    let pb_a = obs_a
+        .export_public_summary(&art_a.window, 1_700_000_025, None)
+        .unwrap();
+
+    for (name, buckets, surf) in [
+        (
+            "stored",
+            &art_a.window.public_buckets,
+            ExportSurface::StoredFile,
+        ),
+        ("worker", &wk_a.feature_buckets, ExportSurface::WorkerInput),
+        ("fleet", &fl_a.public_buckets, ExportSurface::FleetExport),
+        ("public", &pb_a.public_buckets, ExportSurface::PublicSummary),
+    ] {
+        assert_no_residual_leak_across_families(name, buckets, 10, &policy_k5, surf);
+        assert!(
+            !buckets.contains_key("handler:reserve"),
+            "{name} must suppress handler:reserve"
+        );
+        assert!(
+            !buckets.contains_key("handler:release"),
+            "{name} must suppress handler:release"
+        );
+        assert!(
+            !buckets.contains_key("decision:ok"),
+            "{name} must suppress decision:ok"
+        );
+        assert!(
+            !buckets.contains_key("decision:reject"),
+            "{name} must suppress decision:reject"
+        );
+        assert!(
+            !buckets.contains_key("size:1_4"),
+            "{name} must suppress size:1_4"
+        );
+        assert!(
+            !buckets.contains_key("delta:2_4"),
+            "{name} must suppress delta:2_4"
+        );
+        assert!(
+            !buckets.contains_key("occ:1_25pct"),
+            "{name} must suppress occ:1_25pct (None remainder=1<5)"
+        );
+        assert!(
+            !buckets.keys().any(|k| k.starts_with("opseq:")),
+            "{name} must suppress all opseq buckets when handlers are suppressed"
+        );
+        // Only cost_alu:65_256 = 10 (residual = 0) survives cleanly without leaking anything!
+        assert_eq!(buckets.get("cost_alu:65_256"), Some(&10));
+    }
+
+    // Exact-singleton window (accepted_samples = 1) -> empty across ALL 4 surfaces!
+    assert!(obs_a.try_enqueue_sample(mk(
+        1_700_000_030,
+        "reserve",
+        PublicDecisionKind::Ok,
+        2,
+        2,
+        Some(50_000),
+    )));
+    let (single_art, _) = obs_a
+        .seal_window(1_700_000_035, WindowCloseReason::ManualFlush)
+        .unwrap();
+    let single_art = single_art.unwrap();
+    assert!(single_art.window.public_buckets.is_empty());
+    let single_wk = obs_a
+        .export_worker_snapshot(&single_art.window, 1_700_000_040, None, false)
+        .unwrap();
+    assert_eq!(
+        single_wk.visibility_scope,
+        WorkerProfileVisibility::NoProfile
+    );
+    assert!(single_wk.feature_buckets.is_empty());
+    assert!(
+        obs_a
+            .export_fleet_summary(&single_art.window, 1_700_000_040, None)
+            .unwrap()
+            .public_buckets
+            .is_empty()
+    );
+    assert!(
+        obs_a
+            .export_public_summary(&single_art.window, 1_700_000_040, None)
+            .unwrap()
+            .public_buckets
+            .is_empty()
+    );
+
+    // -----------------------------------------------------------------------
+    // Attack B: `handler min = 10` vs `opseq min = 5`
+    // 15 reserve, 15 cancel, 6 release_a, 6 release_b (total = 42, transitions = 41).
+    // `release_a` (6<10) and `release_b` (6<10) are suppressed in `handler` (R=12>=10),
+    // so `reserve` (15) & `cancel` (15) survive, while `opseq:release_a:release_a` (5)
+    // and `opseq:release_b:release_b` (5) MUST NOT leak via `opseq`!
+    // -----------------------------------------------------------------------
+    let mut policy_h10 = make_seats_policy(dir.join("p_attack_b"), 5);
+    policy_h10.allowed_handlers.insert("cancel".into());
+    policy_h10.allowed_handlers.insert("release_a".into());
+    policy_h10.allowed_handlers.insert("release_b".into());
+    policy_h10.release_rules.insert(
+        AllowedFeature::HandlerFrequencies,
+        FeatureReleaseRule::public_coarse("rule_handler_frequencies", 10),
+    );
+    policy_h10.release_rules.insert(
+        AllowedFeature::AllowedOpSequences,
+        FeatureReleaseRule::public_coarse("rule_allowed_op_sequences", 5),
+    );
+    let mut obs_b = ProfileObserver::new(
+        policy_h10.clone(),
+        pin.clone(),
+        SecretMask::new(),
+        Some(cas_root.clone()),
+        1_700_000_000,
+    )
+    .unwrap();
+    let mut ts = 1_700_000_001u64;
+    for (h, cnt) in [
+        ("reserve", 15u64),
+        ("cancel", 15u64),
+        ("release_a", 6u64),
+        ("release_b", 6u64),
+    ] {
+        for _ in 0..cnt {
+            assert!(obs_b.try_enqueue_sample(mk(
+                ts,
+                h,
+                PublicDecisionKind::Ok,
+                2,
+                2,
+                Some(50_000),
+            )));
+            ts += 1;
+        }
+    }
+    let (art_b_opt, _) = obs_b
+        .seal_window(1_700_000_100, WindowCloseReason::ManualFlush)
+        .unwrap();
+    let art_b = art_b_opt.unwrap();
+    let wk_b = obs_b
+        .export_worker_snapshot(&art_b.window, 1_700_000_105, None, true)
+        .unwrap();
+    let fl_b = obs_b
+        .export_fleet_summary(&art_b.window, 1_700_000_105, None)
+        .unwrap();
+    let pb_b = obs_b
+        .export_public_summary(&art_b.window, 1_700_000_105, None)
+        .unwrap();
+
+    for (name, buckets, surf) in [
+        (
+            "stored",
+            &art_b.window.public_buckets,
+            ExportSurface::StoredFile,
+        ),
+        ("worker", &wk_b.feature_buckets, ExportSurface::WorkerInput),
+        ("fleet", &fl_b.public_buckets, ExportSurface::FleetExport),
+        ("public", &pb_b.public_buckets, ExportSurface::PublicSummary),
+    ] {
+        assert_no_residual_leak_across_families(name, buckets, 42, &policy_h10, surf);
+        assert_eq!(buckets.get("handler:reserve"), Some(&15));
+        assert_eq!(buckets.get("handler:cancel"), Some(&15));
+        assert!(!buckets.contains_key("handler:release_a"));
+        assert!(!buckets.contains_key("handler:release_b"));
+        assert!(
+            !buckets
+                .keys()
+                .any(|k| k.contains("release_a") || k.contains("release_b")),
+            "{name}: suppressed handler leaked via opseq: {buckets:?}"
+        );
+        assert_eq!(buckets.get("opseq:reserve:reserve"), Some(&14));
+        assert_eq!(buckets.get("opseq:cancel:cancel"), Some(&14));
+    }
+
+    // Export-time complementary suppression: seal window at k=5 with 14 reserve + 6 release (total 20),
+    // then export through stricter k=10 observer -> MUST suppress both handler:release AND handler:reserve
+    // plus all opseq on worker/fleet/public!
+    let mut obs_seal5 = ProfileObserver::new(
+        policy_k5.clone(),
+        pin.clone(),
+        SecretMask::new(),
+        Some(cas_root.clone()),
+        1_700_000_000,
+    )
+    .unwrap();
+    for i in 0..14u64 {
+        obs_seal5.try_enqueue_sample(mk(
+            1_700_000_001 + i,
+            "reserve",
+            PublicDecisionKind::Ok,
+            2,
+            2,
+            Some(50_000),
+        ));
+    }
+    for i in 0..6u64 {
+        obs_seal5.try_enqueue_sample(mk(
+            1_700_000_020 + i,
+            "release",
+            PublicDecisionKind::Ok,
+            2,
+            2,
+            Some(50_000),
+        ));
+    }
+    let (sealed_k5, _) = obs_seal5
+        .seal_window(1_700_000_030, WindowCloseReason::ManualFlush)
+        .unwrap();
+    let sealed_k5 = sealed_k5.unwrap().window;
+    assert_eq!(sealed_k5.public_buckets.get("handler:reserve"), Some(&14));
+    assert_eq!(sealed_k5.public_buckets.get("handler:release"), Some(&6));
+
+    let mut policy_k10 = make_seats_policy(dir.join("p_export_k10"), 10);
+    policy_k10.min_samples_for_drift = 10;
+    let obs_export10 = ProfileObserver::new(
+        policy_k10.clone(),
+        pin,
+        SecretMask::new(),
+        Some(cas_root),
+        1_700_000_000,
+    )
+    .unwrap();
+    let wk10 = obs_export10
+        .export_worker_snapshot(&sealed_k5, 1_700_000_040, None, true)
+        .unwrap();
+    let fl10 = obs_export10
+        .export_fleet_summary(&sealed_k5, 1_700_000_040, None)
+        .unwrap();
+    let pb10 = obs_export10
+        .export_public_summary(&sealed_k5, 1_700_000_040, None)
+        .unwrap();
+    for (name, buckets, surf) in [
+        (
+            "export_k10_worker",
+            &wk10.feature_buckets,
+            ExportSurface::WorkerInput,
+        ),
+        (
+            "export_k10_fleet",
+            &fl10.public_buckets,
+            ExportSurface::FleetExport,
+        ),
+        (
+            "export_k10_public",
+            &pb10.public_buckets,
+            ExportSurface::PublicSummary,
+        ),
+    ] {
+        assert_no_residual_leak_across_families(name, buckets, 20, &policy_k10, surf);
+        assert!(!buckets.contains_key("handler:reserve"));
+        assert!(!buckets.contains_key("handler:release"));
+        assert!(!buckets.keys().any(|k| k.starts_with("opseq:")));
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ===========================================================================
+// TEST 11: Adversarial Closed-Allowlist `FeatureAuthGate` Bypass Regression
+// ===========================================================================
+
+#[test]
+fn adversarial_feature_auth_gate_closed_allowlists_reject_all_bypasses() {
+    let dir = temp_dir("adv_auth_gate");
+    let mut secret_mask = SecretMask::new();
+    secret_mask.word_indices.insert(4);
+    secret_mask
+        .handler_name_args
+        .insert(("submit_bid".into(), 1));
+    secret_mask.handler_args.insert((1, 1));
+
+    let secret_policy = make_secret_safe_policy(
+        "secret-auction-svc",
+        dir.join("p_secret"),
+        &["open", "submit_bid", "close"],
+    );
+    let public_policy = make_seats_policy(dir.join("p_public"), 5);
+
+    // 1. ALL arbitrary cohort keys rejected fail-closed (`Some(...)` never allowed)!
+    for ck in [
+        "per-user",
+        "customer_id",
+        "tenant_id",
+        "per_buyer",
+        "wallet_addr",
+        "uid",
+        "shard_alpha",
+    ] {
+        let req = DerivedFeatureRequest {
+            feature_id: "handler_counts".into(),
+            feature_kind: "handler_frequencies".into(),
+            source_fields: vec!["handler_name".into()],
+            source_word_indices: vec![],
+            source_handler_args: vec![],
+            release_rule_id: Some("sec_rule_handler_frequencies".into()),
+            cohort_key: Some(ck.into()),
+            is_private_derivative: false,
+        };
+        let err = FeatureAuthGate::authorize_request(
+            &secret_policy,
+            &secret_mask,
+            &req,
+            ExportSurface::StoredFile,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ProfileError::IdentifyingCohortKey { .. }),
+            "cohort_key '{ck}' MUST fail closed as IdentifyingCohortKey, got {err:?}"
+        );
+    }
+
+    // 2. Non-allowlisted `source_fields`, empty `source_fields`, and uncleared timing fields rejected!
+    for bad_fields in [
+        vec![],
+        vec!["bidder_hash".to_string()],
+        vec!["custom_proxy".to_string()],
+        vec!["public_size_units".to_string()], // wrong feature allowlist for handler_frequencies!
+    ] {
+        let req = DerivedFeatureRequest {
+            feature_id: "handler_counts".into(),
+            feature_kind: "handler_frequencies".into(),
+            source_fields: bad_fields.clone(),
+            source_word_indices: vec![],
+            source_handler_args: vec![],
+            release_rule_id: Some("sec_rule_handler_frequencies".into()),
+            cohort_key: None,
+            is_private_derivative: false,
+        };
+        let err = FeatureAuthGate::authorize_request(
+            &secret_policy,
+            &secret_mask,
+            &req,
+            ExportSurface::StoredFile,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ProfileError::SecretCorrelatedFeature { .. }),
+            "source_fields {bad_fields:?} MUST fail closed, got {err:?}"
+        );
+    }
+
+    for timing_field in [
+        "wall_latency_us",
+        "primary_exec_us",
+        "total_latency_us",
+        "fsync_us",
+    ] {
+        let req = DerivedFeatureRequest {
+            feature_id: "cost_timing_probe".into(),
+            feature_kind: "aggregate_cost_latency".into(),
+            source_fields: vec![timing_field.into()],
+            source_word_indices: vec![],
+            source_handler_args: vec![],
+            release_rule_id: Some("sec_rule_aggregate_cost_latency".into()),
+            cohort_key: None,
+            is_private_derivative: false,
+        };
+        let err = FeatureAuthGate::authorize_request(
+            &secret_policy,
+            &secret_mask,
+            &req,
+            ExportSurface::StoredFile,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ProfileError::SecretTimingChannelNotCleared(_)),
+            "timing field '{timing_field}' on secret service MUST fail closed, got {err:?}"
+        );
+
+        // Also rejected when policy has allow_wall_latency=true on secret-bearing mask without clearance!
+        let req_pub = DerivedFeatureRequest {
+            feature_id: "cost_timing_probe".into(),
+            feature_kind: "aggregate_cost_latency".into(),
+            source_fields: vec![timing_field.into()],
+            source_word_indices: vec![],
+            source_handler_args: vec![],
+            release_rule_id: Some("rule_aggregate_cost_latency".into()),
+            cohort_key: None,
+            is_private_derivative: false,
+        };
+        assert!(matches!(
+            FeatureAuthGate::authorize_request(
+                &public_policy,
+                &secret_mask,
+                &req_pub,
+                ExportSurface::StoredFile,
+            ),
+            Err(ProfileError::SecretTimingChannelNotCleared(_))
+        ));
+        // Positive control: allowed on non-secret service with allow_wall_latency=true!
+        assert_eq!(
+            FeatureAuthGate::authorize_request(
+                &public_policy,
+                &SecretMask::new(),
+                &req_pub,
+                ExportSurface::StoredFile,
+            )
+            .unwrap(),
+            AllowedFeature::AggregateCostLatency
+        );
+    }
+
+    // 3. Normalized private-derivative screening catches obfuscated names even with is_private_derivative=false!
+    for obfuscated in [
+        "learnedWeights",
+        "modelWeights",
+        "proposed-constants",
+        "tuned_constants",
+        "rankerWeights",
+        "Learned_Weight_V2",
+    ] {
+        let req = DerivedFeatureRequest {
+            feature_id: obfuscated.into(),
+            feature_kind: "handler_frequencies".into(),
+            source_fields: vec!["handler_name".into()],
+            source_word_indices: vec![],
+            source_handler_args: vec![],
+            release_rule_id: Some("sec_rule_handler_frequencies".into()),
+            cohort_key: None,
+            is_private_derivative: false,
+        };
+        let err = FeatureAuthGate::authorize_request(
+            &secret_policy,
+            &secret_mask,
+            &req,
+            ExportSurface::WorkerInput,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ProfileError::UnapprovedPrivateDerivative(_)),
+            "obfuscated private derivative '{obfuscated}' MUST fail closed, got {err:?}"
+        );
+    }
+
+    // 4. Case-insensitive secret handler arg check + total rejection of raw `source_handler_args`!
+    for (hname, idx) in [("SUBMIT_BID", 1), ("Submit_Bid", 0), ("open", 0)] {
+        let req = DerivedFeatureRequest {
+            feature_id: "handler_arg_probe".into(),
+            feature_kind: "public_size_buckets".into(),
+            source_fields: vec!["public_size_units".into()],
+            source_word_indices: vec![],
+            source_handler_args: vec![(hname.into(), idx)],
+            release_rule_id: Some("sec_rule_public_size_buckets".into()),
+            cohort_key: None,
+            is_private_derivative: false,
+        };
+        let err = FeatureAuthGate::authorize_request(
+            &secret_policy,
+            &secret_mask,
+            &req,
+            ExportSurface::StoredFile,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ProfileError::SecretCorrelatedFeature { .. }),
+            "source_handler_args ({hname}, {idx}) MUST fail closed, got {err:?}"
+        );
+    }
+
+    // 5. `validate_bucket_key` closed vocabularies, timing-channel gate, and `allowed_handlers` enforcement!
+    assert!(matches!(
+        FeatureAuthGate::validate_bucket_key(&secret_policy, &secret_mask, "lat_us:0_100"),
+        Err(ProfileError::SecretTimingChannelNotCleared(_))
+    ));
+    assert!(matches!(
+        FeatureAuthGate::validate_bucket_key(&public_policy, &secret_mask, "lat_us:0_100"),
+        Err(ProfileError::SecretTimingChannelNotCleared(_))
+    ));
+    assert_eq!(
+        FeatureAuthGate::validate_bucket_key(&public_policy, &SecretMask::new(), "lat_us:0_100")
+            .unwrap(),
+        AllowedFeature::AggregateCostLatency
+    );
+
+    for bad_bucket in [
+        "size:bid_12345",
+        "size:arbitrary",
+        "occ:99pct",
+        "delta:999",
+        "decision:custom",
+        "cost_alu:exact_42",
+        "lat_us:exact_77",
+        "handler:unlisted_admin",
+        "opseq:foo:bar",
+        "opseq:reserve:unlisted_admin",
+        "opseq:reserve:unknown",
+        "opseq:reserve:release:extra",
+    ] {
+        let err =
+            FeatureAuthGate::validate_bucket_key(&public_policy, &SecretMask::new(), bad_bucket)
+                .unwrap_err();
+        assert_eq!(
+            err.boundary(),
+            "feature_authorization",
+            "arbitrary/unlisted bucket key '{bad_bucket}' MUST fail closed at feature_authorization, got {err:?}"
+        );
+    }
+
+    // Positive controls for closed bucket vocabularies!
+    for good_bucket in [
+        "size:0",
+        "size:1_4",
+        "occ:0pct",
+        "occ:76_100pct",
+        "delta:2_4",
+        "decision:ok",
+        "decision:capability_denied",
+        "cost_alu:65_256",
+        "lat_us:101_1000",
+        "handler:reserve",
+        "handler:unknown",
+        "opseq:reserve:release",
+    ] {
+        FeatureAuthGate::validate_bucket_key(&public_policy, &SecretMask::new(), good_bucket)
+            .unwrap_or_else(|e| panic!("valid bucket '{good_bucket}' should pass: {e}"));
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ===========================================================================
+// TEST 12: Overflow-Free Exact Integer Drift (`u64::MAX`, `2e16`) &
+//          `min_samples_for_drift == 0` Fail-Closed Guard
+// ===========================================================================
+
+#[test]
+fn adversarial_drift_overflow_free_u64_max_and_zero_min_samples_guard() {
+    // 1. `u64::MAX` disjoint and identical histograms (zero overflow / panic!).
+    let mut a_max = BTreeMap::new();
+    a_max.insert("size:1_4", u64::MAX);
+    let mut b_max = BTreeMap::new();
+    b_max.insert("size:17_64", u64::MAX);
+    assert_eq!(
+        exact_integer_l1_tv_ppm(&a_max, u64::MAX, &b_max, u64::MAX),
+        (2_000_000, 1_000_000)
+    );
+    assert_eq!(
+        exact_integer_l1_tv_ppm(&a_max, u64::MAX, &a_max, u64::MAX),
+        (0, 0)
+    );
+
+    // 2. `20_000_000_000_000_000` (2e16) previously panicked u128 multiplication!
+    const BIG: u64 = 20_000_000_000_000_000;
+    let mut a_big = BTreeMap::new();
+    a_big.insert("handler:reserve", BIG);
+    let mut b_big = BTreeMap::new();
+    b_big.insert("handler:release", BIG);
+    assert_eq!(
+        exact_integer_l1_tv_ppm(&a_big, BIG, &b_big, BIG),
+        (2_000_000, 1_000_000)
+    );
+    assert_eq!(exact_integer_l1_tv_ppm(&a_big, BIG, &a_big, BIG), (0, 0));
+
+    // 80/20 vs 20/80 at 2e16 scale -> exact (1_200_000, 600_000) ppm!
+    let mut s1 = BTreeMap::new();
+    s1.insert("handler:reserve", 16_000_000_000_000_000u64);
+    s1.insert("handler:release", 4_000_000_000_000_000u64);
+    let mut s2 = BTreeMap::new();
+    s2.insert("handler:reserve", 4_000_000_000_000_000u64);
+    s2.insert("handler:release", 16_000_000_000_000_000u64);
+    assert_eq!(
+        exact_integer_l1_tv_ppm(&s1, BIG, &s2, BIG),
+        (1_200_000, 600_000)
+    );
+
+    // 3. Multi-bucket u64::MAX sum exceeding u64::MAX (sum = 2 * u64::MAX in u128!).
+    let mut a_multi = BTreeMap::new();
+    a_multi.insert("size:1_4", u64::MAX);
+    a_multi.insert("size:5_16", u64::MAX);
+    let total_multi = u128::from(u64::MAX) * 2;
+    assert_eq!(
+        exact_integer_l1_tv_ppm_u128(&a_multi, total_multi, &b_max, u128::from(u64::MAX)),
+        (2_000_000, 1_000_000)
+    );
+    assert_eq!(
+        exact_integer_l1_tv_ppm_u128(&a_multi, total_multi, &a_multi, total_multi),
+        (0, 0)
+    );
+
+    // 4. End-to-end `DriftReport::detect` with `u64::MAX` counts + `min_samples_for_drift == 0` guard!
+    let tdesc = TargetDescriptor::rv64im_default();
+    let tid = tdesc.target_id();
+    let pid =
+        ExecutionPlanDescriptor::serial_for_target(&tdesc, sha256(b"r"), 1).execution_plan_id();
+    let bid = AdmitBehaviorId::new(sha256(b"overflow_drift_bid"));
+    let mk_win = |rev: u64, buckets: BTreeMap<String, u64>| {
+        let mut w = ProfileWindowRecord {
+            schema_kind: PROFILE_SCHEMA_KIND.into(),
+            schema_version: PROFILE_SCHEMA_VERSION,
+            profile_id: format!("svc:r{rev}"),
+            profile_revision: rev,
+            window_seq: rev,
+            pin: ProfilePin {
+                service_id: "svc".into(),
+                activation_id: "act-1".into(),
+                behavior_id: bid,
+                realization_id: sha256(b"r"),
+                target_id: tid,
+                plan_id: pid,
+                host_class: "x86_64-linux-rv64".into(),
+            },
+            policy_digest: sha256(b"pol"),
+            window_start_unix_secs: 1_700_000_000,
+            window_end_unix_secs: 1_700_000_010,
+            close_reason: WindowCloseReason::ScheduledRollover,
+            total_observed_samples: u64::MAX,
+            accepted_samples: u64::MAX,
+            dropped_samples: 0,
+            stale_samples_rejected: 0,
+            mismatched_pin_samples_rejected: 0,
+            suppressed_cohort_buckets: 0,
+            public_buckets: buckets,
+            window_digest: AdmitDigest([0u8; 32]),
+        };
+        w.window_digest = w.compute_digest();
+        w
+    };
+
+    let mut wb1 = BTreeMap::new();
+    wb1.insert("size:1_4".to_string(), u64::MAX);
+    wb1.insert("size:5_16".to_string(), u64::MAX);
+    wb1.insert("handler:reserve".to_string(), BIG);
+    let mut wb2 = BTreeMap::new();
+    wb2.insert("size:17_64".to_string(), u64::MAX);
+    // Deliberately omit `handler` from wb2 to verify n_b == 0 -> comparable = false!
+
+    let w1 = mk_win(1, wb1);
+    let w2 = mk_win(2, wb2);
+
+    // min_samples_for_drift == 0 MUST fail closed!
+    let err = DriftReport::detect(&w1, &w2, DEFAULT_DRIFT_THRESHOLD_PPM, 0).unwrap_err();
+    assert!(matches!(err, ProfileError::InvalidPolicy(_)));
+
+    let dr = DriftReport::detect(&w1, &w2, DEFAULT_DRIFT_THRESHOLD_PPM, 10).unwrap();
+    assert!(dr.drift_detected);
+    assert_eq!(dr.per_family_distances["size"].l1_distance_ppm, 2_000_000);
+    assert_eq!(dr.per_family_distances["size"].tv_distance_ppm, 1_000_000);
+    assert!(!dr.per_family_distances["handler"].comparable);
+    assert_eq!(dr.per_family_distances["handler"].tv_distance_ppm, 0);
+}
+
+// ===========================================================================
+// TEST 13: Prevent Staleness & Retention Clock Laundering via Delayed Seal
+// ===========================================================================
+
+#[test]
+fn adversarial_staleness_retention_clock_laundering_prevented() {
+    let dir = temp_dir("clock_laundering");
+    let cas_root = dir.join(".cas");
+    fs::create_dir_all(&cas_root).unwrap();
+    let profile_dir = dir.join("profiles");
+
+    let mut policy = make_seats_policy(profile_dir.clone(), 5);
+    policy.max_staleness_secs = 60;
+    policy.retention_secs = 300;
+    policy.min_samples_for_drift = 5;
+
+    let bid = AdmitBehaviorId::new(sha256(b"launder_bid"));
+    let rid = sha256(b"launder_rid");
+    let tdesc = TargetDescriptor::rv64im_default();
+    let tid = tdesc.target_id();
+    let pid = ExecutionPlanDescriptor::serial_for_target(&tdesc, rid, 1).execution_plan_id();
+    let pin = ProfilePin {
+        service_id: "seats-booking-svc".into(),
+        activation_id: "act-launder".into(),
+        behavior_id: bid,
+        realization_id: rid,
+        target_id: tid,
+        plan_id: pid,
+        host_class: "x86_64-linux-rv64".into(),
+    };
+
+    let mut observer = ProfileObserver::new(
+        policy,
+        pin,
+        SecretMask::new(),
+        Some(cas_root),
+        1_700_000_000,
+    )
+    .unwrap();
+
+    // Ingest 6 samples at t = 1_700_000_000 and drain immediately while fresh.
+    for _ in 0..6 {
+        assert!(observer.try_enqueue_sample(PublicObservationSample {
+            observed_unix_secs: 1_700_000_000,
+            service_id: "seats-booking-svc".into(),
+            activation_id: "act-launder".into(),
+            behavior_id: bid,
+            realization_id: rid,
+            target_id: tid,
+            plan_id: pid,
+            host_class: "x86_64-linux-rv64".into(),
+            handler_name: "reserve".into(),
+            decision: PublicDecisionKind::Ok,
+            public_size_units: 2,
+            public_delta_words: 2,
+            occupancy_ratio_ppm: Some(50_000),
+            static_cost_alu: 100,
+            wall_latency_us: None,
+        }));
+    }
+    assert_eq!(observer.drain_ring(1_700_000_005), 6);
+
+    // Attempt clock laundering by sealing 500s later at t = 1_700_000_500!
+    let (art_opt, _) = observer
+        .seal_window(1_700_000_500, WindowCloseReason::ManualFlush)
+        .unwrap();
+    let art = art_opt.unwrap();
+    assert_eq!(
+        art.window.window_end_unix_secs, 1_700_000_000,
+        "window_end MUST stay pinned to last_sample_unix_secs, never advanced to seal time"
+    );
+
+    // Evaluate at t = 1_700_000_510 -> MUST be stale=true, expired=true, eligible_for_ranking=false!
+    let assess = observer.assess_freshness(&art.window, 1_700_000_510, None);
+    assert!(assess.stale);
+    assert!(assess.expired);
+    assert!(!assess.eligible_for_ranking);
+    assert_eq!(assess.age_secs, 510);
+
+    let err = observer
+        .export_worker_snapshot(&art.window, 1_700_000_510, None, true)
+        .unwrap_err();
+    assert_eq!(err.boundary(), "staleness_gate");
+    assert!(matches!(err, ProfileError::StaleProfile { .. }));
+
+    // Expired file MUST be immediately prunable at t = 1_700_000_510!
+    let prune = observer.prune_expired_storage(1_700_000_510).unwrap();
+    assert_eq!(prune.deleted_expired, 1);
+    assert_eq!(prune.retained_files, 0);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ===========================================================================
+// TEST 14: `host_class` Handoff Split + Polish Invariants (Storage `.cas`,
+//          Frame-Redacted Latency Gating, Export Integrity Verification)
+// ===========================================================================
+
+#[test]
+fn regression_host_class_handoff_and_polish_invariants() {
+    let dir = temp_dir("host_class_handoff");
+    let custom_cas = dir.join("custom_verified_store");
+    fs::create_dir_all(&custom_cas).unwrap();
+
+    // Polish 1: Unconditional `.cas` component check STILL rejects `.cas` even with custom `cas_root`!
+    let mut bad_cas_policy = make_seats_policy(dir.join("other/.cas/profiles"), 5);
+    let err = bad_cas_policy
+        .validate(Some(&custom_cas), None)
+        .unwrap_err();
+    assert_eq!(err.boundary(), "storage_isolation");
+    bad_cas_policy.destination = ProfileDestination::LocalDirectory(dir.join("profiles"));
+    bad_cas_policy.validate(Some(&custom_cas), None).unwrap();
+
+    let bid = AdmitBehaviorId::new(sha256(b"host_handoff_bid"));
+    let rid = sha256(b"host_handoff_rid");
+    let tdesc = TargetDescriptor::rv64im_default();
+    let tid = tdesc.target_id();
+    let pid = ExecutionPlanDescriptor::serial_for_target(&tdesc, rid, 1).execution_plan_id();
+
+    // Identical in ALL 6 other ProfilePin fields — differs ONLY in `host_class`!
+    let pin_x86 = ProfilePin {
+        service_id: "seats-booking-svc".into(),
+        activation_id: "act-same".into(),
+        behavior_id: bid,
+        realization_id: rid,
+        target_id: tid,
+        plan_id: pid,
+        host_class: "x86_64-linux-rv64".into(),
+    };
+    let pin_arm = ProfilePin {
+        host_class: "aarch64-linux-rv64".into(),
+        ..pin_x86.clone()
+    };
+
+    let mut obs = ProfileObserver::new(
+        bad_cas_policy.clone(),
+        pin_x86.clone(),
+        SecretMask::new(),
+        Some(custom_cas),
+        1_700_000_000,
+    )
+    .unwrap();
+
+    let mk_for_pin = |pin: &ProfilePin, ts: u64, handler: &str| PublicObservationSample {
+        observed_unix_secs: ts,
+        service_id: pin.service_id.clone(),
+        activation_id: pin.activation_id.clone(),
+        behavior_id: pin.behavior_id,
+        realization_id: pin.realization_id,
+        target_id: pin.target_id,
+        plan_id: pin.plan_id,
+        host_class: pin.host_class.clone(),
+        handler_name: handler.into(),
+        decision: PublicDecisionKind::Ok,
+        public_size_units: 2,
+        public_delta_words: 2,
+        occupancy_ratio_ppm: Some(50_000),
+        static_cost_alu: 100,
+        wall_latency_us: None,
+    };
+
+    // Buffer 6 x86 incumbent samples + 2 early aarch64 incoming samples BEFORE `on_handoff`.
+    for i in 0..6u64 {
+        assert!(obs.try_enqueue_sample(mk_for_pin(&pin_x86, 1_700_000_001 + i, "reserve")));
+    }
+    for i in 0..2u64 {
+        assert!(obs.try_enqueue_sample(mk_for_pin(&pin_arm, 1_700_000_010 + i, "release")));
+    }
+
+    let (inc_art_opt, _) = obs.on_handoff(pin_arm.clone(), 1_700_000_015).unwrap();
+    let inc_art = inc_art_opt.unwrap();
+    assert_eq!(inc_art.window.pin.host_class, "x86_64-linux-rv64");
+    assert_eq!(inc_art.window.accepted_samples, 6);
+    assert_eq!(
+        inc_art.window.public_buckets.get("handler:reserve"),
+        Some(&6)
+    );
+    assert!(
+        !inc_art
+            .window
+            .public_buckets
+            .contains_key("handler:release")
+    );
+
+    // Enqueue 4 more aarch64 samples (total 6) + 1 late stale-host_class sample + 1 wrong service_id sample!
+    for i in 0..4u64 {
+        assert!(obs.try_enqueue_sample(mk_for_pin(&pin_arm, 1_700_000_020 + i, "release")));
+    }
+    assert!(obs.try_enqueue_sample(mk_for_pin(&pin_x86, 1_700_000_025, "reserve")));
+    let mut wrong_svc = mk_for_pin(&pin_arm, 1_700_000_026, "reserve");
+    wrong_svc.service_id = "other-service".into();
+    assert!(obs.try_enqueue_sample(wrong_svc));
+
+    let (arm_art_opt, _) = obs
+        .seal_window(1_700_000_030, WindowCloseReason::ManualFlush)
+        .unwrap();
+    let arm_art = arm_art_opt.unwrap();
+    assert_eq!(arm_art.window.pin.host_class, "aarch64-linux-rv64");
+    assert_eq!(arm_art.window.accepted_samples, 6);
+    assert_eq!(arm_art.window.mismatched_pin_samples_rejected, 2);
+    assert_eq!(
+        arm_art.window.public_buckets.get("handler:release"),
+        Some(&6)
+    );
+    assert!(
+        !arm_art
+            .window
+            .public_buckets
+            .contains_key("handler:reserve")
+    );
+
+    // Polish 3: Frame redaction flags suppress `wall_latency_us` even when `SecretMask` is empty!
+    let base_frame = SidecarEventFrame {
+        spec_name: "test".into(),
+        behavior_id: bid,
+        deploy_id: AdmitDeployId::new(sha256(b"dep")),
+        receipt_id: rid,
+        kernel_id: CoreKernelId::new(sha256(b"kid")),
+        event_seq: 1,
+        cmd: 0,
+        handler_name: "reserve".into(),
+        handler_by_name: None,
+        handler_arity: 1,
+        public_args: [0, 0, 0],
+        redacted_arg_indices: vec![],
+        explicit_entropy_seed: None,
+        decision: "ok".into(),
+        status: 0,
+        reply: 0,
+        reply_redacted: false,
+        durable_seq: 1,
+        public_pre_state: vec![0, 0, 64],
+        public_post_state: vec![1, 1, 64],
+        redacted_word_indices: vec![],
+        effects: vec![],
+        primary_exec_us: 250,
+        total_latency_us: 300,
+        fsync_us: 50,
+    };
+    let clean_sample = PublicObservationSample::from_sidecar_event(
+        &base_frame,
+        &pin_x86,
+        &bad_cas_policy,
+        &SecretMask::new(),
+        100,
+        1_700_000_001,
+    );
+    assert_eq!(clean_sample.wall_latency_us, Some(300));
+    assert_eq!(clean_sample.service_id, pin_x86.service_id);
+    assert_eq!(clean_sample.host_class, pin_x86.host_class);
+
+    let mut f_word = base_frame.clone();
+    f_word.redacted_word_indices = vec![0];
+    assert_eq!(
+        PublicObservationSample::from_sidecar_event(
+            &f_word,
+            &pin_x86,
+            &bad_cas_policy,
+            &SecretMask::new(),
+            100,
+            1_700_000_001,
+        )
+        .wall_latency_us,
+        None
+    );
+
+    let mut f_arg = base_frame.clone();
+    f_arg.redacted_arg_indices = vec![0];
+    assert_eq!(
+        PublicObservationSample::from_sidecar_event(
+            &f_arg,
+            &pin_x86,
+            &bad_cas_policy,
+            &SecretMask::new(),
+            100,
+            1_700_000_001,
+        )
+        .wall_latency_us,
+        None
+    );
+
+    let mut f_reply = base_frame;
+    f_reply.reply_redacted = true;
+    assert_eq!(
+        PublicObservationSample::from_sidecar_event(
+            &f_reply,
+            &pin_x86,
+            &bad_cas_policy,
+            &SecretMask::new(),
+            100,
+            1_700_000_001,
+        )
+        .wall_latency_us,
+        None
+    );
+
+    // Polish 4: `export_*` verifies window integrity (tampered digest, inverted bounds, accepted > total)!
+    let mut bad_digest = arm_art.window.clone();
+    bad_digest.accepted_samples = 5; // breaks digest!
+    assert_eq!(
+        obs.export_worker_snapshot(&bad_digest, 1_700_000_035, None, true)
+            .unwrap_err()
+            .boundary(),
+        "profile_schema"
+    );
+    assert_eq!(
+        obs.export_fleet_summary(&bad_digest, 1_700_000_035, None)
+            .unwrap_err()
+            .boundary(),
+        "profile_schema"
+    );
+    assert_eq!(
+        obs.export_public_summary(&bad_digest, 1_700_000_035, None)
+            .unwrap_err()
+            .boundary(),
+        "profile_schema"
+    );
+
+    let mut inverted_bounds = arm_art.window.clone();
+    inverted_bounds.window_start_unix_secs = inverted_bounds.window_end_unix_secs + 10;
+    inverted_bounds.window_digest = inverted_bounds.compute_digest();
+    assert!(matches!(
+        obs.export_worker_snapshot(&inverted_bounds, 1_700_000_035, None, true),
+        Err(ProfileError::MalformedRecord(_))
+    ));
+
+    let mut accepted_gt_total = arm_art.window.clone();
+    accepted_gt_total.total_observed_samples = accepted_gt_total.accepted_samples - 1;
+    accepted_gt_total.window_digest = accepted_gt_total.compute_digest();
+    assert!(matches!(
+        obs.export_fleet_summary(&accepted_gt_total, 1_700_000_035, None),
+        Err(ProfileError::MalformedRecord(_))
+    ));
+
+    let _ = fs::remove_dir_all(&dir);
 }
