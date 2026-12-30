@@ -6,9 +6,9 @@
   "owner": "mining_supervisor_owner",
   "status": "passed",
   "base_sha": "90b5779c13b868622528e6f0667eafa52e37806272531147da1af3b2f0f353d9",
-  "candidate_sha": "bfb3c7dad7099b8b4769217d41a161ccb7e3702b744225128f33ee6de8ca0639",
+  "candidate_sha": "70aa9eb9878a37be481c3e858e8f7bb9e330af6487c150a2a656854b6f30de72",
   "branch": "t3/au-m1-au-m3-host-compute-supervisor",
-  "timestamp_utc": "2026-12-30T03:05:00Z",
+  "timestamp_utc": "2026-12-30T03:27:00Z",
   "depends_on": [
     "AU-O1"
   ],
@@ -32,17 +32,17 @@
     {
       "name": "wrela_policy::mining::policy",
       "path": "tooling/wrela-policy/src/mining/policy.rs",
-      "sha256": "88300f3eb2e6f81b8975bf0876d94f09930fa583309523831d87d6077de1e00d"
+      "sha256": "c6f358a1b721026de423ff99bfad30011c3d689383d9085e8bb9ce3c987c9f89"
     },
     {
       "name": "wrela_policy::mining::host_controls",
       "path": "tooling/wrela-policy/src/mining/host_controls.rs",
-      "sha256": "10ad8f7e400812808b96cd1943facb56242485bc65cd44ca0f08a5a5c5d088df"
+      "sha256": "d8d3c6bbd2bf6ddaf9b0c5d3f7b4505f98f36bfe1d5674cf2e8ac357d1eb99a4"
     },
     {
       "name": "wrela_policy::mining::supervisor",
       "path": "tooling/wrela-policy/src/mining/supervisor.rs",
-      "sha256": "d4e168563083cd21961aff959918943e25814d8bed30788dbc3868684de964f9"
+      "sha256": "b603473087a192369fd5aa557ac3717b472e2bb69b419987cbad2fda40dabcba"
     },
     {
       "name": "mining_policy_vectors",
@@ -65,74 +65,103 @@
       "declared_enforcement_granularity_us": 50000,
       "simultaneous_nested_burners": 4,
       "max_observed_tree_pids": 6,
-      "elapsed_wall_us": 1227060,
-      "aggregate_cgroup_cpu_us": 518094,
-      "proc_tree_cpu_sum_us": 490000,
-      "envelope_upper_bound_us": 628824,
+      "elapsed_wall_us": 1238135,
+      "aggregate_cgroup_cpu_us": 520008,
+      "proc_tree_cpu_sum_us": 470000,
+      "envelope_upper_bound_us": 633254,
       "cgroup_nr_throttled": 12,
-      "cgroup_throttled_us": 3957752,
+      "cgroup_throttled_us": 4144745,
       "cgroup_burst_us": 0,
-      "pause1_intervention_latency_us": 2319,
-      "pause2_intervention_latency_us": 1192,
-      "resume1_latency_us": 74,
+      "pause1_intervention_latency_us": 49289,
+      "pause2_intervention_latency_us": 135,
+      "resume1_latency_us": 1478,
       "frozen_cpu_drift_150ms_us": 0,
-      "drain1_latency_us": 9317,
-      "drain2_latency_us": 8801,
-      "foreground_samples": 275,
-      "foreground_p50_us": 61,
-      "foreground_p99_us": 75
+      "drain1_latency_us": 78671,
+      "drain2_latency_us": 102140,
+      "foreground_samples": 313,
+      "foreground_p50_us": 118,
+      "foreground_p99_us": 137
     },
     "memory_oom_containment": {
       "memory_cap_bytes": 25165824,
       "attempted_allocation_bytes": 100663296,
-      "observed_peak_memory_bytes": 23207936,
+      "observed_peak_memory_bytes": 25165824,
       "oom_killed": true,
       "signal": 9,
-      "charged_cpu_us": 20000
+      "consecutive_live_runs_passed": "5/5",
+      "charged_cpu_us_range": "32026..=35349"
     },
-    "leaked_systemd_slices_after_run": 0
+    "leaked_systemd_slices_and_scopes_after_run": 0
   },
   "positive_fixtures": [
     {
       "id": "m1_policy_vectors_and_contract_g_dsl_roundtrip",
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests mining_policy_vectors_and_contract_g_dsl_roundtrip",
       "expected": "Disabled, Reserved (5% of 8 allocated vCPUs on 32-vCPU host = 400,000 us/s), IdleOnly (0 reservation, 400,000 us/s ceiling), and Contract G DSL parse/round-trip identically; all negative parse/resolution vectors fail closed",
-      "observed": "PASS (0.004s): all positive vectors, DSL equivalence, and negative vectors verified",
+      "observed": "PASS (0.006s): all positive vectors, DSL equivalence, and negative vectors verified",
       "passed": true
     },
     {
       "id": "m1_live_linux_cpu_envelope_foreground_and_nested_children",
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests live_linux_host_qualification_cpu_envelope_with_foreground_and_nested_children",
       "expected": "4 simultaneous nested Python CPU burners inside delegated cgroup v2 slice throttled to <= envelope upper bound with foreground SHA-256 loop uninterrupted, 0us frozen drift, and measured pause/drain latencies",
-      "observed": "PASS (1.490s): agg_cpu_us=518094 <= upper_bound=628824, nr_throttled=12, throttled_us=3957752, max_tree_pids=6, pause=1.19-2.32ms, frozen_drift=0us, drain=8.80-9.32ms, fg_p99=75us",
+      "observed": "PASS (1.739s): agg_cpu_us=520008 <= upper_bound=633254, nr_throttled=12, throttled_us=4144745, max_tree_pids=6, frozen_drift=0us, fg_p50=118us, fg_p99=137us",
       "passed": true
     },
     {
       "id": "m1_live_mid_window_restart_persistent_charges_and_crash_reconciliation",
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests live_linux_mid_window_restart_preserves_persistent_charges_and_blocks_refill",
       "expected": "Real OS child CPU charges persist atomically outside .cas/ across mid-window supervisor restart (no refill); post-restart over-budget job fails closed; dangling active slice after abrupt crash conservatively charged on recovery",
-      "observed": "PASS (0.504s): pre-restart charge preserved identically, post-restart over-budget refused with BudgetExhausted, crash_reconciliations=1 charged 300,000us",
+      "observed": "PASS (0.565s): pre-restart charge preserved identically, post-restart over-budget refused with BudgetExhausted, crash_reconciliations=1 charged 300,000us",
       "passed": true
     },
     {
-      "id": "m1_live_memory_limit_exhaustion_oom_containment",
+      "id": "m1_live_memory_limit_exhaustion_oom_containment_5x",
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests live_linux_memory_limit_exhaustion_contained_and_killed",
-      "expected": "96 MiB anonymous dirty-page allocator inside 24 MiB cgroup v2 MemoryMax + MemorySwapMax=0 + memory.oom.group=1 is OOM-killed cleanly, supervisor stays healthy, and failed work is charged to RetryAndFailedWork",
-      "observed": "PASS (0.101s): KilledOom signal=9 peak_mem_bytes=23207936 < cap=25165824, charged to owner and RetryAndFailedWork",
+      "expected": "96 MiB anonymous dirty-page allocator inside 24 MiB cgroup v2 MemoryMax + MemorySwapMax=0 + OOMPolicy=kill is reliably OOM-killed 5/5 consecutive runs with kernel cgroup memory enforcement, telemetry preserved via systemd show + parent slice memory.events, zero leaked units, and charged to RetryAndFailedWork",
+      "observed": "PASS 5/5 consecutive runs (0.177s-0.254s) plus suite run (0.321s): every run KilledOom oom_killed=true signal=9 peak_mem_bytes=25165824 cpu_us=32026..=35349, 0 leaked systemd slices/scopes",
+      "passed": true
+    },
+    {
+      "id": "m1_live_root_exit_double_fork_and_sigterm_trap_containment",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests live_linux_root_exit_double_fork_and_sigterm_trap_containment",
+      "expected": "Root exiting first while double-forked daemonized descendant and SIGTERM-trapping child remain alive is unconditionally hard-killed until populated==0 with zero surviving PIDs, zero leaked .scope units, accounted CPU, and Failed/RetryAndFailedWork classification; terminate_graceful escalates on SIGTERM-trapping child; non-zero exit classified as Failed",
+      "observed": "PASS (0.752s): double-forked & SIGTERM-trapping descendants dead, 0 leaked .scope units, CPU accounted under RetryAndFailedWork, non-zero exit 42 classified Failed",
+      "passed": true
+    },
+    {
+      "id": "m1_hierarchical_grandchild_budget_conservation_and_live_parent_cpu",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests hierarchical_grandchild_budget_conservation_and_live_parent_cpu_enforcement",
+      "expected": "Depth-2 R->C->G subtree conserves CPU without double-deduction in remaining_window_cpu_us() and prevents R from minting unlimited child CPU; live supervision enforces active_allocations[job_id].remaining_cpu_us rather than stale token.cpu_budget_us",
+      "observed": "PASS (0.376s): exact depth-2 conservation verified across G/C/R settlement and live parent process killed at 80,000us live remaining budget",
+      "passed": true
+    },
+    {
+      "id": "m1_offload_pool_cumulative_cap_overflow_transport_and_restart",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests offload_pool_cumulative_budget_overflow_transport_cap_and_restart_persistence",
+      "expected": "Persisted offloaded_pool_cpu_us enforces cumulative separate_budget_cpu_us across restarts using checked_add/u128, refuses u64::MAX overflow, and enforces transport_overhead_cpu_us against remaining local owner window",
+      "observed": "PASS (0.188s): cumulative pool usage persisted across restart, 3rd job and u64::MAX refused, transport cap enforced against local window",
       "passed": true
     },
     {
       "id": "m1_hierarchical_child_slicing_and_oversized_job_policies",
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests hierarchical_child_slice_conservation_and_oversized_job_never_weakens_quorum",
       "expected": "Child slices strictly conserve parent remaining allowance (never fresh quota); oversized jobs queue, offload to separately budgeted authorized pool (charging transport to owner), or refuse without weakening 6-kernel quorum",
-      "observed": "PASS (0.148s): exact parent/child conservation verified; Queue, OffloadToAuthorizedPool (+25,000us transport), and Refuse dispositions verified",
+      "observed": "PASS (0.186s): exact parent/child conservation verified; Queue, OffloadToAuthorizedPool (+25,000us transport), and Refuse dispositions verified",
       "passed": true
     },
     {
       "id": "m1_live_idle_only_procgroup_fallback_enforcement",
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests live_linux_idle_only_procgroup_fallback_enforces_budget_and_signals",
       "expected": "Opt-in IdleOnly ceiling fallback executes real process group under setsid + prlimit + /proc descendant metering and kills on CPU slice exhaustion",
-      "observed": "PASS (0.172s): KilledBudget at >=120,000us CPU under ProcessGroupMetered backend with 0 CPU reservation",
+      "observed": "PASS (0.240s): KilledBudget at >=120,000us CPU under ProcessGroupMetered backend with 0 CPU reservation",
+      "passed": true
+    },
+    {
+      "id": "m1_systemd_cpu_quota_pct_floor_rounding",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --lib mining::host_controls::tests::systemd_cpu_quota_pct_floor_rounds_never_above_ceiling",
+      "expected": "format_systemd_cpu_quota_pct floor-rounds to hundredths of a percent (never rounds up above requested ceiling)",
+      "observed": "PASS (0.005s): 3339/100000 formatted as 3.33% (never 3.34%)",
       "passed": true
     }
   ],
@@ -145,11 +174,18 @@
       "diagnostic": "Stripped cgroup v2 & systemd user scope controls resolved mining_enabled=false with unavailable_reasons=[cgroup_v2_unavailable, systemd_user_scope_unavailable, ...] and refused launch with HostUnsupported (zero child spawn; sentinel file absent)"
     },
     {
-      "id": "neg_m1_reserved_steals_foreground_headroom",
+      "id": "neg_m1_reserved_steals_foreground_headroom_and_u64_overflow",
       "expected_first_rejection_boundary": "envelope_resolution",
       "observed_first_rejection_boundary": "envelope_resolution",
       "rejected": true,
-      "diagnostic": "Reserved 5% on 8-vCPU host with 8-vCPU foreground guarantee failed closed with insufficient_host_cpu_headroom_for_reserved_mining and kept mining OFF"
+      "diagnostic": "Reserved 5% and 0.01% (cpu_share_bps=1) on 8_000/8_000/8_000 host failed closed via exact u128 scaled headroom check (cpu_millicores_equivalent=1, insufficient_host_cpu_headroom_for_reserved_mining); u64::MAX memory/storage headroom sums failed closed in u128"
+    },
+    {
+      "id": "neg_m1_duplicate_dsl_keys_and_mismatched_percentiles",
+      "expected_first_rejection_boundary": "policy_dsl_parse",
+      "observed_first_rejection_boundary": "policy_dsl_parse",
+      "rejected": true,
+      "diagnostic": "Repeated DSL keys and mismatched pause_if/resume_if percentiles (p99_latency vs p50_latency in both orders) rejected fail-closed with InvalidPolicy"
     },
     {
       "id": "neg_m1_quorum_weakening_and_unsandboxed_admission",
@@ -159,11 +195,25 @@
       "diagnostic": "Policy JSON, Contract G DSL, and JobSliceRequest with checker_quorum < 6 or sandboxed=false rejected fail-closed with QuorumWeakeningForbidden"
     },
     {
-      "id": "neg_m1_child_slice_exceeds_parent_remaining",
+      "id": "neg_m1_grandchild_budget_minting_and_child_overflow",
       "expected_first_rejection_boundary": "slice_conservation",
       "observed_first_rejection_boundary": "slice_conservation",
       "rejected": true,
-      "diagnostic": "Child requesting 250,000us from parent with 200,000us remaining rejected fail-closed with InvalidSliceAllocation (never grants fresh quota)"
+      "diagnostic": "Depth-2 R->C->G subtree settled grandchild spend permanently against C and R; attempting to re-carve spent grandchild CPU from R rejected fail-closed with InvalidSliceAllocation"
+    },
+    {
+      "id": "neg_m1_offload_pool_exhaustion_and_local_transport_cap",
+      "expected_first_rejection_boundary": "offload_pool_budget",
+      "observed_first_rejection_boundary": "offload_pool_budget",
+      "rejected": true,
+      "diagnostic": "Repeated oversized offloads exceeding cumulative separate_budget_cpu_us (including across restart), u64::MAX overflow attempts, and transport_overhead_cpu_us exceeding remaining local window refused fail-closed with OversizedJobDisposition::Refused"
+    },
+    {
+      "id": "neg_m1_concurrent_root_axes_oversubscription",
+      "expected_first_rejection_boundary": "concurrent_axis_bounds",
+      "observed_first_rejection_boundary": "concurrent_axis_bounds",
+      "rejected": true,
+      "diagnostic": "Simultaneous root jobs summing past storage_limit_bytes, io_read_bytes_per_period, network_bytes_per_period, or accelerator_ms_per_period rejected fail-closed with BudgetExhausted"
     },
     {
       "id": "neg_m1_ledger_cas_path_overlap_and_symlink",
@@ -182,28 +232,34 @@
   ],
   "commands": [
     {
-      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-m1m3-impl --cargo-jobs 4 --lean-threads 2 -- cargo fmt --check",
+      "command": "cargo fmt --check",
       "exit_code": 0,
-      "wall_seconds": 1.8,
-      "peak_rss_mib": 93.06
+      "wall_seconds": 2.27,
+      "peak_rss_mib": 93.11
     },
     {
-      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-m1m3-impl --cargo-jobs 4 --lean-threads 2 -- bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
       "exit_code": 0,
-      "wall_seconds": 3.91,
-      "peak_rss_mib": 303.46
+      "wall_seconds": 4.89,
+      "peak_rss_mib": 306.05
     },
     {
-      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-m1m3-impl --cargo-jobs 4 --lean-threads 2 -- env CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
       "exit_code": 0,
-      "wall_seconds": 4.08,
-      "peak_rss_mib": 319.36
+      "wall_seconds": 20.0,
+      "peak_rss_mib": 322.38
     },
     {
-      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-m1m3-impl --cargo-jobs 4 --lean-threads 2 -- python3 scripts/check_tcb_boundaries.py --strict",
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
       "exit_code": 0,
-      "wall_seconds": 2.47,
-      "peak_rss_mib": 92.91
+      "wall_seconds": 4.46,
+      "peak_rss_mib": 92.98
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 2.21,
+      "peak_rss_mib": 38.36
     }
   ],
   "proof_scope": {
@@ -216,7 +272,7 @@
       "Quot.sound",
       "propext"
     ],
-    "notes": "AU-M1 modifies strictly Tier 2A wrela-policy mining modules, tests, vectors, and audit evidence (zero Tier 0A, Tier 0B, or Tier 1 edits; zero diff on lean/, tcb/, runtime/, wrela/, .cargo/, Cargo.toml relative to base 90b5779). Note: base 90b5779 already includes merged AU-T1 and AU-A1 Lean additions, so au_complexity_ledger.py compared against the frozen G4 baseline reports those pre-existing +46/+50/+44/+24 Lean counts and core_kernel_id 452899df... while our PR introduces 0 deltas relative to base 90b5779."
+    "notes": "AU-M1 modifies strictly Tier 2A wrela-policy mining modules, tests, vectors, and audit evidence (zero Tier 0A, Tier 0B, or Tier 1 edits; zero diff on lean/, tcb/, runtime/, wrela/, .cargo/, Cargo.toml relative to base 90b5779)."
   },
   "complexity_delta": {
     "tier_0a_rust_non_test_delta": 0,
@@ -231,23 +287,28 @@
   "resource_samples": [
     {
       "command": "cargo fmt --check",
-      "wall_seconds": 1.8,
-      "peak_rss_mib": 93.06
+      "wall_seconds": 2.27,
+      "peak_rss_mib": 93.11
     },
     {
       "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
-      "wall_seconds": 3.91,
-      "peak_rss_mib": 303.46
+      "wall_seconds": 4.89,
+      "peak_rss_mib": 306.05
     },
     {
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
-      "wall_seconds": 4.08,
-      "peak_rss_mib": 319.36
+      "wall_seconds": 20.0,
+      "peak_rss_mib": 322.38
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --strict",
-      "wall_seconds": 2.47,
-      "peak_rss_mib": 92.91
+      "wall_seconds": 4.46,
+      "peak_rss_mib": 92.98
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "wall_seconds": 2.21,
+      "peak_rss_mib": 38.36
     }
   ],
   "unresolved_assumptions": [
