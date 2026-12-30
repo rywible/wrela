@@ -1,0 +1,34 @@
+{
+  "task_id": "publ_fsm_02_bitset_slot_allocator_fsm",
+  "family": "bounded_state_machines",
+  "kind": "transition",
+  "expected_targets": [
+    "rv64im",
+    "wasm_int"
+  ],
+  "public_inputs": [
+    {
+      "state": [
+        0
+      ],
+      "cmd": "reserve",
+      "args": []
+    },
+    {
+      "state": [
+        255
+      ],
+      "cmd": "reserve",
+      "args": []
+    },
+    {
+      "state": [
+        1
+      ],
+      "cmd": "release",
+      "args": [
+        0
+      ]
+    }
+  ]
+}

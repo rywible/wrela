@@ -1,0 +1,47 @@
+# AU-S1 Bounded single-owner lease FSM (max_tick=1000000, max_ttl=500, split=public_calibration)
+canonical
+transition s1_publ_fsm_03_bounded_lease_fsm {
+  state durable holder : U64 = 0;
+  state durable lease_epoch : U64 = 0;
+  state durable lease_expiry : U64 = 0;
+  state durable current_tick : U64 = 0;
+  state durable current_epoch : U64 = 1;
+  on acquire(holder_id : U64, ttl : U64) -> Result<U64, U64> {
+    dom ((holder_id >= 1) && ((ttl >= 1) && (ttl <= 500)));
+    accept iff ((holder == 0) || (current_tick >= lease_expiry));
+    changes only holder, lease_epoch, lease_expiry;
+    emit acquired(holder_id, old(current_epoch), ttl);
+    ensure ((result == (old(current_tick) + ttl)) && ((next(holder) == holder_id) && ((next(lease_epoch) == old(current_epoch)) && (next(lease_expiry) == (old(current_tick) + ttl)))));
+  }
+  on authorize(holder_id : U64, req_epoch : U64) -> Result<U64, U64> {
+    dom ((holder_id >= 1) && (req_epoch >= 1));
+    accept iff ((holder == holder_id) && ((lease_epoch == req_epoch) && (current_tick < lease_expiry)));
+    changes only ;
+    emit ;
+    ensure (result == old(lease_expiry));
+  }
+  on tick(step : U64) -> Result<U64, U64> {
+    dom ((step >= 1) && (step <= 500));
+    accept iff ((current_tick + step) <= 1000000);
+    changes only current_tick;
+    emit ;
+    ensure ((result == next(current_tick)) && (next(current_tick) == (old(current_tick) + step)));
+  }
+  on release(holder_id : U64) -> Result<U64, U64> {
+    dom (holder_id >= 1);
+    accept iff (holder == holder_id);
+    changes only holder, lease_epoch, lease_expiry;
+    emit released(holder_id);
+    ensure ((result == 1) && ((next(holder) == 0) && ((next(lease_epoch) == 0) && (next(lease_expiry) == 0))));
+  }
+  invariant ((current_epoch >= 1) && ((current_tick <= 1000000) && (((holder == 0) -> ((lease_epoch == 0) && (lease_expiry == 0))) && ((holder > 0) -> ((lease_epoch == current_epoch) && (lease_expiry <= 1000500))))));
+  conserve current_epoch;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 8/1*n + 0*log2(n) + 0*n^2 + 8192;
+  max_effects <= 1;
+  max_mem_bytes <= 4096;
+  memory_mode private;
+}

@@ -1,0 +1,16 @@
+# AU-S1 Adjacent deduplication run count (split=public_calibration)
+canonical
+pure s1_publ_seq_02_adjacent_dedup_run_count(stream : Seq<U64>[0..64]) -> U64 {
+  dom forall (i in 0..len(stream): (stream[i] <= 1024));
+  accept iff true;
+  ensure if ((len(stream) == 0)) then ((result == 0)) else (((result == (1 + count (i in 0..(len(stream) - 1): (stream[i] != stream[(i + 1)])))) && (result <= len(stream))));
+  tie unique;
+}
+deploy {
+  checker_version 1;
+  target wasm_int;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 131072;
+  max_effects <= 0;
+  max_mem_bytes <= 2359296;
+  memory_mode private;
+}

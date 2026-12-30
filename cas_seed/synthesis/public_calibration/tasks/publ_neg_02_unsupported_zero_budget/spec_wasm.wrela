@@ -1,0 +1,8 @@
+# AU-S1 Negative (unsupported): zero step budget must be rejected at source
+spec s1_publ_neg_02_unsupported_zero_budget {
+  label "Zero-budget negative fixture (public_calibration)"
+  input xs : Array<U64>[1..64]
+  output total : U64
+  ensure total == sum(xs)
+  budget steps <= 0
+}

@@ -1,0 +1,23 @@
+{
+  "task_id": "publ_sel_01_anchor_min_u64_authored",
+  "family": "selection_with_ties",
+  "kind": "pure",
+  "expected_targets": [
+    "rv64im",
+    "wasm_int"
+  ],
+  "public_inputs": [
+    {
+      "args": [
+        7,
+        3
+      ]
+    },
+    {
+      "args": [
+        0,
+        0
+      ]
+    }
+  ]
+}

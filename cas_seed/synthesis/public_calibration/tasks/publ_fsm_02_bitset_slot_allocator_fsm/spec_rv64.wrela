@@ -1,0 +1,28 @@
+# AU-S1 Bounded 8-slot bitset allocator (tie=largest, strict_rel=True, split=public_calibration)
+canonical
+transition s1_publ_fsm_02_bitset_slot_allocator_fsm {
+  state durable taken : U64 = 0;
+  on reserve() -> Result<U64, U64> {
+    dom true;
+    accept iff (taken != 255);
+    changes only taken;
+    emit ;
+    ensure ((result < 8) && ((((old(taken) >> result) & 1) == 0) && (forall (j in (result + 1)..8: (((old(taken) >> j) & 1) == 1)) && (next(taken) == (old(taken) | (1 << result))))));
+  }
+  on release(slot : U64) -> Result<U64, U64> {
+    dom (slot < 8);
+    accept iff (((taken >> slot) & 1) == 1);
+    changes only taken;
+    emit ;
+    ensure ((result == 0) && (next(taken) == (old(taken) ^ (1 << slot))));
+  }
+  invariant (taken <= 255);
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 65536;
+  max_effects <= 0;
+  max_mem_bytes <= 4096;
+  memory_mode private;
+}

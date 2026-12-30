@@ -1,0 +1,53 @@
+{
+  "task_id": "publ_fsm_03_bounded_lease_fsm",
+  "family": "bounded_state_machines",
+  "kind": "transition",
+  "expected_targets": [
+    "rv64im",
+    "wasm_int"
+  ],
+  "public_inputs": [
+    {
+      "state": [
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "cmd": "acquire",
+      "args": [
+        7,
+        10
+      ]
+    },
+    {
+      "state": [
+        7,
+        1,
+        10,
+        5,
+        1
+      ],
+      "cmd": "authorize",
+      "args": [
+        7,
+        1
+      ]
+    },
+    {
+      "state": [
+        7,
+        1,
+        10,
+        10,
+        1
+      ],
+      "cmd": "authorize",
+      "args": [
+        7,
+        1
+      ]
+    }
+  ]
+}

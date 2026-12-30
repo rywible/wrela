@@ -1,0 +1,30 @@
+# AU-S1 Bounded counter FSM (limit=500, dec_reset=False, split=public_calibration)
+canonical
+transition s1_publ_fsm_01_bounded_counter_fsm {
+  state durable count : U64 = 0;
+  state durable limit : U64 = 500;
+  on inc(delta : U64) -> Result<U64, U64> {
+    dom (delta <= 500);
+    accept iff ((count + delta) <= limit);
+    changes only count;
+    emit ticked(next(count));
+    ensure ((result == next(count)) && (next(count) == (old(count) + delta)));
+  }
+  on read() -> Result<U64, U64> {
+    dom true;
+    accept iff true;
+    changes only ;
+    emit ;
+    ensure (result == old(count));
+  }
+  invariant ((count <= limit) && (limit <= 100000));
+  conserve limit;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 8/1*n + 0*log2(n) + 0*n^2 + 4096;
+  max_effects <= 1;
+  max_mem_bytes <= 4096;
+  memory_mode private;
+}

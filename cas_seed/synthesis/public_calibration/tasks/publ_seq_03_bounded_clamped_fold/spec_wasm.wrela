@@ -1,0 +1,16 @@
+# AU-S1 Bounded clamped sum fold [5..55] (split=public_calibration)
+canonical
+pure s1_publ_seq_03_bounded_clamped_fold(readings : Seq<U64>[0..128]) -> U64 {
+  dom true;
+  accept iff true;
+  ensure ((result == sum (i in 0..len(readings): if ((readings[i] < 5)) then (5) else (if ((readings[i] > 55)) then (55) else (readings[i])))) && (result <= (len(readings) * 55)));
+  tie unique;
+}
+deploy {
+  checker_version 1;
+  target wasm_int;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 131072;
+  max_effects <= 0;
+  max_mem_bytes <= 2359296;
+  memory_mode private;
+}

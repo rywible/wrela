@@ -1,0 +1,10 @@
+{
+  "task_id": "publ_neg_02_unsupported_zero_budget",
+  "family": "negative_refusal",
+  "kind": "pure",
+  "expected_targets": [
+    "rv64im",
+    "wasm_int"
+  ],
+  "public_inputs": []
+}

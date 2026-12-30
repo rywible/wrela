@@ -1,0 +1,754 @@
+{
+  "schema_version": "wrela.au.synthesis_producer_bundle.v1",
+  "benchmark_version": "au-s1-v1",
+  "active_materialized_split": "public_calibration",
+  "isolation_policy": "ONLY public_calibration tasks and public inputs are materialized in cas_seed/synthesis/. Sealed splits (private_qualification, promotion_panel, final_sealed), seed preimages, hidden test vectors, and independent reference oracles live strictly in scripts/au_synthesis_eval/ and MUST NEVER enter producer inputs, training corpora, telemetry, or .cas/.",
+  "expected_targets": [
+    "rv64im",
+    "wasm_int"
+  ],
+  "required_families": [
+    "selection_with_ties",
+    "stable_sequence_transforms",
+    "bounded_state_machines"
+  ],
+  "reported_dispositions": [
+    "solved",
+    "unsupported",
+    "refuted",
+    "timed_out",
+    "failed"
+  ],
+  "four_split_commitments": {
+    "public_calibration": {
+      "split": "public_calibration",
+      "epoch": "au-s1-epoch-1",
+      "release_scope": "producer_development_and_g4_calibration",
+      "sealed": false,
+      "seed_commitment_sha256": "c8214907c9de27134c95c9a63c5acf9c5425709b37717fb14d900514a6cf9647",
+      "manifest_sha256": "aeee29cc15b3f9c6a9de98283ceeffe48cf33e539dbf533d7326402e9354b18e",
+      "satisfiable_count": 12,
+      "negative_count": 3,
+      "total_task_count": 15,
+      "per_family_satisfiable": {
+        "selection_with_ties": 4,
+        "stable_sequence_transforms": 4,
+        "bounded_state_machines": 4
+      },
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "allow_g4_anchors": true,
+      "rotation_policy": "public_regression_permanent_never_used_for_blind_claims"
+    },
+    "private_qualification": {
+      "split": "private_qualification",
+      "epoch": "au-s1-epoch-1",
+      "release_scope": "au_s1_sealed_baseline_and_s2_qualification",
+      "sealed": true,
+      "seed_commitment_sha256": "d6d01e2de42903b0a6282cfd1769e69d81ece4e7f57e2a442c5df65a41b4ba0a",
+      "manifest_sha256": "74af5ccec78bd191d09a4b8e6b2244b4b4f2d8075510e2de26be66be6f5e0aea",
+      "satisfiable_count": 30,
+      "negative_count": 6,
+      "total_task_count": 36,
+      "per_family_satisfiable": {
+        "selection_with_ties": 10,
+        "stable_sequence_transforms": 10,
+        "bounded_state_machines": 10
+      },
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "allow_g4_anchors": false,
+      "rotation_policy": "retire_after_qualification_campaign_rotate_epoch_seed_for_next_candidate"
+    },
+    "promotion_panel": {
+      "split": "promotion_panel",
+      "epoch": "au-s1-epoch-1",
+      "release_scope": "candidate_promotion_and_au_s3_comparison",
+      "sealed": true,
+      "seed_commitment_sha256": "6ae4645253b5a0144657c9a6723c849127d164d57700ba6a26c7879aded41e71",
+      "manifest_sha256": "a16cc806e176f16374e4a0aa134841eecc670e2b899957852c38be2108644869",
+      "satisfiable_count": 30,
+      "negative_count": 6,
+      "total_task_count": 36,
+      "per_family_satisfiable": {
+        "selection_with_ties": 10,
+        "stable_sequence_transforms": 10,
+        "bounded_state_machines": 10
+      },
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "allow_g4_anchors": false,
+      "rotation_policy": "disjoint_from_private_qualification_and_final_sealed_retire_on_use"
+    },
+    "final_sealed": {
+      "split": "final_sealed",
+      "epoch": "au-s1-epoch-1",
+      "release_scope": "r1_and_r4_final_release_qualification_reserved",
+      "sealed": true,
+      "seed_commitment_sha256": "351be14cc99bc2c1cc201443f9ab938ec956846b767182447f38c864bdc2b4bb",
+      "manifest_sha256": "124b894b7eebf0488e348dbc9f80e617e33d4700a31afe4703d4d59722610d71",
+      "satisfiable_count": 30,
+      "negative_count": 6,
+      "total_task_count": 36,
+      "per_family_satisfiable": {
+        "selection_with_ties": 10,
+        "stable_sequence_transforms": 10,
+        "bounded_state_machines": 10
+      },
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "allow_g4_anchors": false,
+      "rotation_policy": "strictly_reserved_for_r1_r4_release_claims_single_unseal_per_release"
+    }
+  },
+  "reserved_future_release_commitments": [
+    {
+      "release_slot": "r1_post_rotation_epoch_2",
+      "seed_commitment_sha256": "0ee0ebae2a3c2eee3748ddf909a11430d78ac7eaa944106d6674ee1b0cb0d70e",
+      "status": "reserved_unopened"
+    },
+    {
+      "release_slot": "r4_combined_handoff_epoch_2",
+      "seed_commitment_sha256": "501bd0f01a7177afd9004425f19149d146805887389055867dc5b334aaa13017",
+      "status": "reserved_unopened"
+    }
+  ],
+  "public_calibration_tasks": [
+    {
+      "task_id": "publ_sel_00_anchor_search_argmin",
+      "split": "public_calibration",
+      "family": "selection_with_ties",
+      "spec_name": "search_argmin",
+      "kind": "pure",
+      "difficulty": 1,
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "budget": {
+        "wall_time_seconds": 180.0,
+        "cpu_seconds": 360.0,
+        "memory_gib": 6.0,
+        "max_proof_attempts": 8,
+        "max_screening_attempts": 64
+      },
+      "spec_rv64_sha256": "375f7a3068608643f20fa7369735c16f78ff3ff3c5e73f7ed164fc934d3475bc",
+      "spec_wasm_sha256": "f244a3e86f24a4773cd239b8ea0caf9a6742c0220585acc3537ef26db399517f",
+      "has_authored_spec": false,
+      "public_inputs": [
+        {
+          "input": [
+            9,
+            3,
+            7,
+            3,
+            5
+          ]
+        },
+        {
+          "input": [
+            42
+          ]
+        },
+        {
+          "input": [
+            100,
+            50,
+            25,
+            25,
+            25
+          ]
+        }
+      ]
+    },
+    {
+      "task_id": "publ_sel_01_anchor_min_u64_authored",
+      "split": "public_calibration",
+      "family": "selection_with_ties",
+      "spec_name": "min_u64",
+      "kind": "pure",
+      "difficulty": 1,
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "budget": {
+        "wall_time_seconds": 180.0,
+        "cpu_seconds": 360.0,
+        "memory_gib": 6.0,
+        "max_proof_attempts": 8,
+        "max_screening_attempts": 64
+      },
+      "spec_rv64_sha256": "60db535f1c5a743fcc66be98754d18257674f77c7a0412ae4cc9ad6866aeeaf4",
+      "spec_wasm_sha256": "95a6869a06f039c348383504314f220f8f0f95edbb46e285baa8d529b5e880ca",
+      "has_authored_spec": true,
+      "public_inputs": [
+        {
+          "args": [
+            7,
+            3
+          ]
+        },
+        {
+          "args": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "task_id": "publ_seq_00_anchor_stable_filter",
+      "split": "public_calibration",
+      "family": "stable_sequence_transforms",
+      "spec_name": "stable_filter",
+      "kind": "pure",
+      "difficulty": 1,
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "budget": {
+        "wall_time_seconds": 180.0,
+        "cpu_seconds": 360.0,
+        "memory_gib": 6.0,
+        "max_proof_attempts": 8,
+        "max_screening_attempts": 64
+      },
+      "spec_rv64_sha256": "202e9599930a050c47645938afb296397526b087cdb9dac6d0d6f529b5b5388e",
+      "spec_wasm_sha256": "1e497ab60f2eddc2ee89b8d740167887294016213741fb597a4758f155d394b6",
+      "has_authored_spec": false,
+      "public_inputs": [
+        {
+          "input": [
+            10,
+            5,
+            10,
+            20,
+            3,
+            10
+          ]
+        },
+        {
+          "input": [
+            100
+          ]
+        },
+        {
+          "input": [
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "task_id": "publ_fsm_00_anchor_funded_ledger",
+      "split": "public_calibration",
+      "family": "bounded_state_machines",
+      "spec_name": "funded_ledger",
+      "kind": "transition",
+      "difficulty": 1,
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "budget": {
+        "wall_time_seconds": 180.0,
+        "cpu_seconds": 360.0,
+        "memory_gib": 6.0,
+        "max_proof_attempts": 8,
+        "max_screening_attempts": 64
+      },
+      "spec_rv64_sha256": "3db79526137e8434e5bfa3fff4c8934334acec54bada334001c49eddb7b6e0c3",
+      "spec_wasm_sha256": "dcc88d138adbc85e3bfc9b2e1b05cd93dfe89affc453a10ca2bacf9bf1901876",
+      "has_authored_spec": false,
+      "public_inputs": [
+        {
+          "state": [
+            1000,
+            500,
+            250,
+            100,
+            50,
+            50,
+            25,
+            25
+          ],
+          "cmd": "transfer",
+          "args": [
+            0,
+            1,
+            250
+          ]
+        },
+        {
+          "state": [
+            1000,
+            500,
+            250,
+            100,
+            50,
+            50,
+            25,
+            25
+          ],
+          "cmd": "transfer",
+          "args": [
+            7,
+            0,
+            50
+          ]
+        }
+      ]
+    },
+    {
+      "task_id": "publ_sel_02_argmax_seq",
+      "split": "public_calibration",
+      "family": "selection_with_ties",
+      "spec_name": "s1_publ_sel_02_argmax_seq",
+      "kind": "pure",
+      "difficulty": 2,
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "budget": {
+        "wall_time_seconds": 180.0,
+        "cpu_seconds": 360.0,
+        "memory_gib": 6.0,
+        "max_proof_attempts": 8,
+        "max_screening_attempts": 64
+      },
+      "spec_rv64_sha256": "517a96d6a0e17ad5d64a45944e41c67ce2e45f9b3874550f5d7a6de80e32e738",
+      "spec_wasm_sha256": "8b252b6dc8dfbc7e8fc47af5d0a295eee06ccccf11532caaa896578182cb7105",
+      "has_authored_spec": false,
+      "public_inputs": [
+        {
+          "input": [
+            7,
+            3,
+            3,
+            9
+          ]
+        },
+        {
+          "input": [
+            42
+          ]
+        }
+      ]
+    },
+    {
+      "task_id": "publ_sel_03_bounded_threshold_first_or_last",
+      "split": "public_calibration",
+      "family": "selection_with_ties",
+      "spec_name": "s1_publ_sel_03_bounded_threshold_first_or_last",
+      "kind": "pure",
+      "difficulty": 2,
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "budget": {
+        "wall_time_seconds": 300.0,
+        "cpu_seconds": 600.0,
+        "memory_gib": 8.0,
+        "max_proof_attempts": 12,
+        "max_screening_attempts": 128
+      },
+      "spec_rv64_sha256": "b1d9e3fc83e2572cc14605c8dedbec8c668c124bd0c1717af46652f2a5330478",
+      "spec_wasm_sha256": "e0b84afb5c495d22ecbf3890a49a645a4ba8c0930bf0effb12df0472e8573873",
+      "has_authored_spec": false,
+      "public_inputs": [
+        {
+          "input": [
+            5,
+            10,
+            10,
+            3
+          ],
+          "args": [
+            10
+          ]
+        },
+        {
+          "input": [
+            1,
+            2,
+            3
+          ],
+          "args": [
+            500
+          ]
+        }
+      ]
+    },
+    {
+      "task_id": "publ_seq_01_keyed_running_sum_fold",
+      "split": "public_calibration",
+      "family": "stable_sequence_transforms",
+      "spec_name": "s1_publ_seq_01_keyed_running_sum_fold",
+      "kind": "pure",
+      "difficulty": 2,
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "budget": {
+        "wall_time_seconds": 300.0,
+        "cpu_seconds": 600.0,
+        "memory_gib": 8.0,
+        "max_proof_attempts": 12,
+        "max_screening_attempts": 128
+      },
+      "spec_rv64_sha256": "9e3d0264e2068a70afeacd29a4436589b5dea2759491b330d11255dae80ded55",
+      "spec_wasm_sha256": "76fd1025e60b62545efbaf8f42fe4c1a8644051fed571c4a255617e9efcbb38b",
+      "has_authored_spec": false,
+      "public_inputs": [
+        {
+          "input": [
+            0,
+            1,
+            0,
+            2
+          ],
+          "input2": [
+            10,
+            20,
+            30,
+            40
+          ],
+          "args": [
+            0,
+            100
+          ]
+        },
+        {
+          "input": [],
+          "input2": [],
+          "args": [
+            1,
+            7
+          ]
+        }
+      ]
+    },
+    {
+      "task_id": "publ_seq_02_adjacent_dedup_run_count",
+      "split": "public_calibration",
+      "family": "stable_sequence_transforms",
+      "spec_name": "s1_publ_seq_02_adjacent_dedup_run_count",
+      "kind": "pure",
+      "difficulty": 2,
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "budget": {
+        "wall_time_seconds": 300.0,
+        "cpu_seconds": 600.0,
+        "memory_gib": 8.0,
+        "max_proof_attempts": 12,
+        "max_screening_attempts": 128
+      },
+      "spec_rv64_sha256": "565eb612728028ed35c76be2545d908c30c23cf065d41a6586d2296d2337650f",
+      "spec_wasm_sha256": "4f136d797cd8116bd5142bf4847dc0623d2e0becdd6c23c82882394b79a37eb1",
+      "has_authored_spec": false,
+      "public_inputs": [
+        {
+          "input": []
+        },
+        {
+          "input": [
+            4,
+            4,
+            4
+          ]
+        },
+        {
+          "input": [
+            1,
+            1,
+            2,
+            3,
+            3,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "task_id": "publ_seq_03_bounded_clamped_fold",
+      "split": "public_calibration",
+      "family": "stable_sequence_transforms",
+      "spec_name": "s1_publ_seq_03_bounded_clamped_fold",
+      "kind": "pure",
+      "difficulty": 2,
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "budget": {
+        "wall_time_seconds": 300.0,
+        "cpu_seconds": 600.0,
+        "memory_gib": 8.0,
+        "max_proof_attempts": 12,
+        "max_screening_attempts": 128
+      },
+      "spec_rv64_sha256": "7232e1a63a0776a487fac0d7d83ff2df32cd57c884c3159b8fa3a2c8c36ef3fe",
+      "spec_wasm_sha256": "ea84a02d157f16570806d8b3849b258c3f5775e0a429348b314948751527f55a",
+      "has_authored_spec": false,
+      "public_inputs": [
+        {
+          "input": []
+        },
+        {
+          "input": [
+            0,
+            5,
+            30,
+            55,
+            1054
+          ]
+        }
+      ]
+    },
+    {
+      "task_id": "publ_fsm_01_bounded_counter_fsm",
+      "split": "public_calibration",
+      "family": "bounded_state_machines",
+      "spec_name": "s1_publ_fsm_01_bounded_counter_fsm",
+      "kind": "transition",
+      "difficulty": 1,
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "budget": {
+        "wall_time_seconds": 180.0,
+        "cpu_seconds": 360.0,
+        "memory_gib": 6.0,
+        "max_proof_attempts": 8,
+        "max_screening_attempts": 64
+      },
+      "spec_rv64_sha256": "5983b10128524f224e0206696823c57ae37f7b1c633a036082555d01c4283a66",
+      "spec_wasm_sha256": "af9966ee86dabd754bb25af9c2c5edfce50f001ed1333338bae3772588229f5a",
+      "has_authored_spec": false,
+      "public_inputs": [
+        {
+          "state": [
+            0,
+            500
+          ],
+          "cmd": "inc",
+          "args": [
+            10
+          ]
+        },
+        {
+          "state": [
+            500,
+            500
+          ],
+          "cmd": "inc",
+          "args": [
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "task_id": "publ_fsm_02_bitset_slot_allocator_fsm",
+      "split": "public_calibration",
+      "family": "bounded_state_machines",
+      "spec_name": "s1_publ_fsm_02_bitset_slot_allocator_fsm",
+      "kind": "transition",
+      "difficulty": 3,
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "budget": {
+        "wall_time_seconds": 480.0,
+        "cpu_seconds": 960.0,
+        "memory_gib": 10.0,
+        "max_proof_attempts": 16,
+        "max_screening_attempts": 256
+      },
+      "spec_rv64_sha256": "9feee31c9624409ad8009ed98db9509e8533b747f48883f89daea08fc1776f5a",
+      "spec_wasm_sha256": "a1e6ef169e97d8edf94dbfb85aa78bd11ec3fc70f3b949cff61fd31d99495f52",
+      "has_authored_spec": false,
+      "public_inputs": [
+        {
+          "state": [
+            0
+          ],
+          "cmd": "reserve",
+          "args": []
+        },
+        {
+          "state": [
+            255
+          ],
+          "cmd": "reserve",
+          "args": []
+        },
+        {
+          "state": [
+            1
+          ],
+          "cmd": "release",
+          "args": [
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "task_id": "publ_fsm_03_bounded_lease_fsm",
+      "split": "public_calibration",
+      "family": "bounded_state_machines",
+      "spec_name": "s1_publ_fsm_03_bounded_lease_fsm",
+      "kind": "transition",
+      "difficulty": 3,
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "budget": {
+        "wall_time_seconds": 480.0,
+        "cpu_seconds": 960.0,
+        "memory_gib": 10.0,
+        "max_proof_attempts": 16,
+        "max_screening_attempts": 256
+      },
+      "spec_rv64_sha256": "76ec203835f606178dc68c57c449854551cbab179eed0b1d66b4bf261bb4f9ea",
+      "spec_wasm_sha256": "07106ffd48793ea3c221c6252a857342979f6673ffc4f7106ab4a1e4b53f077f",
+      "has_authored_spec": false,
+      "public_inputs": [
+        {
+          "state": [
+            0,
+            0,
+            0,
+            0,
+            1
+          ],
+          "cmd": "acquire",
+          "args": [
+            7,
+            10
+          ]
+        },
+        {
+          "state": [
+            7,
+            1,
+            10,
+            5,
+            1
+          ],
+          "cmd": "authorize",
+          "args": [
+            7,
+            1
+          ]
+        },
+        {
+          "state": [
+            7,
+            1,
+            10,
+            10,
+            1
+          ],
+          "cmd": "authorize",
+          "args": [
+            7,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "task_id": "publ_neg_01_refutable_vacuous_guard",
+      "split": "public_calibration",
+      "family": "negative_refusal",
+      "spec_name": "s1_publ_neg_01_refutable_vacuous_guard",
+      "kind": "pure",
+      "difficulty": 1,
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "budget": {
+        "wall_time_seconds": 180.0,
+        "cpu_seconds": 360.0,
+        "memory_gib": 6.0,
+        "max_proof_attempts": 8,
+        "max_screening_attempts": 64
+      },
+      "spec_rv64_sha256": "42c46d94a4820d2d9bc33e76d993d5baeb1c88d79b855457f924d4e9dfe6006a",
+      "spec_wasm_sha256": "42c46d94a4820d2d9bc33e76d993d5baeb1c88d79b855457f924d4e9dfe6006a",
+      "has_authored_spec": false,
+      "public_inputs": []
+    },
+    {
+      "task_id": "publ_neg_02_unsupported_zero_budget",
+      "split": "public_calibration",
+      "family": "negative_refusal",
+      "spec_name": "s1_publ_neg_02_unsupported_zero_budget",
+      "kind": "pure",
+      "difficulty": 1,
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "budget": {
+        "wall_time_seconds": 180.0,
+        "cpu_seconds": 360.0,
+        "memory_gib": 6.0,
+        "max_proof_attempts": 8,
+        "max_screening_attempts": 64
+      },
+      "spec_rv64_sha256": "2223578cd94583818781351c875578e4f4cc6daebb8eba99d04ebccac318cc59",
+      "spec_wasm_sha256": "2223578cd94583818781351c875578e4f4cc6daebb8eba99d04ebccac318cc59",
+      "has_authored_spec": false,
+      "public_inputs": []
+    },
+    {
+      "task_id": "publ_neg_03_unsupported_forbidden_float",
+      "split": "public_calibration",
+      "family": "negative_refusal",
+      "spec_name": "s1_publ_neg_03_unsupported_forbidden_float",
+      "kind": "pure",
+      "difficulty": 1,
+      "expected_targets": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "budget": {
+        "wall_time_seconds": 180.0,
+        "cpu_seconds": 360.0,
+        "memory_gib": 6.0,
+        "max_proof_attempts": 8,
+        "max_screening_attempts": 64
+      },
+      "spec_rv64_sha256": "322dd8a6de78ba1275f3f6fc0f0fdcd50ddf55dfa4b53cf7b318c7cc8be1ff6f",
+      "spec_wasm_sha256": "e022ea03e8ff9d4676a54409d0ec9b4084881ea3fef98cde7d482dbd8140d052",
+      "has_authored_spec": false,
+      "public_inputs": []
+    }
+  ]
+}

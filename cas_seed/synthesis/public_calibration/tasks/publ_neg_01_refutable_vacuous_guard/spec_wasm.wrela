@@ -1,0 +1,8 @@
+# AU-S1 Negative (refutable/vacuous): unsigned output cannot satisfy idx < 0
+spec s1_publ_neg_01_refutable_vacuous_guard {
+  label "Vacuous unsigned guard (public_calibration)"
+  input xs : Array<U64>[1..64]
+  output idx : U64
+  ensure idx < 0
+  budget steps <= 10 * len(xs) + 10
+}

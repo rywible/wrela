@@ -1,0 +1,23 @@
+{
+  "task_id": "publ_seq_03_bounded_clamped_fold",
+  "family": "stable_sequence_transforms",
+  "kind": "pure",
+  "expected_targets": [
+    "rv64im",
+    "wasm_int"
+  ],
+  "public_inputs": [
+    {
+      "input": []
+    },
+    {
+      "input": [
+        0,
+        5,
+        30,
+        55,
+        1054
+      ]
+    }
+  ]
+}

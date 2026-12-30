@@ -1,0 +1,16 @@
+# AU-S1 Threshold selection with sentinel fallback (tie=largest, op=<=, split=public_calibration)
+canonical
+pure s1_publ_sel_03_bounded_threshold_first_or_last(items : Seq<U64>[1..32], thresh : U64) -> U64 {
+  dom ((thresh <= 500) && forall (j in 0..len(items): (items[j] <= 500)));
+  accept iff true;
+  ensure if (exists (j in 0..len(items): (items[j] <= thresh))) then (((result < len(items)) && ((items[result] <= thresh) && forall (j in (result + 1)..len(items): (!(items[j] <= thresh)))))) else ((result == len(items)));
+  tie largest;
+}
+deploy {
+  checker_version 1;
+  target wasm_int;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 131072;
+  max_effects <= 0;
+  max_mem_bytes <= 2359296;
+  memory_mode private;
+}

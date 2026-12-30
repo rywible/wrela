@@ -1,0 +1,18 @@
+# Canonical stable order-preserving sequence filter (frame[0] = threshold, frame[1..] = items).
+# Public calibration anchor 2 (stable_sequence_transforms).
+
+canonical
+pure stable_filter(frame : Seq<U64>[1..33]) -> U64 {
+  dom true;
+  accept iff true;
+  ensure ((result == count (i in 1..len(frame): (frame[i] >= frame[0]))) && (result < len(frame)));
+  tie unique;
+}
+deploy {
+  checker_version 1;
+  target wasm_int;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 32768;
+  max_effects <= 0;
+  max_mem_bytes <= 2359296;
+  memory_mode private;
+}

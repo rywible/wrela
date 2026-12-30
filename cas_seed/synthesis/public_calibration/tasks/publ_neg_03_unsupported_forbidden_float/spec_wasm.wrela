@@ -1,0 +1,16 @@
+# AU-S1 Negative (unsupported): IEEE-754 float literal unconditionally forbidden by Tier 0A grammar
+canonical
+pure s1_publ_neg_03_unsupported_forbidden_float(a : U64) -> U64 {
+  dom true;
+  accept iff true;
+  ensure (result == 3.14);
+  tie smallest;
+}
+deploy {
+  checker_version 1;
+  target wasm_int;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 64;
+  max_effects <= 0;
+  max_mem_bytes <= 2359296;
+  memory_mode private;
+}

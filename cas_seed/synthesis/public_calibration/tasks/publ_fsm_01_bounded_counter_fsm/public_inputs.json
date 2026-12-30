@@ -1,0 +1,31 @@
+{
+  "task_id": "publ_fsm_01_bounded_counter_fsm",
+  "family": "bounded_state_machines",
+  "kind": "transition",
+  "expected_targets": [
+    "rv64im",
+    "wasm_int"
+  ],
+  "public_inputs": [
+    {
+      "state": [
+        0,
+        500
+      ],
+      "cmd": "inc",
+      "args": [
+        10
+      ]
+    },
+    {
+      "state": [
+        500,
+        500
+      ],
+      "cmd": "inc",
+      "args": [
+        1
+      ]
+    }
+  ]
+}

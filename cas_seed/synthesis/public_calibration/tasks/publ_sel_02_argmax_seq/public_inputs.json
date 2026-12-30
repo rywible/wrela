@@ -1,0 +1,24 @@
+{
+  "task_id": "publ_sel_02_argmax_seq",
+  "family": "selection_with_ties",
+  "kind": "pure",
+  "expected_targets": [
+    "rv64im",
+    "wasm_int"
+  ],
+  "public_inputs": [
+    {
+      "input": [
+        7,
+        3,
+        3,
+        9
+      ]
+    },
+    {
+      "input": [
+        42
+      ]
+    }
+  ]
+}

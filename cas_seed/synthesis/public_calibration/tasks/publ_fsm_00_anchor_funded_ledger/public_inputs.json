@@ -1,0 +1,47 @@
+{
+  "task_id": "publ_fsm_00_anchor_funded_ledger",
+  "family": "bounded_state_machines",
+  "kind": "transition",
+  "expected_targets": [
+    "rv64im",
+    "wasm_int"
+  ],
+  "public_inputs": [
+    {
+      "state": [
+        1000,
+        500,
+        250,
+        100,
+        50,
+        50,
+        25,
+        25
+      ],
+      "cmd": "transfer",
+      "args": [
+        0,
+        1,
+        250
+      ]
+    },
+    {
+      "state": [
+        1000,
+        500,
+        250,
+        100,
+        50,
+        50,
+        25,
+        25
+      ],
+      "cmd": "transfer",
+      "args": [
+        7,
+        0,
+        50
+      ]
+    }
+  ]
+}

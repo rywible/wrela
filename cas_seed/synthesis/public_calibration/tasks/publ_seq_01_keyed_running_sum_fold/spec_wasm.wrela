@@ -1,0 +1,16 @@
+# AU-S1 Keyed running sum fold (keys<16, split=public_calibration)
+canonical
+pure s1_publ_seq_01_keyed_running_sum_fold(keys : Seq<U64>[0..32], deltas : Seq<U64>[0..32], query_key : U64, init_total : U64) -> U64 {
+  dom ((len(keys) == len(deltas)) && ((query_key < 16) && ((init_total <= 10000000) && (forall (i in 0..len(keys): (keys[i] < 16)) && forall (i in 0..len(deltas): (deltas[i] <= 1000))))));
+  accept iff true;
+  ensure (result == (init_total + sum (i in 0..len(keys): if ((keys[i] == query_key)) then (deltas[i]) else (0))));
+  tie unique;
+}
+deploy {
+  checker_version 1;
+  target wasm_int;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 131072;
+  max_effects <= 0;
+  max_mem_bytes <= 2359296;
+  memory_mode private;
+}

@@ -1,0 +1,34 @@
+{
+  "task_id": "publ_seq_00_anchor_stable_filter",
+  "family": "stable_sequence_transforms",
+  "kind": "pure",
+  "expected_targets": [
+    "rv64im",
+    "wasm_int"
+  ],
+  "public_inputs": [
+    {
+      "input": [
+        10,
+        5,
+        10,
+        20,
+        3,
+        10
+      ]
+    },
+    {
+      "input": [
+        100
+      ]
+    },
+    {
+      "input": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ]
+}
