@@ -1,0 +1,82 @@
+{
+  "schema_version": "wrela.au.research_governance.v1",
+  "baseline_gate": "G4",
+  "foundation_qualification_with_research_disabled": {
+    "required": true,
+    "f5_gate_package": "AU-X6",
+    "f5_research_dependency_count": 0,
+    "verified_by": "scripts/au_dag_check.py (f5_zero_research_dependency) and scripts/au_verify_f0.py (--research-disabled)",
+    "statement": "Foundation gates F0 through F5 (28 packages) qualify completely with mining, automatic synthesis, proof distillation, RSI, and Hub absent/disabled. A negative research experiment NEVER blocks F5 or production serving."
+  },
+  "protected_capacity_split": {
+    "unit": "engineering_capacity_percent",
+    "is_production_cpu_quota": false,
+    "allocations": {
+      "foundation_and_formal_work_pct": 50,
+      "synthesis_proof_discovery_and_rsi_experiments_pct": 30,
+      "independent_measurement_and_evaluation_pct": 10,
+      "integration_operations_and_dx_pct": 10
+    },
+    "reallocation_policy": "Any shift away from 50/30/10/10 requires recording reason, approving owner, duration, and replacement slot at the next gate review. Never borrow serving headroom or weaken isolation."
+  },
+  "dataset_and_evaluator_separation": {
+    "evaluator_isolation_rules": [
+      "S1/S3 independent synthesis evaluator MUST NOT author S2 producers or expose sealed holdout splits/reference scorers to producer code.",
+      "L6, X5, and Y4 transfer panels MUST use disjoint fresh task families and seeds; exposed panels retire immediately to public regression suites.",
+      "No sealed task, answer, or private production transcript may enter producer inputs, training corpora, telemetry exports, or .cas/.",
+      "An evaluator candidate is graded strictly by the prior independent reference evaluator, never by itself.",
+      "Negative and null experiment results are valid experiment completions and MUST be published alongside wins; they cannot satisfy positive R1-R4 capability gates."
+    ],
+    "verified_vs_experimental_storage_split": {
+      "verified_store": ".cas/ (immutable 6-kernel verified realizations, proved lemmas, bounds, transfer procedures only)",
+      "experimental_store": "Owner-scoped operational storage strictly outside .cas/ (search queues, failed proofs, profiles, hypotheses, holdouts, models)",
+      "promotion_rule": "Deleting the entire experimental store or approximate index MUST lose zero verified artifacts and NEVER alter admission validity."
+    }
+  },
+  "numeric_research_compute_reservation": {
+    "host_class": "m7i.8xlarge (wrela-aws-heavy, 32 vCPUs / 16 physical cores / 123 GiB RAM)",
+    "guarded_rss_ceiling_gib": 10.0,
+    "max_concurrent_guarded_jobs_default": 3,
+    "calibration_source": "docs/unification/baseline_g4.json#throughput_calibration",
+    "weekly_research_compute_reservation_vcpu_hours": 320.0,
+    "monthly_external_spend_ceiling_usd": 500.0,
+    "initial_campaign_ceilings": {
+      "scaling_panel_p1_r3": {
+        "cells": 45,
+        "wall_time_ceiling_hours": 12.0,
+        "compute_ceiling_vcpu_hours": 120.0,
+        "retry_reserve_pct": 15
+      },
+      "blind_synthesis_s3_r1": {
+        "cells": 186,
+        "wall_time_ceiling_hours": 16.0,
+        "compute_ceiling_vcpu_hours": 160.0,
+        "retry_reserve_pct": 15
+      },
+      "transfer_panels_l6_x5_y4": {
+        "cells": 108,
+        "wall_time_ceiling_hours": 18.0,
+        "compute_ceiling_vcpu_hours": 180.0,
+        "retry_reserve_pct": 20
+      },
+      "live_mining_soak_y2_r2": {
+        "cells": 1,
+        "indivisible_soak_hours": 24.0,
+        "wall_time_ceiling_hours": 28.0,
+        "compute_ceiling_vcpu_hours": 280.0,
+        "quiet_host_reservation_required": true,
+        "retry_reserve_pct": 10
+      }
+    },
+    "refinement_hook": "Initial envelopes from AU-00 AWS calibration are refinable in AU-P0 and AU-S1 pilot runs without blocking Foundation."
+  },
+  "intentionally_unfrozen_schemas_at_f0": {
+    "policy": "Per AU-00 ('Do not freeze final miner, graph, activation or rollout schemas'), F0 pins principles, ownership, and minimal vectors without prematurely freezing downstream implementation schemas.",
+    "deferred_to_owning_tracks": [
+      { "schema_area": "final_evidence_graph_schema", "owning_package": "AU-E1", "status": "intentionally_unfrozen_at_F0" },
+      { "schema_area": "final_activation_record_schema", "owning_package": "AU-H4 / AU-A3", "status": "intentionally_unfrozen_at_F0" },
+      { "schema_area": "final_miner_and_proposal_schema", "owning_package": "AU-O1 / AU-L1", "status": "intentionally_unfrozen_at_F0" },
+      { "schema_area": "final_rollout_and_mining_policy_schema", "owning_package": "AU-M1 / AU-M3", "status": "intentionally_unfrozen_at_F0" }
+    ]
+  }
+}

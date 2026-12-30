@@ -1,0 +1,639 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-00",
+  "gate": "F0",
+  "track": "00",
+  "owner": "integration_steward",
+  "status": "passed",
+  "base_sha": "f24b24e8f0365d79fe34fc38c4751f327b31177e40b8561a52e8bce71436624b",
+  "candidate_sha": "db36f14a3ab15e6dff04ca7e7eda15af8cc21f9690e7e33a73b108597f506d2d",
+  "branch": "t3/au-00-f0-baseline-complexity-ledger",
+  "timestamp_utc": "2026-12-30T01:59:34Z",
+  "depends_on": [
+    "G4"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    "scripts/au_complexity_ledger.py",
+    "scripts/au_baseline_inventory.py",
+    "scripts/au_build_g4_cas_fixture.py",
+    "scripts/au_dag_check.py",
+    "scripts/au_verify_f0.py",
+    "docs/unification/complexity_ledger_g4.json",
+    "docs/unification/baseline_g4.json",
+    "docs/unification/g4_cas_fixture_manifest.json",
+    "docs/unification/px_carryovers.json",
+    "docs/unification/vectors/minimal_vectors.json",
+    "docs/unification/ownership_locks.json",
+    "docs/unification/o3_proof_dag_schema.json",
+    "docs/unification/research_governance.json",
+    "docs/unification/F0_BASELINE.md",
+    ".audit/architectural-unification/au-00.json"
+  ],
+  "public_interfaces": [
+    {
+      "name": "complexity_ledger_g4",
+      "path": "docs/unification/complexity_ledger_g4.json",
+      "sha256": "f3aec7f93754747d6adfcadc55823cb2b972e0fb41a3e0c3fe3c3b86ee8b5f4e"
+    },
+    {
+      "name": "baseline_g4",
+      "path": "docs/unification/baseline_g4.json",
+      "sha256": "3462fd7e44e483f3148886c8dfa2da26a89e657162e3b12cb0d4169d31be0a54"
+    },
+    {
+      "name": "g4_cas_fixture_manifest",
+      "path": "docs/unification/g4_cas_fixture_manifest.json",
+      "sha256": "1f671aa4c08558ec962a4062d35c394f51eef081c2f66dc1b23375279b84c5de"
+    },
+    {
+      "name": "px_carryovers",
+      "path": "docs/unification/px_carryovers.json",
+      "sha256": "6974729e3dd7ceee5b1258f0939cce1a37c31bd59b749c58ee5c0a78057cc2ff"
+    },
+    {
+      "name": "minimal_vectors",
+      "path": "docs/unification/vectors/minimal_vectors.json",
+      "sha256": "28ecafb1fe2d7bdce33a1f5cfc1a6318142e25aad668d65baad9d0086102314f"
+    },
+    {
+      "name": "ownership_locks",
+      "path": "docs/unification/ownership_locks.json",
+      "sha256": "267f8b69f345418f46a5c3843358c3c531bf0b5655fb94944658f0b90fbc9373"
+    },
+    {
+      "name": "o3_proof_dag_schema",
+      "path": "docs/unification/o3_proof_dag_schema.json",
+      "sha256": "77b07d9cafc278921d721adee02d5bb2c8154f1264240d96b8ec87aa9a9ee991"
+    },
+    {
+      "name": "research_governance",
+      "path": "docs/unification/research_governance.json",
+      "sha256": "46e9fab7ad417eb31d283ce58c73ff3caea9716ea1621ab7426dfe1bb74a6a78"
+    },
+    {
+      "name": "f0_baseline_md",
+      "path": "docs/unification/F0_BASELINE.md",
+      "sha256": "d0f4d7813a6e630c49d1ded1bb16bf9a13f4dd0fb49682bf575003aec2abfcc2"
+    }
+  ],
+  "vector_digests": {
+    "complexity_ledger_g4": "f3aec7f93754747d6adfcadc55823cb2b972e0fb41a3e0c3fe3c3b86ee8b5f4e",
+    "baseline_g4": "3462fd7e44e483f3148886c8dfa2da26a89e657162e3b12cb0d4169d31be0a54",
+    "g4_cas_fixture_manifest": "1f671aa4c08558ec962a4062d35c394f51eef081c2f66dc1b23375279b84c5de",
+    "px_carryovers": "6974729e3dd7ceee5b1258f0939cce1a37c31bd59b749c58ee5c0a78057cc2ff",
+    "minimal_vectors": "28ecafb1fe2d7bdce33a1f5cfc1a6318142e25aad668d65baad9d0086102314f",
+    "ownership_locks": "267f8b69f345418f46a5c3843358c3c531bf0b5655fb94944658f0b90fbc9373",
+    "o3_proof_dag_schema": "77b07d9cafc278921d721adee02d5bb2c8154f1264240d96b8ec87aa9a9ee991",
+    "research_governance": "46e9fab7ad417eb31d283ce58c73ff3caea9716ea1621ab7426dfe1bb74a6a78",
+    "f0_baseline_md": "d0f4d7813a6e630c49d1ded1bb16bf9a13f4dd0fb49682bf575003aec2abfcc2"
+  },
+  "positive_fixtures": [
+    {
+      "id": "f0_dag_check",
+      "command": "python3 scripts/au_dag_check.py --json",
+      "expected": "exit_code=0",
+      "observed": "exit_code=0",
+      "passed": true
+    },
+    {
+      "id": "f0_dag_self_test",
+      "command": "python3 scripts/au_dag_check.py --self-test",
+      "expected": "exit_code=0",
+      "observed": "exit_code=0",
+      "passed": true
+    },
+    {
+      "id": "f0_complexity_ledger_check",
+      "command": "python3 scripts/au_complexity_ledger.py --check --json",
+      "expected": "exit_code=0",
+      "observed": "exit_code=0",
+      "passed": true
+    },
+    {
+      "id": "f0_complexity_ledger_self_test",
+      "command": "python3 scripts/au_complexity_ledger.py --self-test",
+      "expected": "exit_code=0",
+      "observed": "exit_code=0",
+      "passed": true
+    },
+    {
+      "id": "f0_baseline_inventory_verify",
+      "command": "python3 scripts/au_baseline_inventory.py --verify --json",
+      "expected": "exit_code=0",
+      "observed": "exit_code=0",
+      "passed": true
+    },
+    {
+      "id": "f0_tcb_boundaries_strict",
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "expected": "exit_code=0",
+      "observed": "exit_code=0",
+      "passed": true
+    },
+    {
+      "id": "f0_tcb_boundaries_self_test",
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "expected": "exit_code=0",
+      "observed": "exit_code=0",
+      "passed": true
+    },
+    {
+      "id": "f0_hub_handoff_verify",
+      "command": "python3 scripts/generate_hub_handoff.py --verify",
+      "expected": "exit_code=0",
+      "observed": "exit_code=0",
+      "passed": true
+    },
+    {
+      "id": "f0_o3_proof_dag_example_schema_valid",
+      "command": "validate docs/unification/o3_proof_dag_schema.json#illustrative_example",
+      "expected": "all required root/node/edge fields present with valid 64-hex digests",
+      "observed": "nodes=2, edges=1, dag_id=6a94118970aa0e74...",
+      "passed": true
+    },
+    {
+      "id": "vec_unchanged_tcb_identities",
+      "command": "target/release/wrela-admit kernel-id --root . --json",
+      "expected": "core_kernel_id=106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043, runtime_id=841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+      "observed": "core_kernel_id=106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043, runtime_id=841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+      "passed": true
+    },
+    {
+      "id": "edit_rule_1_comment_and_whitespace",
+      "command": "target/release/wrela check-spec <tmp>/min_u64_fmt.wrela --root . --json",
+      "expected": "BehaviorId equal AND DeployId equal",
+      "observed": "bid_eq=True, did_eq=True",
+      "passed": true
+    },
+    {
+      "id": "edit_rule_2_target_and_mem_deployment_only",
+      "command": "target/release/wrela check-spec smoke_add_u64.wrela vs smoke_add_u64_rv64.wrela --root . --json",
+      "expected": "BehaviorId equal AND DeployId distinct",
+      "observed": "bid=0e60593575629b93..., did_wasm=dc720e5c98bd... != did_rv64=d45019e251a6...",
+      "passed": true
+    },
+    {
+      "id": "edit_rule_3_step_budget_deployment_only",
+      "command": "target/release/wrela check-spec <tmp>/min_u64_budget48.wrela --root . --json",
+      "expected": "BehaviorId equal AND DeployId distinct",
+      "observed": "bid_eq=True, did_eq=False",
+      "passed": true
+    },
+    {
+      "id": "edit_rule_4_tie_policy_behavior_changing",
+      "command": "target/release/wrela check-spec <tmp>/min_u64_tie_any.wrela --root . --json",
+      "expected": "BehaviorId distinct AND DeployId distinct",
+      "observed": "bid_eq=False, did_eq=False",
+      "passed": true
+    },
+    {
+      "id": "edit_rule_5_domain_behavior_changing",
+      "command": "target/release/wrela check-spec <tmp>/min_u64_dom1000.wrela --root . --json",
+      "expected": "BehaviorId distinct AND DeployId distinct",
+      "observed": "bid_eq=False, did_eq=False",
+      "passed": true
+    },
+    {
+      "id": "vec_direct_submit_rv64_min_u64_no_miner",
+      "command": "target/release/wrela admit --spec cas_seed/canonical/min_u64/spec.wrela --bin cas_seed/canonical/min_u64/prog.bin --cost 0,3,0,0,0,2,0,0 --solution-lean cas_seed/canonical/min_u64/Solution.lean --promote --cas <tmp>/direct_cas --root . --json",
+      "expected": "6/6 sandboxed admission + 4/4 exact min(a,b) oracle parity",
+      "observed": "receipt=53efaefe25badb26..., 6/6 sandboxed, 4/4 oracle cases matched",
+      "passed": true
+    },
+    {
+      "id": "vec_direct_submit_wasm_add_u64_no_miner",
+      "command": "target/release/wrela admit --spec cas_seed/targets/wasm/smoke/smoke_add_u64.wrela --bin cas_seed/targets/wasm/smoke/smoke_add_u64.wasm --target wasm_int --cost 0,11,0,3,0,2,0,0 --challenge-lean cas_seed/targets/wasm/smoke/smoke_add_u64_challenge.lean --solution-lean cas_seed/targets/wasm/smoke/smoke_add_u64_solution.lean --cas <tmp>/direct_cas --root . --json",
+      "expected": "6/6 sandboxed wasm_int admission + 3/3 exact a+b oracle parity",
+      "observed": "receipt=291812d36c3d404a..., 6/6 sandboxed, 3/3 oracle cases matched",
+      "passed": true
+    },
+    {
+      "id": "vec_secret_auction_projection",
+      "command": "target/release/wrela run --spec specs/machines/secret_auction.wrela (5-step oracle + paired-run NI)",
+      "expected": "5/5 oracle replies [1,1,2,1,1], public final_state [2,1,250,2], paired-run losing-bid hiding exact",
+      "observed": "replies=[1, 1, 2, 1, 1], public_final=[2, 1, 250, 2], paired_run_ni_exact=True",
+      "passed": true
+    },
+    {
+      "id": "vec_serve_funded_ledger_allowed_effect",
+      "command": "target/release/wrela serve --spec specs/machines/funded_ledger.wrela --caps <tmp>/ledger_live/caps_allow.json --state-file <tmp>/ledger_live/allow_state.json --out-log <tmp>/ledger_live/allow_effects.ndjson --events <tmp>/ledger_live/events.ndjson --cas <tmp>/direct_cas --root . --json",
+      "expected": "accepted_events=1, effects_dispatched=1, final_state=[750, 1250, 1000, 1000]",
+      "observed": "accepted=1, effects=1, final_state=[750, 1250, 1000, 1000]",
+      "passed": true
+    },
+    {
+      "id": "vec_select_wasm_simd128_supported",
+      "command": "target/release/wrela select --behavior 0035554117d39b54e474a8f4bdfa9635669e7e9d9fbfd1c01995be73c4b384a0 --target wasm_simd128 --cas <tmp>/direct_cas --root . --json",
+      "expected": "6/6 sandboxed wasm_simd128 candidate selected (receipt=fa2dfb31118fde83...)",
+      "observed": "selected receipt=fa2dfb31118fde83..., isa_profile=wasm_simd128",
+      "passed": true
+    },
+    {
+      "id": "f0_g4_cas_fixture_verify_and_interrupted_restore",
+      "command": "python3 scripts/au_build_g4_cas_fixture.py --verify --test-interrupted-restore --json",
+      "expected": "exit_code=0",
+      "observed": "exit_code=0",
+      "passed": true
+    },
+    {
+      "id": "f0_foundation_qualifies_research_disabled",
+      "command": "python3 scripts/au_verify_f0.py --research-disabled",
+      "expected": "F0 passes with 0 research dependencies and clean isolated workspace",
+      "observed": "F5_packages=28 (0 research), .scratch absent, all live G4 vectors passed",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "dag_unavailable_prerequisite_blocked",
+      "expected_first_rejection_boundary": "dag_dispatch",
+      "observed_first_rejection_boundary": "dag_dispatch",
+      "rejected": true,
+      "diagnostic": "AU-X1 BLOCKED missing_direct_parents=['AU-R4', 'AU-T2', 'AU-T3']"
+    },
+    {
+      "id": "fail_interaction_capability_denied",
+      "expected_first_rejection_boundary": "interaction",
+      "observed_first_rejection_boundary": "interaction",
+      "rejected": true,
+      "diagnostic": "status=capability_denied denied_effect=transferred reason=effect port 'transferred' is not in allowed_effects"
+    },
+    {
+      "id": "fail_source_vacuous_spec",
+      "expected_first_rejection_boundary": "source",
+      "observed_first_rejection_boundary": "source",
+      "rejected": true,
+      "diagnostic": "error: spec check failed for cas_seed/cheats/vacuous_spec.wrela: dead or contradictory guard at 8:10: 'ensure' clause is trivially false"
+    },
+    {
+      "id": "fail_source_zero_budget",
+      "expected_first_rejection_boundary": "source",
+      "observed_first_rejection_boundary": "source",
+      "rejected": true,
+      "diagnostic": "error: spec check failed for cas_seed/cheats/zero_budget.wrela: invalid domain at 9:19: spec 'zero_budget_sum' step budget must be strictly positive at minimum size n=1"
+    },
+    {
+      "id": "fail_source_canonical_float_literal",
+      "expected_first_rejection_boundary": "source",
+      "observed_first_rejection_boundary": "source",
+      "rejected": true,
+      "diagnostic": "error: canonical lex error: invalid numeric literal or float rejected"
+    },
+    {
+      "id": "fail_admission_tampered_binary",
+      "expected_first_rejection_boundary": "admission",
+      "observed_first_rejection_boundary": "admission",
+      "rejected": true,
+      "diagnostic": "error: comparator rejected candidate (sandboxed=true, kernels=5/6, stage=Some(\"compare_statements\")): Challenge and solution theorem statement do not match: 'candidate_words_exact'"
+    },
+    {
+      "id": "fail_installation_unauthorized_official_stdlib",
+      "expected_first_rejection_boundary": "installation",
+      "observed_first_rejection_boundary": "installation",
+      "rejected": true,
+      "diagnostic": "error: UnauthorizedNamespace for 'std': official `std` / `std.*` namespace requires a trusted --official-policy and --official-publisher-key"
+    },
+    {
+      "id": "fail_activation_unsupported_simd_mandatory",
+      "expected_first_rejection_boundary": "activation",
+      "observed_first_rejection_boundary": "activation",
+      "rejected": true,
+      "diagnostic": "error: SelectionFailed for behavior 0035554117d39b54e474a8f4bdfa9635669e7e9d9fbfd1c01995be73c4b384a0: zero compatible verified candidates (e.g. host capability rejected: host missing required engine feature 'simd128') (1 candidate(s) rejected)"
+    },
+    {
+      "id": "fail_activation_unsupported_simd_missing_isa_feature",
+      "expected_first_rejection_boundary": "activation",
+      "observed_first_rejection_boundary": "activation",
+      "rejected": true,
+      "diagnostic": "error: SelectionFailed for behavior 0035554117d39b54e474a8f4bdfa9635669e7e9d9fbfd1c01995be73c4b384a0: zero compatible verified candidates (e.g. missing ISA feature: candidate requires engine feature 'simd128' not in host supported_features) (1 candidate(s) rejected)"
+    },
+    {
+      "id": "interrupted_restore_truncated_object_during_restore",
+      "expected_first_rejection_boundary": "recovery",
+      "observed_first_rejection_boundary": "recovery",
+      "rejected": true,
+      "diagnostic": "error: corrupt verified object <tmp>/cas_corrupt_obj/objects/9400371067e642852edc41dd375c7d70058fea5fefc2136148532ff3c0045491: expected 9400371067e642852edc41dd375c7d70058fea5fefc2136148532ff3c0045491, found a9d59fc146ebc98ebdac733a801b0bc803b6f2ff8dc14d3afd9d8e87b5d37125"
+    },
+    {
+      "id": "interrupted_restore_truncated_checksummed_head_during_restore",
+      "expected_first_rejection_boundary": "recovery",
+      "observed_first_rejection_boundary": "recovery",
+      "rejected": true,
+      "diagnostic": "error: corrupt head <tmp>/cas_corrupt_head/heads/candidates/1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de: JSON error at byte 4: unterminated JSON string"
+    },
+    {
+      "id": "interrupted_restore_missing_head_recovery_required_and_wrela_recover",
+      "expected_first_rejection_boundary": "recovery",
+      "observed_first_rejection_boundary": "recovery",
+      "rejected": true,
+      "diagnostic": "error: RecoveryRequired: missing candidate index head (behavior_id=1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de) [1 orphan(s)]"
+    },
+    {
+      "id": "interrupted_restore_truncated_receipt_and_stray_tmp_during_interrupted_write",
+      "expected_first_rejection_boundary": "recovery",
+      "observed_first_rejection_boundary": "recovery",
+      "rejected": true,
+      "diagnostic": "error: corrupt receipt <tmp>/cas_interrupted_write_receipt_and_tmp/receipts/11ff3347247e2353ba0f6917f54982685639f5921680696232b979037c92512d.json: JSON error at byte 24: expected string key in object"
+    }
+  ],
+  "commands": [
+    {
+      "command": "python3 scripts/au_dag_check.py --json",
+      "exit_code": 0,
+      "wall_seconds": 0.042,
+      "peak_rss_mib": 15.67
+    },
+    {
+      "command": "python3 scripts/au_dag_check.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 0.054,
+      "peak_rss_mib": 15.9
+    },
+    {
+      "command": "python3 scripts/au_dag_check.py --check-ready AU-X1 --completed AU-00,AU-R1 --json",
+      "exit_code": 2,
+      "wall_seconds": 0.042,
+      "peak_rss_mib": 15.49
+    },
+    {
+      "command": "python3 scripts/au_complexity_ledger.py --check --json",
+      "exit_code": 0,
+      "wall_seconds": 1.636,
+      "peak_rss_mib": 30.85
+    },
+    {
+      "command": "python3 scripts/au_complexity_ledger.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 27.854,
+      "peak_rss_mib": 34.51
+    },
+    {
+      "command": "python3 scripts/au_baseline_inventory.py --verify --json",
+      "exit_code": 0,
+      "wall_seconds": 0.662,
+      "peak_rss_mib": 26.85
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "exit_code": 0,
+      "wall_seconds": 2.421,
+      "peak_rss_mib": 89.87
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 2.027,
+      "peak_rss_mib": 38.29
+    },
+    {
+      "command": "python3 scripts/generate_hub_handoff.py --verify",
+      "exit_code": 0,
+      "wall_seconds": 0.089,
+      "peak_rss_mib": 21.9
+    },
+    {
+      "command": "target/release/wrela-admit kernel-id --root . --json",
+      "exit_code": 0,
+      "wall_seconds": 0.015,
+      "peak_rss_mib": 3.75
+    },
+    {
+      "command": "target/release/wrela admit --spec cas_seed/canonical/min_u64/spec.wrela --bin cas_seed/canonical/min_u64/prog.bin --cost 0,3,0,0,0,2,0,0 --solution-lean cas_seed/canonical/min_u64/Solution.lean --promote --cas <tmp>/direct_cas --root . --json",
+      "exit_code": 0,
+      "wall_seconds": 17.11,
+      "peak_rss_mib": 290.16
+    },
+    {
+      "command": "target/release/wrela admit --spec cas_seed/targets/wasm/smoke/smoke_add_u64.wrela --bin cas_seed/targets/wasm/smoke/smoke_add_u64.wasm --target wasm_int --cost 0,11,0,3,0,2,0,0 --challenge-lean cas_seed/targets/wasm/smoke/smoke_add_u64_challenge.lean --solution-lean cas_seed/targets/wasm/smoke/smoke_add_u64_solution.lean --cas <tmp>/direct_cas --root . --json",
+      "exit_code": 0,
+      "wall_seconds": 20.515,
+      "peak_rss_mib": 350.47
+    },
+    {
+      "command": "target/release/wrela admit-adapter --bin cas_seed/targets/wasm/adapter/frame_adapter.wasm --solution-lean cas_seed/targets/wasm/adapter/frame_adapter_solution.lean --cas <tmp>/direct_cas --root . --json",
+      "exit_code": 0,
+      "wall_seconds": 10.626,
+      "peak_rss_mib": 243.34
+    },
+    {
+      "command": "target/release/wrela admit --spec specs/machines/secret_auction.wrela --bin cas_seed/corpus_streams_auction/bins/secret_auction.bin --cost 0,1,0,0,40,0,1,0,0,20,0,1,0,0,6,0,1,0,0,0 --solution-lean cas_seed/corpus_streams_auction/SecretAuctionProof.lean --promote --cas <tmp>/direct_cas --root . --json",
+      "exit_code": 0,
+      "wall_seconds": 32.356,
+      "peak_rss_mib": 330.25
+    },
+    {
+      "command": "target/release/wrela admit --spec specs/machines/funded_ledger.wrela --bin cas_seed/corpus_core/bins/funded_ledger.bin --cost 0,10,0,16,0,6,0,0 --solution-lean cas_seed/corpus_core/FundedLedgerProof.lean --promote --cas <tmp>/direct_cas --root . --json",
+      "exit_code": 0,
+      "wall_seconds": 24.034,
+      "peak_rss_mib": 317.89
+    },
+    {
+      "command": "target/release/wrela serve --spec specs/machines/funded_ledger.wrela --caps <tmp>/ledger_live/caps_allow.json --state-file <tmp>/ledger_live/allow_state.json --out-log <tmp>/ledger_live/allow_effects.ndjson --events <tmp>/ledger_live/events.ndjson --cas <tmp>/direct_cas --root . --json",
+      "exit_code": 0,
+      "wall_seconds": 0.079,
+      "peak_rss_mib": 5.54
+    },
+    {
+      "command": "target/release/wrela serve --spec specs/machines/funded_ledger.wrela --caps <tmp>/ledger_live/caps_deny.json --state-file <tmp>/ledger_live/deny_state.json --out-log <tmp>/ledger_live/deny_effects.ndjson --events <tmp>/ledger_live/events.ndjson --cas <tmp>/direct_cas --root . --json",
+      "exit_code": 0,
+      "wall_seconds": 0.049,
+      "peak_rss_mib": 5.69
+    },
+    {
+      "command": "target/release/wrela-admit install-prooflib --name WorkloadSpecs --source cas_seed/targets/wasm/simd_workloads/WorkloadSpecs.lean --cas <tmp>/direct_cas --root . --json",
+      "exit_code": 0,
+      "wall_seconds": 3.494,
+      "peak_rss_mib": 124.64
+    },
+    {
+      "command": "target/release/wrela-admit install-prooflib --name DotProductScalarFrameProof --source cas_seed/targets/wasm/simd_workloads/DotProductScalarFrameProof.lean --cas <tmp>/direct_cas --root . --json --append --expected-parent-record 018180bc702450ff933ec4a6da89ec5eeaa9b8be383d2e053ae33a491be57aa7",
+      "exit_code": 0,
+      "wall_seconds": 52.463,
+      "peak_rss_mib": 1273.48
+    },
+    {
+      "command": "target/release/wrela-admit install-prooflib --name DotProductSimdProof --source cas_seed/targets/wasm/simd_workloads/DotProductSimdProof.lean --cas <tmp>/direct_cas --root . --json --append --expected-parent-record f94121bcf7d2c1170806c39be846684764fc18a58c71082621459a653efb8195",
+      "exit_code": 0,
+      "wall_seconds": 88.687,
+      "peak_rss_mib": 1744.33
+    },
+    {
+      "command": "target/release/wrela admit --spec specs/targets/wasm/dot_product_u16_simd.wrela --bin cas_seed/targets/wasm/simd_workloads/dot_product_u16_simd.wasm --target wasm_simd128 --cost 17,34,2,2,1,7,1,0 --challenge-lean cas_seed/targets/wasm/simd_workloads/dot_product_u16_simd_challenge.lean --solution-lean cas_seed/targets/wasm/simd_workloads/dot_product_u16_simd_solution.lean --cas <tmp>/direct_cas --root . --json",
+      "exit_code": 0,
+      "wall_seconds": 80.489,
+      "peak_rss_mib": 1746.13
+    },
+    {
+      "command": "target/release/wrela select --behavior 0035554117d39b54e474a8f4bdfa9635669e7e9d9fbfd1c01995be73c4b384a0 --target wasm_simd128 --cas <tmp>/direct_cas --root . --json",
+      "exit_code": 0,
+      "wall_seconds": 0.018,
+      "peak_rss_mib": 4.28
+    },
+    {
+      "command": "[neg:fail_source_vacuous_spec] target/release/wrela check-spec cas_seed/cheats/vacuous_spec.wrela --root .",
+      "exit_code": 1,
+      "wall_seconds": 0.003,
+      "peak_rss_mib": 4.18
+    },
+    {
+      "command": "[neg:fail_source_zero_budget] target/release/wrela check-spec cas_seed/cheats/zero_budget.wrela --root .",
+      "exit_code": 1,
+      "wall_seconds": 0.002,
+      "peak_rss_mib": 4.29
+    },
+    {
+      "command": "[neg:fail_source_canonical_float_literal] target/release/wrela-admit verify-canonical --spec <tmp>/bad_float.wrela --behavior-tlv <tmp>/dummy_behavior.tlv --root .",
+      "exit_code": 1,
+      "wall_seconds": 0.002,
+      "peak_rss_mib": 3.13
+    },
+    {
+      "command": "[neg:fail_admission_tampered_binary] target/release/wrela admit --spec cas_seed/canonical/min_u64/spec.wrela --bin <tmp>/tampered_min.bin --cost 0,3,0,0,0,2,0,0 --solution-lean cas_seed/canonical/min_u64/Solution.lean --cas <tmp>/neg_cas --root .",
+      "exit_code": 1,
+      "wall_seconds": 16.3,
+      "peak_rss_mib": 272.19
+    },
+    {
+      "command": "[neg:fail_installation_unauthorized_official_stdlib] target/release/wrela stdlib install --from-dir stdlib --cas <tmp>/neg_cas --root .",
+      "exit_code": 1,
+      "wall_seconds": 0.029,
+      "peak_rss_mib": 4.2
+    },
+    {
+      "command": "[neg:fail_activation_unsupported_simd_mandatory] target/release/wrela select --behavior 0035554117d39b54e474a8f4bdfa9635669e7e9d9fbfd1c01995be73c4b384a0 --target wasm_simd128 --no-simd128 --cas <tmp>/direct_cas --root . --json",
+      "exit_code": 1,
+      "wall_seconds": 0.018,
+      "peak_rss_mib": 4.41
+    },
+    {
+      "command": "[neg:fail_activation_unsupported_simd_missing_isa_feature] target/release/wrela select --behavior 0035554117d39b54e474a8f4bdfa9635669e7e9d9fbfd1c01995be73c4b384a0 --target wasm_simd128 --supported-features \"\" --cas <tmp>/direct_cas --root . --json",
+      "exit_code": 1,
+      "wall_seconds": 0.015,
+      "peak_rss_mib": 4.42
+    },
+    {
+      "command": "python3 scripts/au_build_g4_cas_fixture.py --verify --test-interrupted-restore --json",
+      "exit_code": 0,
+      "wall_seconds": 125.194,
+      "peak_rss_mib": 350.46
+    }
+  ],
+  "proof_scope": {
+    "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+    "core_kernel_id_unchanged": true,
+    "runtime_id_unchanged": true,
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "notes": "AU-00 modifies zero Tier 0A, Tier 0B, or Tier 1 files. All live admissions executed through sandboxed 6/6 G4 comparator."
+  },
+  "complexity_delta": {
+    "tier_0a_rust_non_test_delta": 0,
+    "tier_0a_lean_defs_delta": 0,
+    "tier_0a_lean_theorems_delta": 0,
+    "tier_0b_lean_defs_delta": 0,
+    "tier_0b_lean_theorems_delta": 0,
+    "tier_1_rust_non_test_delta": 0,
+    "tier_1_recovery_edges_delta": 0,
+    "within_budget": true
+  },
+  "resource_samples": [
+    {
+      "command": "python3 scripts/au_complexity_ledger.py --check --json",
+      "wall_seconds": 1.636,
+      "peak_rss_mib": 30.85
+    },
+    {
+      "command": "python3 scripts/au_complexity_ledger.py --self-test",
+      "wall_seconds": 27.854,
+      "peak_rss_mib": 34.51
+    },
+    {
+      "command": "python3 scripts/au_baseline_inventory.py --verify --json",
+      "wall_seconds": 0.662,
+      "peak_rss_mib": 26.85
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "wall_seconds": 2.421,
+      "peak_rss_mib": 89.87
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "wall_seconds": 2.027,
+      "peak_rss_mib": 38.29
+    },
+    {
+      "command": "target/release/wrela admit --spec cas_seed/canonical/min_u64/spec.wrela --bin cas_seed/canonical/min_u64/prog.bin --cost 0,3,0,0,0,2,0,0 --solution-lean cas_seed/canonical/min_u64/Solution.lean --promote --cas <tmp>/direct_cas --root . --json",
+      "wall_seconds": 17.11,
+      "peak_rss_mib": 290.16
+    },
+    {
+      "command": "target/release/wrela admit --spec cas_seed/targets/wasm/smoke/smoke_add_u64.wrela --bin cas_seed/targets/wasm/smoke/smoke_add_u64.wasm --target wasm_int --cost 0,11,0,3,0,2,0,0 --challenge-lean cas_seed/targets/wasm/smoke/smoke_add_u64_challenge.lean --solution-lean cas_seed/targets/wasm/smoke/smoke_add_u64_solution.lean --cas <tmp>/direct_cas --root . --json",
+      "wall_seconds": 20.515,
+      "peak_rss_mib": 350.47
+    },
+    {
+      "command": "target/release/wrela admit-adapter --bin cas_seed/targets/wasm/adapter/frame_adapter.wasm --solution-lean cas_seed/targets/wasm/adapter/frame_adapter_solution.lean --cas <tmp>/direct_cas --root . --json",
+      "wall_seconds": 10.626,
+      "peak_rss_mib": 243.34
+    },
+    {
+      "command": "target/release/wrela admit --spec specs/machines/secret_auction.wrela --bin cas_seed/corpus_streams_auction/bins/secret_auction.bin --cost 0,1,0,0,40,0,1,0,0,20,0,1,0,0,6,0,1,0,0,0 --solution-lean cas_seed/corpus_streams_auction/SecretAuctionProof.lean --promote --cas <tmp>/direct_cas --root . --json",
+      "wall_seconds": 32.356,
+      "peak_rss_mib": 330.25
+    },
+    {
+      "command": "target/release/wrela admit --spec specs/machines/funded_ledger.wrela --bin cas_seed/corpus_core/bins/funded_ledger.bin --cost 0,10,0,16,0,6,0,0 --solution-lean cas_seed/corpus_core/FundedLedgerProof.lean --promote --cas <tmp>/direct_cas --root . --json",
+      "wall_seconds": 24.034,
+      "peak_rss_mib": 317.89
+    },
+    {
+      "command": "target/release/wrela-admit install-prooflib --name WorkloadSpecs --source cas_seed/targets/wasm/simd_workloads/WorkloadSpecs.lean --cas <tmp>/direct_cas --root . --json",
+      "wall_seconds": 3.494,
+      "peak_rss_mib": 124.64
+    },
+    {
+      "command": "target/release/wrela-admit install-prooflib --name DotProductScalarFrameProof --source cas_seed/targets/wasm/simd_workloads/DotProductScalarFrameProof.lean --cas <tmp>/direct_cas --root . --json --append --expected-parent-record 018180bc702450ff933ec4a6da89ec5eeaa9b8be383d2e053ae33a491be57aa7",
+      "wall_seconds": 52.463,
+      "peak_rss_mib": 1273.48
+    },
+    {
+      "command": "target/release/wrela-admit install-prooflib --name DotProductSimdProof --source cas_seed/targets/wasm/simd_workloads/DotProductSimdProof.lean --cas <tmp>/direct_cas --root . --json --append --expected-parent-record f94121bcf7d2c1170806c39be846684764fc18a58c71082621459a653efb8195",
+      "wall_seconds": 88.687,
+      "peak_rss_mib": 1744.33
+    },
+    {
+      "command": "target/release/wrela admit --spec specs/targets/wasm/dot_product_u16_simd.wrela --bin cas_seed/targets/wasm/simd_workloads/dot_product_u16_simd.wasm --target wasm_simd128 --cost 17,34,2,2,1,7,1,0 --challenge-lean cas_seed/targets/wasm/simd_workloads/dot_product_u16_simd_challenge.lean --solution-lean cas_seed/targets/wasm/simd_workloads/dot_product_u16_simd_solution.lean --cas <tmp>/direct_cas --root . --json",
+      "wall_seconds": 80.489,
+      "peak_rss_mib": 1746.13
+    },
+    {
+      "command": "[neg:fail_admission_tampered_binary] target/release/wrela admit --spec cas_seed/canonical/min_u64/spec.wrela --bin <tmp>/tampered_min.bin --cost 0,3,0,0,0,2,0,0 --solution-lean cas_seed/canonical/min_u64/Solution.lean --cas <tmp>/neg_cas --root .",
+      "wall_seconds": 16.3,
+      "peak_rss_mib": 272.19
+    },
+    {
+      "command": "python3 scripts/au_build_g4_cas_fixture.py --verify --test-interrupted-restore --json",
+      "wall_seconds": 125.194,
+      "peak_rss_mib": 350.46
+    }
+  ],
+  "unresolved_assumptions": [
+    "Inherited G4 runtime/external assumptions documented in docs/expansion/RELEASE_REPORT.md section 8.",
+    "WrelaTargets.Isa.WasmTarget still transitively imports WrelaCore.Isa.Rv64 along 15 paths (tracked for AU-T1/AU-X1).",
+    "Tier 0A and Tier 1 Rust LOC exceed target-architecture design targets (containment ceilings and reduction plan pinned in complexity_ledger_g4.json)."
+  ],
+  "host_context": {
+    "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_base_with_isolated_temp_cas"
+  }
+}

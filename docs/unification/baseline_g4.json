@@ -1,0 +1,2480 @@
+{
+  "schema_version": "wrela.au.baseline_g4.v1",
+  "release_gate": "G4",
+  "pinned_g4_commit": "762bef7",
+  "ingested_sources": [
+    "docs/expansion/RELEASE_REPORT.md",
+    "docs/expansion/hub_handoff.json",
+    "docs/expansion/corpus_inventory.json",
+    "docs/expansion/obligation_matrix.json",
+    "wrela/GRAMMAR.md",
+    "tcb/wrela-admit/src/kernel_id.rs",
+    "tcb/wrela-admit/src/cas/records.rs",
+    "tooling/wrela-cli/src/lib.rs",
+    "tooling/wrela-cli/src/cli.rs"
+  ],
+  "artifact_digests": {
+    "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+    "core_kernel_file_count": 51,
+    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+    "runtime_file_count": 13,
+    "registered_targets": [
+      {
+        "name": "rv64im",
+        "category": "application_target",
+        "target_arch": "rv64",
+        "isa_profile": "rv64im",
+        "mem_profile": "standard_64k",
+        "artifact_format": "rv64_raw_words",
+        "guest_abi": "rv64_flat_ram_64k",
+        "memory_mode": "private",
+        "max_code_bytes": 4080,
+        "max_mem_bytes": 65536,
+        "required_engine_features": [
+          "rv64im"
+        ],
+        "obs_model": "rv64_step_obs",
+        "cost_model": "rv64_4axis_cost",
+        "target_cone_roots": [],
+        "target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "target_cone_modules": [],
+        "target_cone_file_count": 0
+      },
+      {
+        "name": "rv64im_standard_16m",
+        "category": "application_target",
+        "target_arch": "rv64",
+        "isa_profile": "rv64im",
+        "mem_profile": "standard_16m",
+        "artifact_format": "rv64_raw_words",
+        "guest_abi": "rv64_flat_ram_16m",
+        "memory_mode": "private",
+        "max_code_bytes": 65536,
+        "max_mem_bytes": 16777216,
+        "required_engine_features": [
+          "rv64im"
+        ],
+        "obs_model": "rv64_step_obs",
+        "cost_model": "rv64_4axis_cost",
+        "target_cone_roots": [],
+        "target_id": "786d09c7ddee5986401abc011b18149130d0fed55971f09ea2bd46ac092ce41c",
+        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "target_cone_modules": [],
+        "target_cone_file_count": 0
+      },
+      {
+        "name": "rv64im_bulk_64m",
+        "category": "application_target",
+        "target_arch": "rv64",
+        "isa_profile": "rv64im",
+        "mem_profile": "bulk_64m",
+        "artifact_format": "rv64_raw_words",
+        "guest_abi": "rv64_flat_ram_64m",
+        "memory_mode": "private",
+        "max_code_bytes": 262144,
+        "max_mem_bytes": 67108864,
+        "required_engine_features": [
+          "rv64im"
+        ],
+        "obs_model": "rv64_step_obs",
+        "cost_model": "rv64_4axis_cost",
+        "target_cone_roots": [],
+        "target_id": "815f60913e86ac4c7e4dae28349c9be84e9e35e36d15eb4ee38eb7186c744e27",
+        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "target_cone_modules": [],
+        "target_cone_file_count": 0
+      },
+      {
+        "name": "wasm_int",
+        "category": "application_target",
+        "target_arch": "wasm32",
+        "isa_profile": "wasm_int",
+        "mem_profile": "wasm_standard",
+        "artifact_format": "wasm_module_bytes",
+        "guest_abi": "wasm_private_frame",
+        "memory_mode": "private",
+        "max_code_bytes": 1048576,
+        "max_mem_bytes": 2359296,
+        "required_engine_features": [],
+        "obs_model": "wasm_step_obs",
+        "cost_model": "wasm_5axis_cost",
+        "target_cone_roots": [
+          "WrelaTargets.Isa.WasmTarget"
+        ],
+        "target_id": "69d2e4cc367fae599e996d5de9670f8df90a4bc9e3f13b6088ced2451d716e57",
+        "target_cone_id": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215",
+        "target_cone_modules": [
+          "WrelaTargets.Isa.Wasm",
+          "WrelaTargets.Isa.WasmTarget"
+        ],
+        "target_cone_file_count": 2
+      },
+      {
+        "name": "wasm_frame_adapter",
+        "category": "restricted_host_adapter",
+        "target_arch": "wasm32",
+        "isa_profile": "wasm_frame_adapter",
+        "mem_profile": "wasm_standard",
+        "artifact_format": "wasm_module_bytes",
+        "guest_abi": "wasm_frame_adapter_transport",
+        "memory_mode": "private",
+        "max_code_bytes": 65536,
+        "max_mem_bytes": 2359296,
+        "required_engine_features": [
+          "wasmtime_preload"
+        ],
+        "obs_model": "wasm_adapter_transport",
+        "cost_model": "wasm_adapter_fixed",
+        "target_cone_roots": [
+          "WrelaTargets.Isa.WasmTarget"
+        ],
+        "target_id": "d5f9abf275c2e00b586bb8da94e7828a78fdb610a105ce89dbf6489f9105579e",
+        "target_cone_id": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215",
+        "target_cone_modules": [
+          "WrelaTargets.Isa.Wasm",
+          "WrelaTargets.Isa.WasmTarget"
+        ],
+        "target_cone_file_count": 2
+      },
+      {
+        "name": "wasm_simd128",
+        "category": "application_target",
+        "target_arch": "wasm32",
+        "isa_profile": "wasm_simd128",
+        "mem_profile": "wasm_standard",
+        "artifact_format": "wasm_module_bytes",
+        "guest_abi": "wasm_private_frame",
+        "memory_mode": "private",
+        "max_code_bytes": 1048576,
+        "max_mem_bytes": 2359296,
+        "required_engine_features": [
+          "simd128"
+        ],
+        "obs_model": "wasm_simd_step_obs",
+        "cost_model": "wasm_simd_6axis_cost",
+        "target_cone_roots": [
+          "WrelaTargets.Isa.WasmSimdTarget"
+        ],
+        "target_id": "40cfb36a3772b1dee456bf69de7c9b9bf99882f0641132fa02e3b68ff26331ed",
+        "target_cone_id": "1bcb1ebe2cc05e82e956c4ec8fcb676a70264a24da482b63788d562121536795",
+        "target_cone_modules": [
+          "WrelaTargets.Isa.Wasm",
+          "WrelaTargets.Isa.WasmSeqTarget",
+          "WrelaTargets.Isa.WasmSimd",
+          "WrelaTargets.Isa.WasmSimdTarget",
+          "WrelaTargets.Isa.WasmTarget"
+        ],
+        "target_cone_file_count": 5
+      },
+      {
+        "name": "wasm_shared_regions",
+        "category": "application_target",
+        "target_arch": "wasm32",
+        "isa_profile": "wasm_shared_regions",
+        "mem_profile": "wasm_shared_64m",
+        "artifact_format": "wasm_module_bytes",
+        "guest_abi": "wasm_shared_regions",
+        "memory_mode": "shared_regions",
+        "max_code_bytes": 1048576,
+        "max_mem_bytes": 67108864,
+        "required_engine_features": [
+          "shared_regions"
+        ],
+        "obs_model": "wasm_shared_regions_obs",
+        "cost_model": "wasm_shared_regions_6axis_cost",
+        "target_cone_roots": [
+          "WrelaTargets.Isa.WasmSharedRegionsTarget"
+        ],
+        "target_id": "16e55767ac015c59b9eba9677f8369dc681a875494646816a3336662d41c761b",
+        "target_cone_id": "b47adf6ae76085ba8c9ed23638ddc260a4348ab7c8db3256375eaa85c7268cce",
+        "target_cone_modules": [
+          "WrelaTargets.Isa.Wasm",
+          "WrelaTargets.Isa.WasmSeqTarget",
+          "WrelaTargets.Isa.WasmSharedRegions",
+          "WrelaTargets.Isa.WasmSharedRegionsTarget",
+          "WrelaTargets.Isa.WasmSimd",
+          "WrelaTargets.Isa.WasmSimdTarget",
+          "WrelaTargets.Isa.WasmTarget"
+        ],
+        "target_cone_file_count": 7
+      },
+      {
+        "name": "wasm_shared_regions_simd128",
+        "category": "application_target",
+        "target_arch": "wasm32",
+        "isa_profile": "wasm_shared_regions_simd128",
+        "mem_profile": "wasm_shared_64m",
+        "artifact_format": "wasm_module_bytes",
+        "guest_abi": "wasm_shared_regions",
+        "memory_mode": "shared_regions",
+        "max_code_bytes": 1048576,
+        "max_mem_bytes": 67108864,
+        "required_engine_features": [
+          "shared_regions",
+          "simd128"
+        ],
+        "obs_model": "wasm_shared_regions_obs",
+        "cost_model": "wasm_shared_regions_6axis_cost",
+        "target_cone_roots": [
+          "WrelaTargets.Isa.WasmSharedRegionsTarget"
+        ],
+        "target_id": "8e96511b345d02a8fa6d54c369c2450cff165910658c729ad738377f80eaa83b",
+        "target_cone_id": "b47adf6ae76085ba8c9ed23638ddc260a4348ab7c8db3256375eaa85c7268cce",
+        "target_cone_modules": [
+          "WrelaTargets.Isa.Wasm",
+          "WrelaTargets.Isa.WasmSeqTarget",
+          "WrelaTargets.Isa.WasmSharedRegions",
+          "WrelaTargets.Isa.WasmSharedRegionsTarget",
+          "WrelaTargets.Isa.WasmSimd",
+          "WrelaTargets.Isa.WasmSimdTarget",
+          "WrelaTargets.Isa.WasmTarget"
+        ],
+        "target_cone_file_count": 7
+      }
+    ],
+    "official_stdlib_surface": {
+      "manifest": {
+        "path": "stdlib/manifest.json",
+        "sha256": "ad835b22acb657a691f2342ec15be081cb1b12861339b1ed2d526a739c92a3a5",
+        "bytes": 1143
+      },
+      "packages": [
+        {
+          "path": "stdlib/physics.wrela",
+          "sha256": "5ca08633f0950f676b691d32e320054321417dfcdd85810a42e3ebce19ee004e",
+          "bytes": 4532
+        },
+        {
+          "path": "stdlib/postgres.wrela",
+          "sha256": "1d191dbd47393e9f7ca2e35a8b49df4fb61820049a9d19fbd0ce50c918e09f28",
+          "bytes": 4361
+        },
+        {
+          "path": "stdlib/rabbitmq.wrela",
+          "sha256": "1b98950d7caadb492773450b6020ffab45c4bc7c1ed2aeb1bd8db8c0fd3c06ec",
+          "bytes": 3535
+        },
+        {
+          "path": "stdlib/std.wrela",
+          "sha256": "55045f43c129127799ffe3e42a30227655cb309197af7c1368df944dc7dff4b7",
+          "bytes": 752
+        },
+        {
+          "path": "stdlib/time.wrela",
+          "sha256": "209469b0780c7dc86ab5a784ba73e120a9a42a32d99dc8a65c422c617dcf8801",
+          "bytes": 7845
+        },
+        {
+          "path": "stdlib/utf8.wrela",
+          "sha256": "2b12a418b6a429cd4acb771991df124b10569bdba4b13501e5d722361c568fe6",
+          "bytes": 1671
+        }
+      ],
+      "ownership_boundary": "Curated stdlib packages carry SpecStdlibManifest semantic digests pinned into BehaviorId (wrela.behavior) and are separated from open prooflib modules."
+    },
+    "shared_regions_matrix_variants": [
+      "ref_scalar",
+      "priv_simd_worker",
+      "priv_split_join",
+      "l3_scalar",
+      "l3_simd"
+    ]
+  },
+  "actual_proof_bounds": {
+    "canonical_grammar_caps": {
+      "CANON_TLV_VERSION": 1,
+      "CANON_CHECKER_VERSION": 1,
+      "CANON_MAX_BYTES": 262144,
+      "CANON_MAX_DEPTH": 64,
+      "CANON_MAX_IDENT_LEN": 128,
+      "CANON_MAX_STR_LEN": 4096,
+      "CANON_MAX_LIST_LEN": 1024,
+      "CANON_MAX_EFFECTS_PER_STEP": 64
+    },
+    "target_profile_bounds": [
+      {
+        "target": "rv64im",
+        "max_code_bytes": 4080,
+        "max_mem_bytes": 65536,
+        "memory_mode": "private",
+        "cost_model": "rv64_4axis_cost",
+        "obs_model": "rv64_step_obs"
+      },
+      {
+        "target": "rv64im_standard_16m",
+        "max_code_bytes": 65536,
+        "max_mem_bytes": 16777216,
+        "memory_mode": "private",
+        "cost_model": "rv64_4axis_cost",
+        "obs_model": "rv64_step_obs"
+      },
+      {
+        "target": "rv64im_bulk_64m",
+        "max_code_bytes": 262144,
+        "max_mem_bytes": 67108864,
+        "memory_mode": "private",
+        "cost_model": "rv64_4axis_cost",
+        "obs_model": "rv64_step_obs"
+      },
+      {
+        "target": "wasm_int",
+        "max_code_bytes": 1048576,
+        "max_mem_bytes": 2359296,
+        "memory_mode": "private",
+        "cost_model": "wasm_5axis_cost",
+        "obs_model": "wasm_step_obs"
+      },
+      {
+        "target": "wasm_frame_adapter",
+        "max_code_bytes": 65536,
+        "max_mem_bytes": 2359296,
+        "memory_mode": "private",
+        "cost_model": "wasm_adapter_fixed",
+        "obs_model": "wasm_adapter_transport"
+      },
+      {
+        "target": "wasm_simd128",
+        "max_code_bytes": 1048576,
+        "max_mem_bytes": 2359296,
+        "memory_mode": "private",
+        "cost_model": "wasm_simd_6axis_cost",
+        "obs_model": "wasm_simd_step_obs"
+      },
+      {
+        "target": "wasm_shared_regions",
+        "max_code_bytes": 1048576,
+        "max_mem_bytes": 67108864,
+        "memory_mode": "shared_regions",
+        "cost_model": "wasm_shared_regions_6axis_cost",
+        "obs_model": "wasm_shared_regions_obs"
+      },
+      {
+        "target": "wasm_shared_regions_simd128",
+        "max_code_bytes": 1048576,
+        "max_mem_bytes": 67108864,
+        "memory_mode": "shared_regions",
+        "cost_model": "wasm_shared_regions_6axis_cost",
+        "obs_model": "wasm_shared_regions_obs"
+      }
+    ],
+    "corpus_14_target_bounds": [
+      {
+        "name": "rle_impossible_1024_512",
+        "status": "refuted",
+        "spec_path": "specs/algorithms/rle_impossible_1024_512.wrela",
+        "source_sha256": "47d5571859a2909a64e75f3669dcd819d5968e022c6fdcbb1f83727399982d03",
+        "behavior_id": "8b43c614ee8a910ea6936d93379ef059ea108a0bc70917189bddba0122c5d66b",
+        "deploy_id": "45714ea079eae6107ae2b7b87a73491111b96ff6626a2df134edf05fc05e01cc",
+        "digest_source": "live_wrela_check_spec",
+        "actual_bounds": "input len in 0..=1024 bytes, output cap <= 512 bytes (provably impossible for 513-byte alternating input)",
+        "evidence_scope": "6-kernel sandboxed impossibility refutation (`SpecImpossibleRv64`) + live binary admission rejection"
+      },
+      {
+        "name": "rle_exact_511",
+        "status": "admitted",
+        "spec_path": "specs/algorithms/rle_exact_511.wrela",
+        "source_sha256": "838c4e1b723bc726c429e5492e392e2c03f650aa72b93cc0b0db81c22a8ee84a",
+        "behavior_id": "eaea1ef12d31eb3bb0450b8393b48efc1f657203ffc2321520f0a4ab9e03c77c",
+        "deploy_id": "372fefe5548fcc79ab5342d4119219d5cc87ce07e2c886870baf6992cf31dfa9",
+        "digest_source": "live_wrela_check_spec",
+        "actual_bounds": "input len in 0..=511 bytes, max 511 runs (run_len <= 255), step budget 18*n + 48, 8192B private mem",
+        "evidence_scope": "6-kernel RV64IM TotalCorrectRv64 + WithinBudgetRv64 + NonVacuous + exact roundtrip inverse decoder"
+      },
+      {
+        "name": "rle_corrected_1024",
+        "status": "admitted",
+        "spec_path": "specs/algorithms/rle_corrected_1024.wrela",
+        "source_sha256": "93711f5ea30143ada4722311b657509b880086d9cde0b7596aa1614c391b17f5",
+        "behavior_id": "d6d4d33abded05022a395f4dbfe271ef7e7923a26683dd1f0026d095689c8adc",
+        "deploy_id": "3c86de8b7a8c6cdeed71d55be3edda36d7d450e7abbb2d066b14de378a81ecff",
+        "digest_source": "live_wrela_check_spec",
+        "actual_bounds": "input len in 0..=1024 bytes, max 1024 packed 2B runs (2048B output), step budget 18*n + 48, 8192B private mem",
+        "evidence_scope": "6-kernel RV64IM TotalCorrectRv64 + WithinBudgetRv64 + NonVacuous + exact roundtrip inverse decoder"
+      },
+      {
+        "name": "bytes_filter",
+        "status": "admitted",
+        "spec_path": "specs/algorithms/bytes_filter.wrela",
+        "source_sha256": "0c64a43be288103e585e62e0b4815dd5466f93f964eea940dad3827574d9c3ef",
+        "behavior_id": "f72b20b20c6065eaf239b0deb4bc69ffb74de85342c3ac79bae32264a653a7d9",
+        "deploy_id": "ee8f27c3ac89d233910ca0a954b5153d300c1198213a501a28464f4b971e4f8d",
+        "digest_source": "live_wrela_check_spec",
+        "actual_bounds": "input len in 0..=1024 bytes, threshold in 0..=255, step budget 12*n + 32, 8192B private mem",
+        "evidence_scope": "6-kernel RV64IM TotalCorrectRv64 + WithinBudgetRv64 + NonVacuous + order-preserving filter soundness"
+      },
+      {
+        "name": "canonical_utf8",
+        "status": "admitted",
+        "spec_path": "specs/algorithms/canonical_utf8.wrela",
+        "source_sha256": "1ae2d47f304b78f5e1b54a632a1c763c8dc85f48dae23f26a49e2af0c24f7310",
+        "behavior_id": "c3cbb2763344455645a0b0ae64ffdab3012b0e35c3fd9fbee957939fb455b04a",
+        "deploy_id": "1d17a5dacdef9c1687e1404f7044d093d66a3008601023a09e94c4549643d5a1",
+        "digest_source": "live_wrela_check_spec",
+        "actual_bounds": "input len in 0..=1024 bytes, RFC 3629 canonical UTF-8, step budget 36*n + 64, 8192B private mem",
+        "evidence_scope": "6-kernel RV64IM TotalCorrectRv64 + WithinBudgetRv64 + NonVacuous; rejects overlongs, UTF-16 surrogates, OOR > U+10FFFF, truncation"
+      },
+      {
+        "name": "bounded_tree_fold",
+        "status": "admitted",
+        "spec_path": "specs/algorithms/bounded_tree_fold.wrela",
+        "source_sha256": "0fd0d1d6f14eeab0d788a569520071ef7f306b033334601cf3c6a6b3db52b7d2",
+        "behavior_id": "427a40c88b57f89336b4e2c91787346dab26ae137cafa9a65343f849d085fa36",
+        "deploy_id": "a367e822fea189c8a7e06f8c19dde5b949559ba5841ceff57c1186ec66f067fc",
+        "digest_source": "live_wrela_check_spec",
+        "actual_bounds": "preorder rose tree len in 0..=64 nodes, value <= 10^9, step budget 16*n + 48, 4096B private mem",
+        "evidence_scope": "6-kernel RV64IM TotalCorrectRv64 + WithinBudgetRv64 + NonVacuous; rejects empty len=0, truncated, and trailing nodes"
+      },
+      {
+        "name": "map_256",
+        "status": "admitted",
+        "spec_path": "specs/algorithms/map_256.wrela",
+        "source_sha256": "113219f2c80499160f6513e11df0c495a28366f1b3196a8796bcac3e5aa12ee8",
+        "behavior_id": "c70de38471fc49ef4b9147fb783147297bbbf9b7f6899b18652f0bbf7a42a7d9",
+        "deploy_id": "432d60d20680c77b2a9d69684c97afc9d4e29cdf79b0df1ea25ec35e9819d40e",
+        "digest_source": "live_wrela_check_spec",
+        "actual_bounds": "sorted key-value map cap 256 entries, step budget 32*n + 128, 8192B private mem",
+        "evidence_scope": "6-kernel RV64IM TotalCorrectRv64 + WithinBudgetRv64 + NonVacuous; full OUT_BASE sorted layout proof & capacity-257 rejection"
+      },
+      {
+        "name": "keyed_running_sum",
+        "status": "admitted",
+        "spec_path": "specs/streams/keyed_running_sum.wrela",
+        "source_sha256": "1270b9d85f245d77093206fde545cfaf4daa0f73d0a7a93ed2065324ccd73ca7",
+        "behavior_id": "a3f4ab1331d8e72fd2a74bd490a4d6355a1431243902e4a6abccc786aa7ba65f",
+        "deploy_id": "9ec27f64cd2664d5dc184f222b2bf9c89ac8f011a3f6bb6f6d00e5d70484edb5",
+        "digest_source": "live_wrela_check_spec",
+        "actual_bounds": "batch len in 0..=64, 4 keys (0..3), delta <= 10^6, step budget 16*n + 32, 4096B private mem",
+        "evidence_scope": "6-kernel RV64IM TotalCorrectRv64 + WithinBudgetRv64 + NonVacuous + incremental == closed-form prefix equivalence"
+      },
+      {
+        "name": "finite_dist_fair_bits",
+        "status": "admitted",
+        "spec_path": "specs/algorithms/finite_dist_fair_bits.wrela",
+        "source_sha256": "6751ba8ecf7f3b34edf87d5008fda3017a014bbafd7180ab24f169b7b69125a7",
+        "behavior_id": "d634649170f23ce991995dc4b7ff2e673892866f7f7da7c3ad318d6b9d2e14eb",
+        "deploy_id": "390f83fa586816014c2fa0f91058364a4afe9e49b92f829228d2fed2514edc67",
+        "digest_source": "live_wrela_check_spec",
+        "actual_bounds": "2 fair-bit inputs (b0,b1 in {0,1}), exact pushforward {0:1/4, 1:1/4, 2:1/2}, step budget 24, 4096B private mem",
+        "evidence_scope": "6-kernel RV64IM TotalCorrectRv64 + WithinBudgetRv64 + NonVacuous + exact pushforward measure + wrong-weights/uniform-thirds/approx refutations"
+      },
+      {
+        "name": "seq_counter",
+        "status": "admitted",
+        "spec_path": "specs/machines/seq_counter.wrela",
+        "source_sha256": "ee7562f09e6ed2a91df977659c5742148ea7388e69a5d39c07fffa319b3a1b67",
+        "behavior_id": "464b97d8c2b2d870769a20be87de653d628748b5c6cb89d307e4cfd049ebb9e3",
+        "deploy_id": "4a03004f632623ec67b020b537409d2ebf625e506658dfb3e5823150e8079c83",
+        "digest_source": "live_wrela_check_spec",
+        "actual_bounds": "sequential counter value <= max_value (1000000), step_count <= 1000000, max_effects 1, step budget 64, 4096B private mem",
+        "evidence_scope": "6-kernel RV64IM TotalCorrectRv64 + WithinBudgetRv64 + NonVacuous; explicit sequential scope (monotone value, closed-frame max_value, reject-preserves-state)"
+      },
+      {
+        "name": "secret_auction",
+        "status": "admitted",
+        "spec_path": "specs/machines/secret_auction.wrela",
+        "source_sha256": "dc4475ebc883a61bb0a39022f2a864e47900eba9c7a22c4a794e3a1b3597a0e1",
+        "behavior_id": "46c8873a0137dbb4c275f67c1f3727b63744def2053ae79b2d2d14e192cffecd",
+        "deploy_id": "b67cebda68dd59959d493a1b3d01ac50b90ac068c3abf18ea92ca7f95451c74e",
+        "digest_source": "live_wrela_check_spec",
+        "actual_bounds": "4 secret sealed-bid slots (bid <= 10^9), branchless close(), max_effects 1, step budget 512, 4096B private mem",
+        "evidence_scope": "6-kernel RV64IM TotalCorrectRv64 + WithinBudgetRv64 + NonVacuous + branchless DeclassifyingNI (pre-close zero leak, post-close losing bids hidden)"
+      },
+      {
+        "name": "search_argmin",
+        "status": "admitted",
+        "spec_path": "specs/algorithms/search_argmin_canon.wrela",
+        "source_sha256": "a73b3dcd323d59f6e0c4330d25aa366e79990f746001b0aaa3878350ab0ca0bd",
+        "behavior_id": "28a9b4df6e34cbf20e31daa230ee1f1fd456cb7b08e03992b763725dca4994eb",
+        "deploy_id": "8645d54013cf3880b9fe573c12e8bd23de8d93678019703619688fb4691a1c8b",
+        "digest_source": "live_wrela_check_spec",
+        "actual_bounds": "non-empty u64 sequence len in 1..=64, smallest-index tie-breaking, step budget 12*n + 32, 4096B private mem",
+        "evidence_scope": "6-kernel RV64IM TotalCorrectRv64 + WithinBudgetRv64 + NonVacuous (argmin optimality + strict earliest-index tie-breaking)"
+      },
+      {
+        "name": "funded_ledger",
+        "status": "admitted",
+        "spec_path": "specs/machines/funded_ledger.wrela",
+        "source_sha256": "1089fe90d61184ea67ab80cc938a60d639dba6f1fca6fd3433926f808013164b",
+        "behavior_id": "f0cdda017916084d7498622e8efa7e9fb6236e5184dde914fc8439a8af1735de",
+        "deploy_id": "157323c99ae6b0091d6f969bb3e01f6ab400fed0ef57df9fb783fddb8d4657e9",
+        "digest_source": "live_wrela_check_spec",
+        "actual_bounds": "4 funded accounts (init 1000 each, conserved sum 4000), max_effects 1, step budget 128, 4096B private mem",
+        "evidence_scope": "6-kernel RV64IM TotalCorrectRv64 + WithinBudgetRv64 + NonVacuous (strict conservation bal0+bal1+bal2+bal3=4000 + closed frame + self/zero/overdraft rejections)"
+      },
+      {
+        "name": "seats",
+        "status": "admitted",
+        "spec_path": "specs/machines/seats_bitset.wrela",
+        "source_sha256": "8bf45db05325fc76b574265a889e8bd6546f5f5cd67099079a9c1bcf7dc46ec7",
+        "behavior_id": "cd40097a2c7c90cb39940def93e0a2936b4bf1eb3fa35e15945b57265ceb3979",
+        "deploy_id": "03c137f7be8b159bc05e15bdfb180655f9abecaecd3bcdce8e34dc99627d2c9f",
+        "digest_source": "live_wrela_check_spec",
+        "actual_bounds": "64-seat bitset (cap=64), count == popcount(taken) <= 64, max_effects 1, step budget 12*n + 384, 4096B private mem",
+        "evidence_scope": "6-kernel RV64IM TotalCorrectRv64 + WithinBudgetRv64 + NonVacuous (smallest-free reserve tie-breaking, release bit clearing, empty/full bounds)"
+      }
+    ]
+  },
+  "trusted_imports": {
+    "lean_core_module_count": 18,
+    "lean_targets_module_count": 28,
+    "lean_import_graph": {
+      "WrelaCore.Constitution.Bridge": [
+        "WrelaCore.Core.RelationsAndOwnership",
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics"
+      ],
+      "WrelaCore.Constitution.Defaults": [
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics"
+      ],
+      "WrelaCore.Core.BoundedValues": [
+        "WrelaCore.Core.DataAndStreams",
+        "WrelaCore.Core.HyperProbReflect"
+      ],
+      "WrelaCore.Core.Canonical": [
+        "WrelaCore.Constitution.Bridge",
+        "WrelaCore.Core.BoundedValues",
+        "WrelaCore.Core.Refinement",
+        "WrelaCore.Core.RelationalContract",
+        "WrelaCore.Grammar",
+        "WrelaCore.Isa.Rv64"
+      ],
+      "WrelaCore.Core.DataAndStreams": [
+        "WrelaCore.Semantics"
+      ],
+      "WrelaCore.Core.ElaborationWitness": [
+        "WrelaCore.Core.Canonical",
+        "WrelaCore.Grammar"
+      ],
+      "WrelaCore.Core.HyperProbReflect": [
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics"
+      ],
+      "WrelaCore.Core.LeastFixedPoint": [
+        "WrelaCore.Core.BoundedValues"
+      ],
+      "WrelaCore.Core.Refinement": [
+        "WrelaCore.Core.HyperProbReflect",
+        "WrelaCore.Core.RelationalContract"
+      ],
+      "WrelaCore.Core.RelationalContract": [
+        "WrelaCore.Core.DataAndStreams",
+        "WrelaCore.Core.RelationsAndOwnership"
+      ],
+      "WrelaCore.Core.RelationsAndOwnership": [
+        "WrelaCore.Semantics"
+      ],
+      "WrelaCore.Core.ResidentDelta": [
+        "WrelaCore.Core.BoundedValues",
+        "WrelaCore.Core.Refinement",
+        "WrelaCore.Core.RelationalContract"
+      ],
+      "WrelaCore.Core.TracesAndDist": [
+        "WrelaCore.Core.BoundedValues",
+        "WrelaCore.Core.HyperProbReflect",
+        "WrelaCore.Core.Refinement",
+        "WrelaCore.Core.RelationalContract"
+      ],
+      "WrelaCore.Grammar": [
+        "WrelaCore.Isa.Rv64"
+      ],
+      "WrelaCore.Isa.Rv64": [],
+      "WrelaCore.Semantics": [],
+      "WrelaCore.TargetMachine": [
+        "WrelaCore.Constitution.Bridge",
+        "WrelaCore.Constitution.Defaults",
+        "WrelaCore.Core.Canonical",
+        "WrelaCore.Core.HyperProbReflect",
+        "WrelaCore.Core.Refinement",
+        "WrelaCore.Core.RelationalContract",
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics"
+      ],
+      "WrelaCore": [
+        "WrelaCore.Constitution.Bridge",
+        "WrelaCore.Constitution.Defaults",
+        "WrelaCore.Core.BoundedValues",
+        "WrelaCore.Core.Canonical",
+        "WrelaCore.Core.ElaborationWitness",
+        "WrelaCore.Core.LeastFixedPoint",
+        "WrelaCore.Core.Refinement",
+        "WrelaCore.Core.RelationalContract",
+        "WrelaCore.Core.ResidentDelta",
+        "WrelaCore.Core.TracesAndDist",
+        "WrelaCore.Grammar",
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics",
+        "WrelaCore.TargetMachine"
+      ],
+      "WrelaTargets.Devices.ITree": [
+        "WrelaTargets.Isa.Rv64Priv"
+      ],
+      "WrelaTargets.Devices.Nvme": [
+        "WrelaCore.Isa.Rv64"
+      ],
+      "WrelaTargets.Devices.Uart16550": [
+        "WrelaCore.Isa.Rv64"
+      ],
+      "WrelaTargets.Devices.VirtioBlk": [
+        "WrelaCore.Isa.Rv64"
+      ],
+      "WrelaTargets.Domains.ClockMonitor": [
+        "WrelaCore.Core.TracesAndDist"
+      ],
+      "WrelaTargets.Domains.ParallelPlan": [
+        "WrelaCore.Core.Refinement",
+        "WrelaCore.Core.RelationalContract",
+        "WrelaCore.Core.RelationsAndOwnership"
+      ],
+      "WrelaTargets.Domains.Physics": [
+        "WrelaCore.Core.DataAndStreams"
+      ],
+      "WrelaTargets.Domains.PhysicsBridge": [
+        "WrelaCore.Constitution.Bridge",
+        "WrelaTargets.Domains.Physics"
+      ],
+      "WrelaTargets.Domains.PopulationCrn": [
+        "WrelaCore.Semantics"
+      ],
+      "WrelaTargets.Domains.Reversible": [
+        "WrelaCore.Semantics"
+      ],
+      "WrelaTargets.Domains.SecHw": [
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics"
+      ],
+      "WrelaTargets.Domains.UC": [
+        "WrelaCore.Semantics"
+      ],
+      "WrelaTargets.Isa.CheriRv64": [
+        "WrelaCore.Isa.Rv64"
+      ],
+      "WrelaTargets.Isa.Dataflow": [
+        "WrelaCore.Isa.Rv64"
+      ],
+      "WrelaTargets.Isa.HybridOde": [
+        "WrelaCore.Semantics"
+      ],
+      "WrelaTargets.Isa.IsingPbit": [
+        "WrelaCore.Isa.Rv64",
+        "WrelaCore.Semantics"
+      ],
+      "WrelaTargets.Isa.Quantum": [
+        "WrelaCore.Semantics"
+      ],
+      "WrelaTargets.Isa.Rv64Priv": [
+        "WrelaCore.Isa.Rv64",
+        "WrelaTargets.Devices.Uart16550",
+        "WrelaTargets.Devices.VirtioBlk"
+      ],
+      "WrelaTargets.Isa.Rv64WeakMem": [
+        "WrelaCore.Isa.Rv64"
+      ],
+      "WrelaTargets.Isa.Simt": [
+        "WrelaCore.Isa.Rv64"
+      ],
+      "WrelaTargets.Isa.Spiking": [
+        "WrelaCore.Semantics"
+      ],
+      "WrelaTargets.Isa.Wasm": [],
+      "WrelaTargets.Isa.WasmSeqTarget": [
+        "WrelaCore.Core.Canonical",
+        "WrelaTargets.Isa.Wasm",
+        "WrelaTargets.Isa.WasmTarget"
+      ],
+      "WrelaTargets.Isa.WasmSharedRegions": [
+        "WrelaCore.Core.RelationsAndOwnership",
+        "WrelaTargets.Isa.Wasm",
+        "WrelaTargets.Isa.WasmSimd"
+      ],
+      "WrelaTargets.Isa.WasmSharedRegionsTarget": [
+        "WrelaCore.Core.Canonical",
+        "WrelaCore.TargetMachine",
+        "WrelaTargets.Isa.Wasm",
+        "WrelaTargets.Isa.WasmSeqTarget",
+        "WrelaTargets.Isa.WasmSharedRegions",
+        "WrelaTargets.Isa.WasmSimd",
+        "WrelaTargets.Isa.WasmSimdTarget",
+        "WrelaTargets.Isa.WasmTarget"
+      ],
+      "WrelaTargets.Isa.WasmSimd": [
+        "WrelaTargets.Isa.Wasm"
+      ],
+      "WrelaTargets.Isa.WasmSimdTarget": [
+        "WrelaCore.Core.Canonical",
+        "WrelaCore.TargetMachine",
+        "WrelaTargets.Isa.Wasm",
+        "WrelaTargets.Isa.WasmSeqTarget",
+        "WrelaTargets.Isa.WasmSimd",
+        "WrelaTargets.Isa.WasmTarget"
+      ],
+      "WrelaTargets.Isa.WasmTarget": [
+        "WrelaCore.Core.Canonical",
+        "WrelaCore.TargetMachine",
+        "WrelaTargets.Isa.Wasm"
+      ]
+    }
+  },
+  "cached_cone_inputs": {
+    "cache_env_var": "WRELA_TCB_OLEAN_CACHE_DIR",
+    "freshness_policy": "HMAC-SHA256 authenticated content manifest stored strictly outside .lake/; filesystem mtime is NEVER trusted.",
+    "authenticated_sidecars": [
+      ".olean",
+      ".olean.server",
+      ".olean.private",
+      ".ilean",
+      ".hash"
+    ],
+    "covered_cones": [
+      "WrelaCore (Tier 0A)",
+      "wasm_int (ad676458052d..., 2 files)",
+      "wasm_frame_adapter (ad676458052d..., 2 files)",
+      "wasm_simd128 (1bcb1ebe2cc0..., 5 files)",
+      "wasm_shared_regions (b47adf6ae760..., 7 files)",
+      "wasm_shared_regions_simd128 (b47adf6ae760..., 7 files)"
+    ]
+  },
+  "receipt_and_head_kinds": {
+    "source_file": "tcb/wrela-admit/src/cas/records.rs",
+    "receipt_schema_version": 1,
+    "install_record_schema_version": 1,
+    "receipt_kinds": [
+      {
+        "rust_variant": "AppAdmission",
+        "wire_value": "app_admission"
+      },
+      {
+        "rust_variant": "AdapterAdmission",
+        "wire_value": "adapter_admission"
+      },
+      {
+        "rust_variant": "RefutationAdmission",
+        "wire_value": "refutation_admission"
+      },
+      {
+        "rust_variant": "CheckerAdmission",
+        "wire_value": "checker_admission"
+      },
+      {
+        "rust_variant": "CompilerAdmission",
+        "wire_value": "compiler_admission"
+      },
+      {
+        "rust_variant": "SpecStdlibAdmission",
+        "wire_value": "spec_stdlib_admission"
+      },
+      {
+        "rust_variant": "ProoflibAdmission",
+        "wire_value": "prooflib_admission"
+      }
+    ],
+    "install_kinds": [
+      {
+        "rust_variant": "Candidates",
+        "wire_value": "candidate_index_head"
+      },
+      {
+        "rust_variant": "Archive",
+        "wire_value": "archive_head"
+      },
+      {
+        "rust_variant": "Refutation",
+        "wire_value": "refutation_head"
+      },
+      {
+        "rust_variant": "Checker",
+        "wire_value": "checker_head"
+      },
+      {
+        "rust_variant": "Adapter",
+        "wire_value": "adapter_head"
+      },
+      {
+        "rust_variant": "Compiler",
+        "wire_value": "compiler_head"
+      },
+      {
+        "rust_variant": "SpecStdlib",
+        "wire_value": "spec_stdlib_head"
+      },
+      {
+        "rust_variant": "Prooflib",
+        "wire_value": "prooflib_head"
+      }
+    ]
+  },
+  "activation_and_wal_schemas": {
+    "schema_constants": [
+      {
+        "file": "tcb/wrela-admit/src/cas/target.rs",
+        "const": "TARGET_ID_DOMAIN",
+        "value": "\"wrela.target\""
+      },
+      {
+        "file": "tcb/wrela-admit/src/cas/target.rs",
+        "const": "EXEC_PLAN_ID_DOMAIN",
+        "value": "\"wrela.exec_plan\""
+      },
+      {
+        "file": "tcb/wrela-admit/src/cas/target.rs",
+        "const": "RECEIPT_SCHEMA_KIND",
+        "value": "\"wrela.receipt\""
+      },
+      {
+        "file": "tcb/wrela-admit/src/cas/target.rs",
+        "const": "INSTALL_RECORD_SCHEMA_KIND",
+        "value": "\"wrela.install_record\""
+      },
+      {
+        "file": "tcb/wrela-admit/src/cas/target.rs",
+        "const": "CANDIDATE_INDEX_SCHEMA_KIND",
+        "value": "\"wrela.candidate_index\""
+      },
+      {
+        "file": "tcb/wrela-admit/src/cas/target.rs",
+        "const": "ARTIFACT_FORMAT_RV64_RAW_WORDS",
+        "value": "\"rv64_raw_words\""
+      },
+      {
+        "file": "tcb/wrela-admit/src/cas/target.rs",
+        "const": "ARTIFACT_FORMAT_WASM_MODULE_BYTES",
+        "value": "\"wasm_module_bytes\""
+      },
+      {
+        "file": "tcb/wrela-admit/src/cas/libraries.rs",
+        "const": "SPEC_STDLIB_MANIFEST_SCHEMA_KIND",
+        "value": "\"wrela.spec_stdlib_manifest\""
+      },
+      {
+        "file": "tcb/wrela-admit/src/cas/libraries.rs",
+        "const": "SPEC_STDLIB_MANIFEST_SCHEMA_VERSION",
+        "value": "1"
+      },
+      {
+        "file": "tcb/wrela-admit/src/cas/libraries.rs",
+        "const": "SPEC_STDLIB_SEMANTIC_DOMAIN",
+        "value": "\"wrela.spec_stdlib_semantic\""
+      },
+      {
+        "file": "tcb/wrela-admit/src/cas/libraries.rs",
+        "const": "SPEC_STDLIB_CLOSURE_DOMAIN",
+        "value": "\"wrela.spec_stdlib_closure\""
+      },
+      {
+        "file": "tcb/wrela-admit/src/cas/libraries.rs",
+        "const": "SPEC_STDLIB_OFFICIAL_AUTH_DOMAIN",
+        "value": "\"wrela.spec_stdlib_official_auth\""
+      },
+      {
+        "file": "tcb/wrela-admit/src/cas/libraries.rs",
+        "const": "PROOFLIB_MANIFEST_SCHEMA_KIND",
+        "value": "\"wrela.prooflib_manifest\""
+      },
+      {
+        "file": "tcb/wrela-admit/src/cas/libraries.rs",
+        "const": "PROOFLIB_MANIFEST_SCHEMA_VERSION",
+        "value": "1"
+      },
+      {
+        "file": "tcb/wrela-admit/src/kernel_id.rs",
+        "const": "KERNEL_ID_DOMAIN",
+        "value": "\"wrela.kernel_id\""
+      },
+      {
+        "file": "tcb/wrela-admit/src/kernel_id.rs",
+        "const": "TARGET_CONE_DOMAIN",
+        "value": "\"wrela.target_cone\""
+      },
+      {
+        "file": "tcb/wrela-admit/src/kernel_id.rs",
+        "const": "RUNTIME_ID_DOMAIN",
+        "value": "\"wrela.runtime_id\""
+      },
+      {
+        "file": "runtime/wrela-serve-core/src/checkpoint.rs",
+        "const": "CANONICAL_CHECKPOINT_FORMAT",
+        "value": "\"wrela.canonical.checkpoint\""
+      },
+      {
+        "file": "runtime/wrela-serve-core/src/checkpoint.rs",
+        "const": "CANONICAL_CHECKPOINT_DIGEST_DOMAIN",
+        "value": "\"wrela.canonical.checkpoint.digest\""
+      },
+      {
+        "file": "runtime/wrela-serve-core/src/checkpoint.rs",
+        "const": "REPLACEMENT_JOURNAL_FORMAT",
+        "value": "\"wrela.runtime.replacement.journal\""
+      },
+      {
+        "file": "runtime/wrela-serve-core/src/checkpoint.rs",
+        "const": "REPLACEMENT_META_FORMAT",
+        "value": "\"wrela.runtime.replacement.meta\""
+      },
+      {
+        "file": "runtime/wrela-serve-core/src/checkpoint.rs",
+        "const": "TRACE_PROJECTION_DOMAIN",
+        "value": "\"wrela.runtime.trace.projection\""
+      },
+      {
+        "file": "runtime/wrela-serve-core/src/resident.rs",
+        "const": "RESIDENT_DELTA_WAL_MAGIC",
+        "value": "0x4c57_4457"
+      },
+      {
+        "file": "runtime/wrela-serve-core/src/resident.rs",
+        "const": "RESIDENT_WAL_HDR_TAG_DOMAIN",
+        "value": "\"wrela.resident.wal_hdr\""
+      },
+      {
+        "file": "runtime/wrela-serve-core/src/resident.rs",
+        "const": "RESIDENT_SNAPSHOT_MAGIC",
+        "value": "0x4e53_5257"
+      },
+      {
+        "file": "runtime/wrela-serve-core/src/resident.rs",
+        "const": "RESIDENT_DEFAULT_SCHEMA_VERSION",
+        "value": "1"
+      },
+      {
+        "file": "runtime/wrela-serve-core/src/resident.rs",
+        "const": "RESIDENT_BINDING_DIGEST_DOMAIN",
+        "value": "\"wrela.resident.binding\""
+      },
+      {
+        "file": "runtime/wrela-serve-core/src/resident.rs",
+        "const": "RESIDENT_DELTA_RECORD_DIGEST_DOMAIN",
+        "value": "\"wrela.resident.delta.record\""
+      },
+      {
+        "file": "runtime/wrela-serve-core/src/resident.rs",
+        "const": "RESIDENT_SNAPSHOT_DIGEST_DOMAIN",
+        "value": "\"wrela.resident.snapshot\""
+      },
+      {
+        "file": "runtime/wrela-serve-core/src/resident.rs",
+        "const": "RESIDENT_COMPACTION_JOURNAL_FORMAT",
+        "value": "\"wrela.resident.compaction.journal\""
+      },
+      {
+        "file": "runtime/wrela-serve-core/src/clock.rs",
+        "const": "CLOCK_MONITOR_SNAPSHOT_FORMAT",
+        "value": "\"wrela.runtime.clock.monitor\""
+      },
+      {
+        "file": "runtime/wrela-serve-core/src/clock.rs",
+        "const": "CLOCK_MONITOR_DIGEST_DOMAIN",
+        "value": "\"wrela.runtime.clock.monitor.digest\""
+      },
+      {
+        "file": "runtime/wrela-serve-core/src/sidecar.rs",
+        "const": "SIDECAR_FRAME_SCHEMA_VERSION",
+        "value": "1"
+      },
+      {
+        "file": "runtime/wrela-serve-core/src/wasm_runner.rs",
+        "const": "WASM_FRAME_MAGIC",
+        "value": "0x5752_4631"
+      }
+    ],
+    "wal_and_activation_files": [
+      {
+        "file_pattern": ".cas/receipts/<receipt_id>.json",
+        "schema": "wrela.receipt (v1)",
+        "tier": "tier_0a"
+      },
+      {
+        "file_pattern": ".cas/heads/<slot>",
+        "schema": "ChecksummedHead -> wrela.install_record (v1)",
+        "tier": "tier_0a"
+      },
+      {
+        "file_pattern": "<state_file>",
+        "schema": "DurableStateFile JSON (0600 fsync)",
+        "tier": "tier_1"
+      },
+      {
+        "file_pattern": "<state_file>.outbox.wal",
+        "schema": "OutboxWal JSON (0600 fsync before dispatch)",
+        "tier": "tier_1"
+      },
+      {
+        "file_pattern": "<state_file>.secret_state",
+        "schema": "OpaqueSecretBlob (0600 isolated)",
+        "tier": "tier_1"
+      },
+      {
+        "file_pattern": "<state_file>.swap.{journal,meta}",
+        "schema": "wrela.runtime.replacement.{journal,meta}",
+        "tier": "tier_1"
+      },
+      {
+        "file_pattern": "<state_file>.delta.wal",
+        "schema": "RESIDENT_DELTA_WAL_MAGIC framed binary WAL",
+        "tier": "tier_1"
+      },
+      {
+        "file_pattern": "<state_file>.compact.journal",
+        "schema": "wrela.resident.compaction.journal",
+        "tier": "tier_1"
+      },
+      {
+        "file_pattern": "<state_file>.clock.monitor.json",
+        "schema": "wrela.clock.monitor.snapshot",
+        "tier": "tier_1"
+      }
+    ]
+  },
+  "public_cli_surface": {
+    "dispatcher_source_file": "tooling/wrela-cli/src/lib.rs",
+    "help_source_file": "tooling/wrela-cli/src/cli.rs",
+    "subcommand_count": 37,
+    "unique_flag_count": 206,
+    "subcommands": [
+      {
+        "subcommand": "check-spec",
+        "handler": "cmd_check_spec",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--json",
+          "--root",
+          "--spec",
+          "--zoom"
+        ],
+        "undocumented_in_help_flags": [
+          "--spec"
+        ]
+      },
+      {
+        "subcommand": "expand",
+        "handler": "cmd_expand",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--json",
+          "--out-dir",
+          "--root",
+          "--spec",
+          "--stdlib-dir"
+        ],
+        "undocumented_in_help_flags": [
+          "--spec"
+        ]
+      },
+      {
+        "subcommand": "emit-challenge",
+        "handler": "cmd_emit_challenge",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--authored",
+          "--behavior-tlv-out",
+          "--bin",
+          "--canonical-out",
+          "--cost",
+          "--deploy-tlv-out",
+          "--derivation-out",
+          "--json",
+          "--max-n",
+          "--min-n",
+          "--out",
+          "--root",
+          "--spec",
+          "--stdlib-dir"
+        ],
+        "undocumented_in_help_flags": [
+          "--behavior-tlv-out",
+          "--deploy-tlv-out"
+        ]
+      },
+      {
+        "subcommand": "probe",
+        "handler": "cmd_probe",
+        "source_files": [
+          "tooling/wrela-cli/src/cmd_intent.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--cas",
+          "--certify-lean",
+          "--emit-lean",
+          "--json",
+          "--max-steps",
+          "--python",
+          "--root",
+          "--scratch-dir",
+          "--spec",
+          "--z3"
+        ],
+        "undocumented_in_help_flags": [
+          "--certify-lean",
+          "--python",
+          "--spec",
+          "--z3"
+        ]
+      },
+      {
+        "subcommand": "imply",
+        "handler": "cmd_imply",
+        "source_files": [
+          "tooling/wrela-cli/src/cmd_intent.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--cas",
+          "--certify-lean",
+          "--emit-lean",
+          "--json",
+          "--max-steps",
+          "--python",
+          "--root",
+          "--scratch-dir",
+          "--spec",
+          "--z3"
+        ],
+        "undocumented_in_help_flags": [
+          "--certify-lean",
+          "--max-steps",
+          "--python",
+          "--spec",
+          "--z3"
+        ]
+      },
+      {
+        "subcommand": "lint-spec",
+        "handler": "cmd_lint_spec",
+        "source_files": [
+          "tooling/wrela-cli/src/cmd_intent.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--cas",
+          "--certify-lean",
+          "--emit-lean",
+          "--json",
+          "--max-steps",
+          "--python",
+          "--root",
+          "--scratch-dir",
+          "--spec",
+          "--z3"
+        ],
+        "undocumented_in_help_flags": [
+          "--certify-lean",
+          "--python",
+          "--spec",
+          "--z3"
+        ]
+      },
+      {
+        "subcommand": "compare-specs",
+        "handler": "cmd_compare_specs",
+        "source_files": [
+          "tooling/wrela-dst/src/compare.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--allow-budget-mismatch",
+          "--arg-max",
+          "--array-max",
+          "--array-min",
+          "--bin-a",
+          "--bin-b",
+          "--cas",
+          "--cmds",
+          "--extra-scalars",
+          "--init-state",
+          "--json",
+          "--max-diffs",
+          "--max-effects",
+          "--mode",
+          "--out-is-array",
+          "--out-words",
+          "--root",
+          "--seed",
+          "--spec-a",
+          "--spec-b",
+          "--state-words",
+          "--steps",
+          "--sync-state"
+        ],
+        "undocumented_in_help_flags": [
+          "--arg-max",
+          "--array-max",
+          "--array-min",
+          "--cmds",
+          "--extra-scalars",
+          "--max-effects",
+          "--out-is-array",
+          "--out-words",
+          "--state-words",
+          "--sync-state"
+        ]
+      },
+      {
+        "subcommand": "diff-shadow",
+        "handler": "cmd_diff_shadow",
+        "source_files": [
+          "tooling/wrela-obs/src/diff.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--allow-budget-mismatch",
+          "--cas",
+          "--events",
+          "--init-state",
+          "--json",
+          "--primary-run",
+          "--primary-spec",
+          "--root",
+          "--secret-fields",
+          "--shadow",
+          "--shadow-run",
+          "--shadow-spec",
+          "--telemetry-dir"
+        ],
+        "undocumented_in_help_flags": [
+          "--secret-fields"
+        ]
+      },
+      {
+        "subcommand": "kernel-id",
+        "handler": "cmd_kernel_id",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--json",
+          "--root"
+        ],
+        "undocumented_in_help_flags": []
+      },
+      {
+        "subcommand": "capabilities",
+        "handler": "cmd_capabilities",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--cas",
+          "--json",
+          "--root",
+          "--warm-cache"
+        ],
+        "undocumented_in_help_flags": []
+      },
+      {
+        "subcommand": "compile",
+        "handler": "cmd_compile",
+        "source_files": [
+          "tooling/wrela-cli/src/compiler_exec.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--admit",
+          "--cas",
+          "--compiler",
+          "--json",
+          "--out",
+          "--promote",
+          "--root",
+          "--scratch-dir",
+          "--spec",
+          "--strict-5d"
+        ],
+        "undocumented_in_help_flags": [
+          "--admit",
+          "--promote",
+          "--strict-5d"
+        ]
+      },
+      {
+        "subcommand": "admit",
+        "handler": "cmd_admit",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--authored",
+          "--authored-spec",
+          "--bin",
+          "--canonical-only",
+          "--cas",
+          "--challenge-lean",
+          "--component-receipt",
+          "--component-role",
+          "--composition-style",
+          "--cost",
+          "--derivation",
+          "--import-src",
+          "--json",
+          "--plan-kind",
+          "--promote",
+          "--prooflib",
+          "--root",
+          "--shared-pages",
+          "--solution-export",
+          "--solution-lean",
+          "--spec",
+          "--stdlib",
+          "--stdlib-dir",
+          "--strict-5d",
+          "--target",
+          "--worker-max",
+          "--worker-min"
+        ],
+        "undocumented_in_help_flags": [
+          "--authored-spec",
+          "--challenge-lean",
+          "--component-receipt",
+          "--component-role",
+          "--plan-kind",
+          "--shared-pages",
+          "--stdlib",
+          "--target",
+          "--worker-max",
+          "--worker-min"
+        ]
+      },
+      {
+        "subcommand": "admit-adapter",
+        "handler": "cmd_admit_adapter",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": false,
+        "flags": [
+          "--bin",
+          "--cas",
+          "--json",
+          "--root",
+          "--solution-export",
+          "--solution-lean"
+        ],
+        "undocumented_in_help_flags": [
+          "--bin",
+          "--cas",
+          "--json",
+          "--root",
+          "--solution-export",
+          "--solution-lean"
+        ]
+      },
+      {
+        "subcommand": "admit-checker",
+        "handler": "cmd_admit_checker",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--bin",
+          "--cas",
+          "--cost",
+          "--json",
+          "--root",
+          "--solution-lean"
+        ],
+        "undocumented_in_help_flags": []
+      },
+      {
+        "subcommand": "admit-compiler",
+        "handler": "cmd_admit_compiler",
+        "source_files": [
+          "tooling/wrela-cli/src/cmd_lifecycle.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--bin",
+          "--cas",
+          "--cost",
+          "--json",
+          "--name",
+          "--root",
+          "--solution-lean"
+        ],
+        "undocumented_in_help_flags": []
+      },
+      {
+        "subcommand": "promote",
+        "handler": "cmd_promote",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--behavior",
+          "--behavior-id",
+          "--cas",
+          "--critic-eval",
+          "--json",
+          "--receipt",
+          "--root",
+          "--spec",
+          "--strict-5d"
+        ],
+        "undocumented_in_help_flags": [
+          "--behavior-id"
+        ]
+      },
+      {
+        "subcommand": "select",
+        "handler": "cmd_select",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--behavior",
+          "--behavior-id",
+          "--cas",
+          "--execution-plan-id",
+          "--execution-plan-kind",
+          "--guest-abi",
+          "--isa-profile",
+          "--json",
+          "--max-budget",
+          "--max-code-bytes",
+          "--max-mem-bytes",
+          "--max-total-steps",
+          "--mem-profile",
+          "--memory-mode",
+          "--no-shared-regions",
+          "--no-simd128",
+          "--obs-model",
+          "--receipt",
+          "--root",
+          "--spec",
+          "--supported-features",
+          "--target",
+          "--target-arch",
+          "--target-id"
+        ],
+        "undocumented_in_help_flags": [
+          "--behavior-id",
+          "--execution-plan-kind",
+          "--guest-abi",
+          "--max-code-bytes",
+          "--max-mem-bytes",
+          "--max-total-steps",
+          "--obs-model",
+          "--supported-features",
+          "--target-id"
+        ]
+      },
+      {
+        "subcommand": "rollback",
+        "handler": "cmd_rollback",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--behavior",
+          "--behavior-id",
+          "--cas",
+          "--json",
+          "--reason",
+          "--receipt",
+          "--root",
+          "--spec",
+          "--target",
+          "--target-id"
+        ],
+        "undocumented_in_help_flags": [
+          "--behavior-id",
+          "--target-id"
+        ]
+      },
+      {
+        "subcommand": "run",
+        "handler": "cmd_run",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--a0",
+          "--a1",
+          "--a2",
+          "--allow-budget-mismatch",
+          "--arg",
+          "--args",
+          "--cas",
+          "--cmd",
+          "--input",
+          "--input2",
+          "--inputs",
+          "--json",
+          "--memory-mode",
+          "--out-words",
+          "--receipt",
+          "--root",
+          "--spec",
+          "--state",
+          "--target"
+        ],
+        "undocumented_in_help_flags": []
+      },
+      {
+        "subcommand": "serve",
+        "handler": "cmd_serve",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs",
+          "tooling/wrela-sidecars/src/runtime.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--allow-budget-mismatch",
+          "--caps",
+          "--cas",
+          "--events",
+          "--execution-plan-id",
+          "--init-state",
+          "--json",
+          "--max-events",
+          "--memory-mode",
+          "--out-log",
+          "--receipt",
+          "--root",
+          "--secret-fields",
+          "--shadow",
+          "--sidecar-pipe",
+          "--sidecar-tcp",
+          "--sidecar-unix",
+          "--spec",
+          "--state-file",
+          "--target",
+          "--tcp",
+          "--telemetry-dir",
+          "--telemetry-max-bytes",
+          "--telemetry-replays",
+          "--telemetry-retention-secs",
+          "--telemetry-sink",
+          "--topology",
+          "--workers"
+        ],
+        "undocumented_in_help_flags": [
+          "--telemetry-replays",
+          "--workers"
+        ]
+      },
+      {
+        "subcommand": "checkpoint",
+        "handler": "cmd_checkpoint",
+        "source_files": [
+          "tooling/wrela-cli/src/cmd_checkpoint.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--allow-budget-mismatch",
+          "--cas",
+          "--checkpoint",
+          "--epoch",
+          "--execution-plan-id",
+          "--json",
+          "--memory-mode",
+          "--out",
+          "--receipt",
+          "--repr",
+          "--root",
+          "--secret-fields",
+          "--secret-handoff",
+          "--spec",
+          "--state-file",
+          "--target"
+        ],
+        "undocumented_in_help_flags": [
+          "--allow-budget-mismatch",
+          "--epoch",
+          "--execution-plan-id",
+          "--memory-mode",
+          "--secret-fields"
+        ]
+      },
+      {
+        "subcommand": "resident",
+        "handler": "cmd_resident",
+        "source_files": [
+          "tooling/wrela-cli/src/cmd_resident.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--cas",
+          "--json",
+          "--max-keys",
+          "--root",
+          "--state-file"
+        ],
+        "undocumented_in_help_flags": []
+      },
+      {
+        "subcommand": "time-monitor",
+        "handler": "cmd_time_monitor",
+        "source_files": [
+          "tooling/wrela-cli/src/cmd_time.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--cas",
+          "--json",
+          "--root",
+          "--snapshot",
+          "--state-file"
+        ],
+        "undocumented_in_help_flags": []
+      },
+      {
+        "subcommand": "dst",
+        "handler": "dst_cmd_entry",
+        "source_files": [
+          "tooling/wrela-dst/src/clock_dst.rs",
+          "tooling/wrela-dst/src/lib.rs",
+          "tooling/wrela-dst/src/multicore_dst.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--adapter-sha256",
+          "--allow-budget-mismatch",
+          "--allow-unverified-bin",
+          "--backpressure-rate",
+          "--bin",
+          "--byzantine-rate",
+          "--cas",
+          "--clock-faults",
+          "--clock-policy",
+          "--clock-replay",
+          "--clock-skew-ms",
+          "--cluster",
+          "--consistency",
+          "--crash-rate",
+          "--deadlock-rate",
+          "--default-deadline-ticks",
+          "--drop-rate",
+          "--dup-rate",
+          "--execution-plan-id",
+          "--extern-sim",
+          "--faulty",
+          "--guest-stride",
+          "--init-state",
+          "--invalid-rate",
+          "--json",
+          "--max-effects",
+          "--max-msg-id",
+          "--max-pending-deadlines",
+          "--max-queue",
+          "--max-skew-ticks",
+          "--max-stall-ticks",
+          "--max-step-delta",
+          "--measure-overhead",
+          "--multicore",
+          "--negative-fixture",
+          "--no-persist-clock",
+          "--nodes",
+          "--partition-rate",
+          "--protocol",
+          "--reboot-interval",
+          "--receipt",
+          "--reorder-rate",
+          "--repr",
+          "--root",
+          "--rv64-receipt",
+          "--seed",
+          "--spec",
+          "--steps",
+          "--storage-fault-rate",
+          "--swap-interval",
+          "--swap-receipt",
+          "--swap-repr",
+          "--target",
+          "--ticks",
+          "--timeout-rate",
+          "--turnover-rate",
+          "--wasm-receipt",
+          "--wasmtime-bin",
+          "--work-dir",
+          "--workers"
+        ],
+        "undocumented_in_help_flags": [
+          "--allow-unverified-bin",
+          "--byzantine-rate",
+          "--clock-skew-ms",
+          "--deadlock-rate",
+          "--default-deadline-ticks",
+          "--execution-plan-id",
+          "--guest-stride",
+          "--invalid-rate",
+          "--max-effects",
+          "--max-msg-id",
+          "--max-pending-deadlines",
+          "--max-skew-ticks",
+          "--max-stall-ticks",
+          "--max-step-delta",
+          "--no-persist-clock",
+          "--partition-rate",
+          "--protocol",
+          "--rv64-receipt",
+          "--timeout-rate",
+          "--wasm-receipt",
+          "--work-dir"
+        ]
+      },
+      {
+        "subcommand": "obs",
+        "handler": "cmd_obs",
+        "source_files": [
+          "tooling/wrela-obs/src/diff.rs",
+          "tooling/wrela-obs/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--allow-budget-mismatch",
+          "--cas",
+          "--dry-run",
+          "--events",
+          "--held-out-procgen-base",
+          "--held-out-seed-range",
+          "--held-out-seeds",
+          "--init-state",
+          "--interval-ms",
+          "--json",
+          "--keep-scratch",
+          "--max-size-bytes",
+          "--only-divergences",
+          "--out",
+          "--primary-run",
+          "--primary-spec",
+          "--receipt",
+          "--retention-secs",
+          "--root",
+          "--scratch-dir",
+          "--secret-fields",
+          "--secret-override",
+          "--shadow",
+          "--shadow-run",
+          "--shadow-spec",
+          "--spec",
+          "--strip-held-out",
+          "--telemetry-dir",
+          "--verify-only",
+          "--watch",
+          "--watch-iterations"
+        ],
+        "undocumented_in_help_flags": [
+          "--allow-budget-mismatch",
+          "--dry-run",
+          "--events",
+          "--held-out-procgen-base",
+          "--held-out-seed-range",
+          "--held-out-seeds",
+          "--init-state",
+          "--interval-ms",
+          "--keep-scratch",
+          "--max-size-bytes",
+          "--only-divergences",
+          "--out",
+          "--primary-run",
+          "--primary-spec",
+          "--receipt",
+          "--retention-secs",
+          "--scratch-dir",
+          "--secret-fields",
+          "--secret-override",
+          "--shadow",
+          "--shadow-run",
+          "--shadow-spec",
+          "--spec",
+          "--strip-held-out",
+          "--verify-only",
+          "--watch",
+          "--watch-iterations"
+        ]
+      },
+      {
+        "subcommand": "eval-bin",
+        "handler": "cmd_eval_bin",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--a0",
+          "--a1",
+          "--a2",
+          "--allow-zkr",
+          "--arg",
+          "--args",
+          "--bin",
+          "--cmd",
+          "--input",
+          "--input2",
+          "--inputs",
+          "--json",
+          "--max-effects",
+          "--mode",
+          "--out-is-array",
+          "--out-words",
+          "--require-isa-oracle",
+          "--root",
+          "--state"
+        ],
+        "undocumented_in_help_flags": [
+          "--state"
+        ]
+      },
+      {
+        "subcommand": "try-proof",
+        "handler": "cmd_try_proof",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--bin",
+          "--cas",
+          "--challenge-lean",
+          "--cost",
+          "--json",
+          "--prooflib",
+          "--root",
+          "--solution-lean",
+          "--spec",
+          "--stdlib",
+          "--target"
+        ],
+        "undocumented_in_help_flags": [
+          "--challenge-lean",
+          "--stdlib",
+          "--target"
+        ]
+      },
+      {
+        "subcommand": "ls",
+        "handler": "cmd_ls",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--cas",
+          "--json",
+          "--root",
+          "--spec"
+        ],
+        "undocumented_in_help_flags": []
+      },
+      {
+        "subcommand": "inspect",
+        "handler": "cmd_inspect",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--cas",
+          "--json",
+          "--root"
+        ],
+        "undocumented_in_help_flags": []
+      },
+      {
+        "subcommand": "distill",
+        "handler": "cmd_distill",
+        "source_files": [
+          "tooling/wrela-cli/src/cmd_distill.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--append",
+          "--baseline",
+          "--cas",
+          "--dry-run",
+          "--jobs",
+          "--json",
+          "--lib",
+          "--refactored",
+          "--root"
+        ],
+        "undocumented_in_help_flags": []
+      },
+      {
+        "subcommand": "prooflib",
+        "handler": "cmd_prooflib",
+        "source_files": [
+          "tooling/wrela-cli/src/cmd_distill.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--cas",
+          "--json",
+          "--root"
+        ],
+        "undocumented_in_help_flags": []
+      },
+      {
+        "subcommand": "stdlib",
+        "handler": "cmd_stdlib",
+        "source_files": [
+          "tooling/wrela-cli/src/cmd_distill.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--append",
+          "--author",
+          "--cas",
+          "--claim-official-namespace",
+          "--dep",
+          "--expected-parent-record",
+          "--from-dir",
+          "--json",
+          "--official-policy",
+          "--official-publisher-key",
+          "--origin",
+          "--package",
+          "--root",
+          "--source",
+          "--version"
+        ],
+        "undocumented_in_help_flags": [
+          "--append",
+          "--author",
+          "--claim-official-namespace",
+          "--dep",
+          "--expected-parent-record",
+          "--from-dir",
+          "--official-policy",
+          "--official-publisher-key",
+          "--origin",
+          "--package",
+          "--source",
+          "--version"
+        ]
+      },
+      {
+        "subcommand": "eval-compiler",
+        "handler": "cmd_eval_compiler",
+        "source_files": [
+          "tooling/wrela-cli/src/compiler_exec.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--admit",
+          "--cas",
+          "--compiler",
+          "--count",
+          "--deterministic-tests",
+          "--jobs",
+          "--json",
+          "--root",
+          "--scratch-dir",
+          "--seed",
+          "--suite"
+        ],
+        "undocumented_in_help_flags": [
+          "--jobs"
+        ]
+      },
+      {
+        "subcommand": "gc",
+        "handler": "cmd_gc",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--cas",
+          "--dry-run",
+          "--json",
+          "--root"
+        ],
+        "undocumented_in_help_flags": []
+      },
+      {
+        "subcommand": "recover",
+        "handler": "cmd_recover",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--cas",
+          "--compiler",
+          "--force-rollback",
+          "--json",
+          "--prooflib",
+          "--reason",
+          "--receipt",
+          "--root",
+          "--spec",
+          "--stdlib"
+        ],
+        "undocumented_in_help_flags": []
+      },
+      {
+        "subcommand": "recover-stdlib",
+        "handler": "cmd_recover_stdlib",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--cas",
+          "--force-rollback",
+          "--json",
+          "--reason",
+          "--receipt",
+          "--root"
+        ],
+        "undocumented_in_help_flags": []
+      },
+      {
+        "subcommand": "recover-prooflib",
+        "handler": "cmd_recover_prooflib",
+        "source_files": [
+          "tooling/wrela-cli/src/lib.rs"
+        ],
+        "documented_in_help": true,
+        "flags": [
+          "--cas",
+          "--force-rollback",
+          "--json",
+          "--reason",
+          "--receipt",
+          "--root"
+        ],
+        "undocumented_in_help_flags": []
+      }
+    ]
+  },
+  "store_format_contract": {
+    "g4_naming_policy": "greenfield_versionless",
+    "current_cas_schema_version": 1,
+    "canonical_tlv_version": 1,
+    "canonical_checker_version": 1,
+    "g4_greenfield_waivers": [
+      "Old-store migration from pre-greenfield CAS layouts is explicitly waived.",
+      "Legacy-sugar preservation and dual-version rollback are explicitly waived.",
+      "Compact compatibility-frame retention is explicitly waived.",
+      "Historical baseline performance comparison gates are explicitly waived; all functional, security, 10 GiB peak-RSS, 65K scaling, W=4 parallelism, and 16 MiB shared-input gates remain strictly enforced."
+    ],
+    "clean_break_plan_steering": "Per clean-break steering (f24b24e), AU-E4 is dropped. F2 (AU-X2) bumps .cas/ cleanly to the evidence-graph format with zero legacy G4 store reader or dual-version migration shims, re-admitting cleanly into fresh stores while retaining crash-safe atomic root commits and Track H live service hot-swap."
+  },
+  "obligation_categories_g4": [
+    "domain",
+    "totality",
+    "non_vacuity",
+    "unreachable_guards",
+    "rejection",
+    "linearity",
+    "effects",
+    "secrecy",
+    "productivity",
+    "round_trips",
+    "recovery",
+    "reflection",
+    "stochastic_claims",
+    "budgets"
+  ],
+  "unsupported_rows": {
+    "explicitly_refuted_in_g4": [
+      {
+        "item": "rle_impossible_1024_512",
+        "status": "refuted_in_cas",
+        "evidence": "Live 6-kernel wrela-admit refute produces CAS refutation receipt; binary admission is rejected."
+      },
+      {
+        "item": "negative_security_and_semantic_gates",
+        "status": "rejected_fail_closed",
+        "evidence": "Adversarial cheats across roundtrip (14), certified elaboration (9), wasm/simd/shared-regions (9+ negative gates), hostile trampolines, secret-branch leaks, unverified binaries, and tamper probes all fail closed with 0 CAS leaks."
+      }
+    ],
+    "explicitly_deferred_g4_tracks": [
+      {
+        "track": "D1",
+        "title": "Concurrent histories and distributed refinement",
+        "scope_deferred": "Linearizability histories, arbitrary-N,f crash-fault registers, executable distributed correspondence, Byzantine/serializability/causal consistency."
+      },
+      {
+        "track": "D2",
+        "title": "Reactive UI and unbounded stochastic/continuous domains",
+        "scope_deferred": "Bounded widget-tree UI sidecar (wrela-guid), unbounded stochastic processes, scheduler fairness, continuous domains."
+      },
+      {
+        "track": "D3",
+        "title": "Later profiles and native targets",
+        "scope_deferred": "Level 4 wasm_threads with general shared mutation, native AArch64 and x86-64 targets, GPUs, IEEE-754 floats, blocking guest syscalls."
+      }
+    ],
+    "au_future_obligations_not_yet_supported_at_f0": [
+      {
+        "owner": "AU-R1/R2/R3",
+        "capability": "Contract-derived unified refinement judgment, concurrent linearizability histories, and conditional multi-draw handoff coupling"
+      },
+      {
+        "owner": "AU-T1/X1",
+        "capability": "RV64-import-free WasmTarget Lean proof closure and non-register combinational stream TargetMachine"
+      },
+      {
+        "owner": "AU-E1/E2/E3/X2",
+        "capability": "Content-addressed Evidence DAG decoupling realization identity from proof derivations, budget-only recheck reuse, and clean F2 crash-safe store commits"
+      },
+      {
+        "owner": "AU-A1/A2/A3",
+        "capability": "Canonical port obligation descriptors, checked assume-guarantee supplier discharge, and wrela explain --receipt"
+      },
+      {
+        "owner": "AU-I1/I3/I4",
+        "capability": "Closed 4-profile interaction registry (durable, supersedable frames, best-effort samples, expiring commands with loopback receiver)"
+      },
+      {
+        "owner": "AU-H1..H5",
+        "capability": "Directional Replaceable(A,B,boundary) judgment, linear N+N cut-class proofs, code-only swap, and fenced activation protocol"
+      }
+    ]
+  },
+  "wasm_receipt_rv64_dependency_trace": {
+    "traced_wasm_fixture": {
+      "spec": "cas_seed/targets/wasm/smoke/smoke_add_u64.wrela",
+      "wasm_binary": "cas_seed/targets/wasm/smoke/smoke_add_u64.wasm",
+      "wasm_sha256": "fe776c12725eac8e9b328d09f5bb9036319e84766e743c8cf0be25d357a81e18",
+      "challenge_lean": "cas_seed/targets/wasm/smoke/smoke_add_u64_challenge.lean",
+      "solution_lean": "cas_seed/targets/wasm/smoke/smoke_add_u64_solution.lean",
+      "challenge_imports": [
+        "WrelaCore.Core.Canonical",
+        "WrelaTargets.Isa.WasmTarget"
+      ],
+      "solution_imports": [
+        "WrelaCore.Core.Canonical",
+        "WrelaTargets.Isa.WasmTarget"
+      ],
+      "target_name": "wasm_int",
+      "target_cone_modules": [
+        "WrelaTargets.Isa.Wasm",
+        "WrelaTargets.Isa.WasmTarget"
+      ]
+    },
+    "column_1_behavior_and_wasm_execution_semantics": {
+      "wasm_isa_module": "WrelaTargets.Isa.Wasm",
+      "wasm_isa_direct_imports": [],
+      "wasm_isa_paths_to_rv64": [],
+      "wasm_isa_rv64_independent": true,
+      "wasm_target_module": "WrelaTargets.Isa.WasmTarget",
+      "wasm_target_direct_imports": [
+        "WrelaCore.Core.Canonical",
+        "WrelaCore.TargetMachine",
+        "WrelaTargets.Isa.Wasm"
+      ],
+      "wasm_target_transitive_paths_to_rv64_count": 15,
+      "wasm_target_transitive_paths_to_rv64": [
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Constitution.Defaults -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Constitution.Bridge -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.BoundedValues -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Grammar -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Canonical -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Core.Refinement -> WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64",
+        "WrelaTargets.Isa.WasmTarget -> WrelaCore.TargetMachine -> WrelaCore.Isa.Rv64"
+      ],
+      "core_direct_importers_of_rv64": [
+        "WrelaCore",
+        "WrelaCore.Constitution.Bridge",
+        "WrelaCore.Constitution.Defaults",
+        "WrelaCore.Core.Canonical",
+        "WrelaCore.Core.HyperProbReflect",
+        "WrelaCore.Grammar",
+        "WrelaCore.TargetMachine"
+      ],
+      "core_edge_remediation_map": [
+        {
+          "module": "WrelaCore",
+          "imports_rv64": true,
+          "reason": "Umbrella library root re-exporting core modules including RV64; split/coordinated through AU-X1.",
+          "target_owner": "AU-X1"
+        },
+        {
+          "module": "WrelaCore.Grammar",
+          "imports_rv64": true,
+          "reason": "Imports `WrelaCore.Isa.Rv64.Word` (`BitVec 64`) for `Digest` and `WTok.num` \u2014 trivial type alias coupling cuttable in AU-T1.",
+          "target_owner": "AU-T1"
+        },
+        {
+          "module": "WrelaCore.Core.HyperProbReflect",
+          "imports_rv64": true,
+          "reason": "Couples generic FinDist/Noninterference definitions with RV64 machine state/Word types in one file.",
+          "target_owner": "AU-T1 / AU-R3"
+        },
+        {
+          "module": "WrelaCore.Constitution.Defaults",
+          "imports_rv64": true,
+          "reason": "Couples ambient constitutional defaults with RV64M div/mod-by-zero parity theorems (`WrelaCore.Isa.Rv64`); neutral defaults vs RV64 parity split belongs to AU-T1.",
+          "target_owner": "AU-T1"
+        },
+        {
+          "module": "WrelaCore.Constitution.Bridge",
+          "imports_rv64": true,
+          "reason": "Flat-memory RV64IM calling convention & 4-axis CostVec bridge imported by Canonical.lean and TargetMachine.lean.",
+          "target_owner": "AU-T1 / AU-T2"
+        },
+        {
+          "module": "WrelaCore.Core.Canonical",
+          "imports_rv64": true,
+          "reason": "Combines target-neutral canonical TLV semantics with RV64 constitutional obligation bridge (`TotalCorrectRv64`).",
+          "target_owner": "AU-T1 / AU-X1"
+        },
+        {
+          "module": "WrelaCore.TargetMachine",
+          "imports_rv64": true,
+          "reason": "Defines the 6 parametric TargetMachine interfaces AND concrete `rv64Standard16mTarget`/`rv64Bulk64mTarget` instances in the same file.",
+          "target_owner": "AU-T1 / AU-T2"
+        }
+      ],
+      "honest_verdict": "WrelaTargets.Isa.Wasm execution semantics is ALREADY 100% RV64-free (0 imports). However, WrelaTargets.Isa.WasmTarget currently reaches WrelaCore.Isa.Rv64 transitively along 15 Lean import paths via WrelaCore.Core.Canonical and WrelaCore.TargetMachine. Cutting those edges is the exact scope of AU-T1/AU-X1 (F1)."
+    },
+    "column_2_shared_core_kernel_id_hash_boundary": {
+      "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+      "total_hashed_files": 51,
+      "fixed_tcb_files_count": 19,
+      "rv64_files_inside_core_kernel_id": [
+        {
+          "rel_path": "lean/core/WrelaCore/Constitution/Bridge.lean",
+          "bytes": 189061,
+          "sha256": "08b35d744ff04286bd48e57a098588baa156ddfba7b9fa145ce975cff961bdc5",
+          "coupling_kind": "rv64_isa_and_abi"
+        },
+        {
+          "rel_path": "lean/core/WrelaCore/Constitution/Defaults.lean",
+          "bytes": 25069,
+          "sha256": "af4de5e926f4e08c20de6e1153435185def7d76b3814a327e4a88cdbb762e6cd",
+          "coupling_kind": "rv64_isa_and_abi"
+        },
+        {
+          "rel_path": "lean/core/WrelaCore/Isa/Rv64.lean",
+          "bytes": 265654,
+          "sha256": "e48b72cf38d68e712406acbcc63fbad92067063410698e639ee13871442a33fe",
+          "coupling_kind": "rv64_isa_and_abi"
+        },
+        {
+          "rel_path": "tcb/wrela-admit/src/cas/mod.rs",
+          "bytes": 109036,
+          "sha256": "de1de97b872eb2b103d685fe1826b2571f7ba86e18ab5fcd4db94e269a49148a",
+          "coupling_kind": "rust_elf_importer_in_admission_tcb"
+        },
+        {
+          "rel_path": "tcb/wrela-admit/src/cas/records.rs",
+          "bytes": 92322,
+          "sha256": "0c3acf642aa5c45fe1d1bf82d96aeb079ac39128574c1f474ed1591469fa9e02",
+          "coupling_kind": "rust_elf_importer_in_admission_tcb"
+        },
+        {
+          "rel_path": "tcb/wrela-admit/src/cas/target.rs",
+          "bytes": 96467,
+          "sha256": "782842f665bba34cb8185d1c66daaaa026344b84ed1023ec3f9cae1dc0b2ac63",
+          "coupling_kind": "rust_elf_importer_in_admission_tcb"
+        },
+        {
+          "rel_path": "tcb/wrela-admit/src/cas_write.rs",
+          "bytes": 72882,
+          "sha256": "b0a58acdf360a65bb6e790bd3a24ba96ed7d65f5470a5765b5b723aa93da80df",
+          "coupling_kind": "rust_elf_importer_in_admission_tcb"
+        },
+        {
+          "rel_path": "tcb/wrela-admit/src/challenge.rs",
+          "bytes": 7011,
+          "sha256": "85440f764b9f34955ffe8a4879d698238cfee46daed03db826dc1e7843ed8a21",
+          "coupling_kind": "rust_elf_importer_in_admission_tcb"
+        },
+        {
+          "rel_path": "tcb/wrela-admit/src/comparator/inspect.rs",
+          "bytes": 131180,
+          "sha256": "80619e2e99987a033d3ff47419ce208e03d2408df985751d78e882b3d0710bd0",
+          "coupling_kind": "shared_multi_target_admission_code_referencing_rv64"
+        },
+        {
+          "rel_path": "tcb/wrela-admit/src/comparator/mod.rs",
+          "bytes": 109443,
+          "sha256": "68f97b97c9c3dc8d707697277ccfc89b2b15602710d3e4668e1b879746f257f8",
+          "coupling_kind": "shared_multi_target_admission_code_referencing_rv64"
+        },
+        {
+          "rel_path": "tcb/wrela-admit/src/elf.rs",
+          "bytes": 56527,
+          "sha256": "45027a660201e5db7f450c2eb5b05c8162259ed2be0d7c8b24c9b3fa82b3c147",
+          "coupling_kind": "rv64_isa_and_abi"
+        },
+        {
+          "rel_path": "tcb/wrela-admit/src/main.rs",
+          "bytes": 117092,
+          "sha256": "a9fe5b298f093b6b488954e9da8e43955387415ccb589c94d1e81499f4af026d",
+          "coupling_kind": "rust_elf_importer_in_admission_tcb"
+        }
+      ],
+      "rust_admit_files_importing_elf_rs": [
+        "tcb/wrela-admit/src/cas/mod.rs",
+        "tcb/wrela-admit/src/cas/records.rs",
+        "tcb/wrela-admit/src/cas/target.rs",
+        "tcb/wrela-admit/src/cas_write.rs",
+        "tcb/wrela-admit/src/challenge.rs",
+        "tcb/wrela-admit/src/main.rs"
+      ],
+      "invalidation_consequence": "Because WrelaCore/Isa/Rv64.lean, Constitution/Bridge.lean, and tcb/wrela-admit/src/elf.rs are hashed inside core_kernel_id (Tier 0A), editing RV64 definitions or RV64 ELF logic changes core_kernel_id and invalidates all Wasm receipts globally until physical extraction (explicitly deferred beyond F1 per Contract A)."
+    },
+    "column_3_bootstrap_checker_tools_and_build_inputs": {
+      "lake_build_coupling": "lakefile.toml compiles WrelaCore as one monolithic Lean library including WrelaCore/Isa/Rv64.lean; WrelaTargets depends on WrelaCore.",
+      "cargo_build_coupling": "Cargo.toml / Cargo.lock and all 8 workspace Cargo.toml files are in FIXED_TCB_FILES; wrela-admit compiles elf.rs into the same binary that admits Wasm.",
+      "production_wasm_six_kernel_checker_tools": [
+        "lean (elaboration)",
+        "leanexport (sandboxed)",
+        "leanchecker-paranoid",
+        "lean4lean",
+        "nanoda_bin",
+        "con-leche",
+        "con-ron"
+      ],
+      "wasm_production_admit_uses_rv64_k1_checker": false,
+      "stage2_rv64_bootstrap_artifacts": {
+        "path": "cas_seed/stage2/",
+        "file_count": 13,
+        "files": [
+          "cas_seed/stage2/c_compiler.wrela.spec",
+          "cas_seed/stage2/cheat_c_always_error.py",
+          "cas_seed/stage2/cheat_k1_always_reject.py",
+          "cas_seed/stage2/gen_c_compiler.py",
+          "cas_seed/stage2/gen_k1_checker.py",
+          "cas_seed/stage2/k1_checker.wrela.spec",
+          "cas_seed/stage2/roundtrip/CoreF.lean",
+          "cas_seed/stage2/roundtrip/CoreFComb.lean",
+          "cas_seed/stage2/roundtrip/CoreFSlice.lean",
+          "cas_seed/stage2/roundtrip/CoreFVM.lean",
+          "cas_seed/stage2/roundtrip/CoreFWire.lean",
+          "cas_seed/stage2/roundtrip/MiniImpCompiler.lean",
+          "cas_seed/stage2/stage2_common.py"
+        ],
+        "note": "Stage-2 fast checker K1.bin and compiler C.bin target RV64IM for level-0 pure specs; explicit bootstrap provenance audit belongs to AU-T3."
+      },
+      "runtime_adapter_and_host_engines": {
+        "wasm_int_adapter": "cas_seed/targets/wasm/adapter/frame_adapter.wasm (admitted via WrelaTargets.Isa.WasmTarget, no RV64 execution)",
+        "host_engines": [
+          "wasmtime (private Wasm/SIMD)",
+          "node v22.24.0 --no-liftoff (shared_regions)",
+          "qemu-riscv64 (RV64 reference)"
+        ]
+      }
+    }
+  },
+  "throughput_calibration": {
+    "calibrated_live": true,
+    "host_class": {
+      "vm_name": "ip-172-31-3-39",
+      "instance_type": "m7i.8xlarge",
+      "vcpus": 32,
+      "ram_gib": 123.8,
+      "cpu_model": "Intel(R) Xeon(R) Platinum 8488C",
+      "os": "Linux 7.0.0-1021-aws (x86_64)",
+      "lean_toolchain": "leanprover/lean4:v4.37.1"
+    },
+    "measurements": {
+      "wrela_admit_kernel_id": {
+        "command": "target/release/wrela-admit kernel-id --root . --json",
+        "samples": 5,
+        "median_wall_seconds": 0.015,
+        "min_wall_seconds": 0.015,
+        "max_wall_seconds": 0.015,
+        "max_peak_rss_mib": 3.93,
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "file_count": 51
+      },
+      "lake_build_warm": {
+        "command": "bash scripts/run_guarded.sh lake build WrelaCore WrelaTargets WrelaCI",
+        "wall_seconds": 0.184,
+        "peak_rss_mib": 144.86
+      },
+      "single_6k_admit_rv64_min_u64": {
+        "command": "bash scripts/run_guarded.sh target/release/wrela admit --spec cas_seed/canonical/min_u64/spec.wrela ... --promote --json",
+        "wall_seconds": 17.051,
+        "peak_rss_mib": 284.73,
+        "kernels": "6/6",
+        "sandboxed": true,
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "receipt_id": "53efaefe25badb26cc0cefe5c1c13b06f7d1ea3def698a72f0599e9b9f7d321f"
+      },
+      "single_6k_admit_wasm_smoke_add_u64": {
+        "command": "bash scripts/run_guarded.sh target/release/wrela admit --spec cas_seed/targets/wasm/smoke/smoke_add_u64.wrela --target wasm_int ... --json",
+        "wall_seconds": 20.55,
+        "peak_rss_mib": 364.13,
+        "kernels": "6/6",
+        "sandboxed": true,
+        "behavior_id": "0e60593575629b9332c97ef29154957c3f9064505ebc05348020244a68201df0",
+        "receipt_id": "291812d36c3d404ad57017b31790cab7b01e1364efca248f4961863685c24a05",
+        "target_cone_id": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215"
+      },
+      "cargo_nextest_ci_workspace": {
+        "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci --workspace",
+        "wall_seconds": 220.438,
+        "peak_rss_mib": 503.99,
+        "summary": "Summary [ 220.287s] 393 tests run: 393 passed"
+      }
+    },
+    "initial_campaign_envelopes": {
+      "calibration_basis": {
+        "measured_single_6k_admit_max_seconds": 20.55,
+        "conservative_search_plus_admit_cell_seconds": 82.2,
+        "guarded_parallel_workers": 3,
+        "guarded_rss_ceiling_gib": 10.0
+      },
+      "campaigns": {
+        "scaling_panel_p1_r3": {
+          "cells": 45,
+          "layout": "3 arms x 3 budgets (1x,2x,4x) x 5 seeds",
+          "estimated_serial_compute_hours": 10.28,
+          "estimated_wall_hours_at_3_workers": 3.42,
+          "wall_time_ceiling_hours": 12.0,
+          "compute_ceiling_vcpu_hours": 120.0,
+          "retry_reserve_pct": 15
+        },
+        "blind_synthesis_s3_r1": {
+          "cells": 186,
+          "layout": "30 fresh contracts x 3 arms x 2 targets + 6 negative/refutable cases",
+          "estimated_serial_compute_hours": 16.99,
+          "estimated_wall_hours_at_3_workers": 5.66,
+          "wall_time_ceiling_hours": 16.0,
+          "compute_ceiling_vcpu_hours": 160.0,
+          "retry_reserve_pct": 15
+        },
+        "transfer_panels_l6_x5_y4": {
+          "cells": 108,
+          "layout": "3 panels x 12 tasks x 3 frozen generations (M0,M1,M2), before continuation forks",
+          "estimated_serial_compute_hours": 14.8,
+          "estimated_wall_hours_at_3_workers": 4.93,
+          "wall_time_ceiling_hours": 18.0,
+          "compute_ceiling_vcpu_hours": 180.0,
+          "retry_reserve_pct": 20
+        },
+        "live_mining_soak_y2_r2": {
+          "cells": 1,
+          "layout": "Indivisible 24 continuous wall-clock hours on quiet pinned host + disabled/idle controls",
+          "wall_time_ceiling_hours": 28.0,
+          "compute_ceiling_vcpu_hours": 280.0,
+          "quiet_host_required": true,
+          "retry_reserve_pct": 10
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,210 @@
+{
+  "schema_version": "wrela.au.px_carryovers.v1",
+  "baseline_gate": "G4",
+  "pinned_g4_commit": "762bef7",
+  "audited_head_commit": "f24b24e",
+  "note": "Reconciles all six Expansion Carryovers listed in docs/ARCHITECTURAL_UNIFICATION_PLAN.md against actual shipped G4 code paths. These are not retroactive G4 prerequisites; each named AU owner closes the remaining seam.",
+  "carryovers": [
+    {
+      "seam_id": "PX-11",
+      "title": "Extensible refinement laws rather than only a sequential evaluator",
+      "follow_on_owners": ["AU-R1", "AU-R2", "AU-R3", "AU-R4"],
+      "shipped_in_g4": {
+        "status": "partially_shipped_solid_foundation",
+        "files": [
+          "lean/core/WrelaCore/Core/RelationalContract.lean",
+          "lean/core/WrelaCore/Core/Refinement.lean",
+          "lean/core/WrelaCore/Core/HyperProbReflect.lean",
+          "lean/core/WrelaCore/Core/TracesAndDist.lean",
+          "lean/core/WrelaCore/Core/RelationsAndOwnership.lean"
+        ],
+        "symbols": [
+          "WrelaCore.Core.RelationalContract.TransitionContract",
+          "WrelaCore.Core.RelationalContract.AcceptIffLaw",
+          "WrelaCore.Core.RelationalContract.FrameClosed",
+          "WrelaCore.Core.RelationalContract.NonVacuousContract",
+          "WrelaCore.Core.Refinement.Refines",
+          "WrelaCore.Core.Refinement.Refines.refl",
+          "WrelaCore.Core.Refinement.Refines.trans",
+          "WrelaCore.Core.Refinement.TotalRefines",
+          "WrelaCore.Core.Refinement.StutterRefines",
+          "WrelaCore.Core.Refinement.StutterRefinesRel",
+          "WrelaCore.Core.HyperProbReflect.DeclassifyingNI",
+          "WrelaCore.Core.HyperProbReflect.FinDist"
+        ],
+        "what_is_live": "G4 already retired the legacy imperative evaluator (PX-16A) and shipped declarative relational contracts (TransitionContract, AcceptIffLaw, FrameClosed, conservation, linear ownership) with Refines/TotalRefines/StutterRefines reflexivity, transitivity, and frame/accept/reject preservation, plus DeclassifyingNI and finite distributions."
+      },
+      "remaining_gaps_for_au": [
+        "AU-R1: Factor a single contract-derived refinement judgment combining initialization, domain, step, acceptance, framing, observation projection, cost, and recovery so producers cannot cherry-pick weaker law subsets, with observation-map composition.",
+        "AU-R2: Add concurrent histories (invocation/response/pending IDs, real-time precedence, crash cuts, bounded register linearizability under WrelaTargets/Domains/Linearizability.lean) — explicitly deferred as D1 in G4.",
+        "AU-R3: Generalize paired-run composition under explicit release maps and conditional pushforward/coupling laws across representation changes and continuations.",
+        "AU-R4: Separate genuinely domain-specific trusted rules from foundational primitives in WrelaCore and move at least one domain rule to a scoped theory or checked derivation."
+      ]
+    },
+    {
+      "seam_id": "PX-20",
+      "title": "No new concrete machine facts in generic interfaces",
+      "follow_on_owners": ["AU-T1", "AU-T2", "AU-T3", "AU-X1"],
+      "shipped_in_g4": {
+        "status": "partially_shipped_with_concrete_rv64_imports_in_core",
+        "files": [
+          "lean/core/WrelaCore/TargetMachine.lean",
+          "lean/core/WrelaCore/Grammar.lean",
+          "lean/core/WrelaCore/Core/Canonical.lean",
+          "lean/core/WrelaCore/Core/HyperProbReflect.lean",
+          "lean/core/WrelaCore/Constitution/Defaults.lean",
+          "lean/core/WrelaCore/Constitution/Bridge.lean",
+          "lean/targets/WrelaTargets/Isa/Wasm.lean",
+          "lean/targets/WrelaTargets/Isa/WasmTarget.lean"
+        ],
+        "symbols": [
+          "WrelaCore.TargetMachine.MachineSemantics",
+          "WrelaCore.TargetMachine.ProgramEncoding",
+          "WrelaCore.TargetMachine.MemoryLayout",
+          "WrelaCore.TargetMachine.ExternalABI",
+          "WrelaCore.TargetMachine.ObservationModel",
+          "WrelaCore.TargetMachine.ResourceModel",
+          "WrelaTargets.Isa.WasmTarget.WasmAppContract"
+        ],
+        "what_is_live": "G4 factored six parametric TargetMachine interfaces and kept WrelaTargets.Isa.Wasm.lean completely RV64-import-free. However, WrelaCore.TargetMachine.lean, WrelaCore.Grammar.lean (for 64-bit Word alias), WrelaCore.Core.Canonical.lean, WrelaCore.Core.HyperProbReflect.lean, and WrelaCore.Constitution.Bridge.lean still directly import WrelaCore.Isa.Rv64, so WrelaTargets.Isa.WasmTarget transitively pulls WrelaCore.Isa.Rv64."
+      },
+      "remaining_gaps_for_au": [
+        "AU-T1: Cut transitive WrelaCore.Isa.Rv64 imports out of neutral WrelaCore definitions (Grammar Word/Digest, Canonical, Refinement, TargetMachine interface definitions) and instantiate a non-register combinational stream witness.",
+        "AU-T2: Wire exact RV64 and Wasm instance correspondence theorems without concrete RV64 facts leaking into Wasm application theorem dependencies.",
+        "AU-T3: Enumerate and verify the explicit acyclic Stage-2 bootstrap provenance chain (cas_seed/stage2/) and bind checker receipts to consuming source evidence.",
+        "AU-X1: Enforce the neutral Lean subgraph mechanically and publish separate dependency columns (behavior/execution semantics vs bootstrap tools vs shared core_kernel_id hash)."
+      ]
+    },
+    {
+      "seam_id": "PX-21",
+      "title": "Structural realization identity and independently addressable evidence",
+      "follow_on_owners": ["AU-E1", "AU-E2", "AU-E3", "AU-X2"],
+      "shipped_in_g4": {
+        "status": "monolithic_receipt_with_compatibility_ids",
+        "files": [
+          "tcb/wrela-admit/src/cas/records.rs",
+          "tcb/wrela-admit/src/cas/target.rs",
+          "tcb/wrela-admit/src/cas/selector.rs",
+          "tcb/wrela-admit/src/cas/libraries.rs",
+          "tcb/wrela-admit/src/cas/mod.rs",
+          "tcb/wrela-admit/src/cas_write.rs"
+        ],
+        "symbols": [
+          "wrela_admit::cas::ReceiptBody",
+          "wrela_admit::cas::ReceiptKind",
+          "wrela_admit::cas::TargetDescriptor",
+          "wrela_admit::cas::TargetId",
+          "wrela_admit::cas::ExecutionPlanDescriptor",
+          "wrela_admit::cas::ExecutionPlanId",
+          "wrela_admit::cas::InstallRecord",
+          "wrela_admit::cas::CandidateIndex"
+        ],
+        "what_is_live": "G4 shipped domain-separated BehaviorId, DeployId, TargetId, TargetConeId, ExecutionPlanId, MemoryMode, compatibility-aware CandidateIndex selection, hash-linked InstallRecord heads, and split SpecStdlib vs Prooflib manifests. However, ReceiptBody is still a monolithic record bundling behavior, deploy, binary bytes, cost bound, single proof export, and kernel verdict into one receipt hash; ExecutionPlanDescriptor embeds component receipt IDs (coupling plan identity to proof derivations)."
+      },
+      "remaining_gaps_for_au": [
+        "AU-E1: Introduce one clean, domain-separated canonical encoding for Contract, Realization (structural bytes + target + entry + schemas + structural plan projection without proof choice), Claim, Evidence, AdmissionRoot, and Activation records with strict byte/node/fanout/depth bounds (no legacy G4 dual-version shims).",
+        "AU-E2: Implement bounded read-only forward dependency closure validation in Tier 0A and move reverse indexing strictly to Tier 2A.",
+        "AU-E3: Decompose source correspondence, exact program, refinement, cost, deployment comparison, and plan obligations so two derivations bind to identical realization bytes and budget-only edits reuse functional refinement evidence.",
+        "AU-X2: Switch all consumers cleanly to the validated F2 evidence-graph .cas/ format with crash-safe atomic root/head commits and fresh-store re-admission (AU-E4 dropped under clean-break steering f24b24e)."
+      ]
+    },
+    {
+      "seam_id": "PX-27",
+      "title": "Explicit cut, outstanding obligations and directional transfer",
+      "follow_on_owners": ["AU-H1", "AU-H2", "AU-H3", "AU-H4", "AU-H5", "AU-X4"],
+      "shipped_in_g4": {
+        "status": "canonical_checkpoint_and_swap_journal_shipped_without_checked_replaceable_judgment",
+        "files": [
+          "runtime/wrela-serve-core/src/checkpoint.rs",
+          "runtime/wrela-serve-core/src/clock.rs",
+          "cas_seed/portability/verify_portability_suite.py",
+          "tooling/wrela-dst/src/lib.rs"
+        ],
+        "symbols": [
+          "wrela_serve_core::checkpoint::CanonicalCheckpoint",
+          "wrela_serve_core::checkpoint::ReplacementMeta",
+          "wrela_serve_core::checkpoint::SwapCrashPoint",
+          "wrela_serve_core::checkpoint::SwapRecoveryOutcome",
+          "wrela_serve_core::checkpoint::export_checkpoint_from_disk",
+          "wrela_serve_core::checkpoint::import_checkpoint_atomic",
+          "wrela_serve_core::checkpoint::recover_interrupted_replacement",
+          "wrela_serve_core::checkpoint::BuiltinReprCodec"
+        ],
+        "what_is_live": "G4 shipped canonical cross-target/cross-representation checkpoint export/import (direct, bitset, sorted_set), 0600 secret handoff blobs, pending_outbox preservation, clock_monitor snapshot handoff, monotonic (epoch, seq) checks, and a two-phase swap.journal rollback/finalize protocol verified on 2x2 seats + funded_ledger + worker + lease witnesses."
+      },
+      "remaining_gaps_for_au": [
+        "AU-H1: Formalize directional Replaceable(A, B, boundary) judgment, logical cut classes (separating cut sufficiency from wire images), and explicit support classification for all cut types.",
+        "AU-H2: Prove linear N+N export/import class factorization (4 export + 4 import + 1 shared theorem deriving all 12 seats pairs), code-only identity transfer, direct transfer, and labeled one-way migrations.",
+        "AU-H3: Prove mixed-history temporal, paired-run secrecy (rejecting secret-conditioned switches), and conditional probability (correlated lottery remainder) laws across cuts.",
+        "AU-H4: Bind handoff theorems to a flat, size-bounded activation record and executable cut validator without invoking Lean or traversing general graphs in Tier 1.",
+        "AU-H5 & AU-X4: Upgrade swap.journal into the full fenced single-owner activation protocol with code-only zero-copy swap, bounded incremental catch-up, progress bounds under switch storms, and mandatory Replaceable enforcement at every replacement/rollback boundary."
+      ]
+    },
+    {
+      "seam_id": "PX-30",
+      "title": "Durable outbox as one interaction profile",
+      "follow_on_owners": ["AU-I1", "AU-I2", "AU-I3", "AU-I4", "AU-X3"],
+      "shipped_in_g4": {
+        "status": "durable_outbox_and_resident_delta_shipped_as_single_profile",
+        "files": [
+          "lean/core/WrelaCore/Core/ResidentDelta.lean",
+          "runtime/wrela-serve-core/src/outbox.rs",
+          "runtime/wrela-serve-core/src/resident.rs",
+          "runtime/wrela-serve-core/src/resident_runner.rs",
+          "runtime/wrela-serve-core/src/sidecar.rs",
+          "runtime/wrela-serve-core/src/lib.rs"
+        ],
+        "symbols": [
+          "WrelaCore.Core.ResidentDelta.DeltaRecord",
+          "WrelaCore.Core.ResidentDelta.PrivateResumeArtifact",
+          "wrela_serve_core::outbox::OutboxWal",
+          "wrela_serve_core::outbox::DurableStateFile",
+          "wrela_serve_core::outbox::ExclusiveFileLock",
+          "wrela_serve_core::resident::ResidentDeltaStore",
+          "wrela_serve_core::resident::CompactionRecoveryAction",
+          "wrela_serve_core::sidecar::SidecarSinkHub"
+        ],
+        "what_is_live": "G4 shipped crash-safe fsynced outbox.wal + DurableStateFile commit-before-dispatch, resident delta WAL + atomic compaction recovery, 0600 secret isolation, and non-blocking best-effort sidecar sinks. However, all guest-emitted business effects pass through one uniform durable outbox path without typed interaction profile descriptors."
+      },
+      "remaining_gaps_for_au": [
+        "AU-I1: Formalize the closed interaction profile registry (durable, supersedable, best-effort, expiring) and Observe -> Transition -> Commit -> Interact mixed-decision laws.",
+        "AU-I2: Route the existing G4 durable outbox, resident delta, and ledger/worker transactions through the durable profile without adding a second authority or full-state copies.",
+        "AU-I3: Implement checked supersedable public frame generation and bounded best-effort public sample sinks with explicit drop accounting and zero secret leakage.",
+        "AU-I4 & AU-X3: Implement expiring leased commands with receiver-boundary expiry enforcement over an isolated loopback validating receiver, and wire all four profiles into one bounded service."
+      ]
+    },
+    {
+      "seam_id": "PX-40/41",
+      "title": "Identifiable external conditions, providers and residual trust",
+      "follow_on_owners": ["AU-A1", "AU-A2", "AU-A3", "AU-X3"],
+      "shipped_in_g4": {
+        "status": "domain_witnesses_shipped_with_prose_and_module_hypotheses",
+        "files": [
+          "stdlib/postgres.wrela",
+          "stdlib/rabbitmq.wrela",
+          "stdlib/time.wrela",
+          "specs/machines/rmq_pg_worker.wrela",
+          "specs/machines/lease_timer.wrela",
+          "cas_seed/machines/rmq_pg_worker/RmqPgWorkerProof.lean",
+          "cas_seed/machines/lease_timer/LeaseTimerProof.lean",
+          "lean/targets/WrelaTargets/Domains/ClockMonitor.lean",
+          "runtime/wrela-serve-core/src/clock.rs",
+          "tooling/wrela-sidecars/src/bin/wrela_adapterd.rs"
+        ],
+        "symbols": [
+          "WrelaTargets.Domains.ClockMonitor.DurableClockState",
+          "WrelaTargets.Domains.ClockMonitor.MonitorVerdict",
+          "wrela_serve_core::clock::TemporalMonitor",
+          "wrela_serve_core::clock::TemporalOutcome",
+          "wrela_serve_core::clock::EnvironmentAssumptionFault"
+        ],
+        "what_is_live": "G4 shipped concrete dual-target worker and lease witnesses separating unconditional safety from external assumptions (Postgres UNIQUE dedup idempotency, RabbitMQ positive-tag at-least-once delivery, prompt tick delivery for lease progress) and separated 5 TemporalOutcome verdicts in ClockMonitor/clock.rs. However, external assumptions are carried as Lean proof hypotheses and RELEASE_REPORT prose rather than canonical content-addressed port obligation descriptors and checked supplier discharge graphs."
+      },
+      "remaining_gaps_for_au": [
+        "AU-A1: Define canonical content-addressed port obligation descriptors (direction, predicate, scope, quantifier, trigger, failure model, time domain, projection) with non-self-licensing and non-vacuity guards.",
+        "AU-A2: Prove assume-guarantee supplier discharge, non-circularity, and deterministic bounded residual set computation preserving every provenance path.",
+        "AU-A3 & AU-X3: Ship `wrela explain --receipt <id> --json` and activation-scoped residual trust enforcement distinguishing TCB vs discharged vs open external premises vs operational observations, failing closed on stale or unauthorized providers."
+      ]
+    }
+  ]
+}
