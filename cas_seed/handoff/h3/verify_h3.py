@@ -112,6 +112,8 @@ MODULES_TO_AUDIT: Tuple[Tuple[str, str, Tuple[str, ...], List[str], List[str]], 
             "WrelaTargets.Domains.Handoff.MixedHistory.refute_stale_grant_forgery",
             "WrelaTargets.Domains.Handoff.MixedHistory.prefix_continuation_handoff_sound",
             "WrelaTargets.Domains.Handoff.MixedHistory.compose_successive_cuts",
+            "WrelaTargets.Domains.Handoff.MixedHistory.joinCutClass_eq_probabilisticSecret",
+            "WrelaTargets.Domains.Handoff.MixedHistory.cutClassSupport_join",
             "WrelaTargets.Domains.Handoff.MixedHistory.CutComposable.comp",
             "WrelaTargets.Domains.Handoff.MixedHistory.factorized_cutComposable",
             "WrelaTargets.Domains.Handoff.MixedHistory.mixed_concurrent_history_project_preserves_laws",
@@ -127,6 +129,7 @@ MODULES_TO_AUDIT: Tuple[Tuple[str, str, Tuple[str, ...], List[str], List[str]], 
             "WrelaTargets.Domains.Handoff.MixedHistory.refute_secret_conditioned_switch",
             "WrelaTargets.Domains.Handoff.MixedHistory.ordinary_state_equality_insufficient_for_mixed_ni",
             "WrelaTargets.Domains.Handoff.MixedHistory.cond_continuation_of_joint_pushforward",
+            "WrelaTargets.Domains.Handoff.MixedHistory.cond_handoff_preserves_joint_inv",
             "WrelaTargets.Domains.Handoff.MixedHistory.mixed_cond_dist_preservation_all_cuts",
             "WrelaTargets.Domains.Handoff.MixedHistory.mixed_cond_dist_compose_two_cuts",
             "WrelaTargets.Domains.Handoff.MixedHistory.mixed_handoff_preserves_safeDist",
@@ -158,6 +161,10 @@ MODULES_TO_AUDIT: Tuple[Tuple[str, str, Tuple[str, ...], List[str], List[str]], 
             "WrelaCI.AuHandoffMixedHistoryTests.neg_3_secret_conditioned_switch_rejected",
             "WrelaCI.AuHandoffMixedHistoryTests.neg_4_biased_restart_rejected",
             "WrelaCI.AuHandoffMixedHistoryTests.neg_5_indefinitely_preempting_switch_policy_rejected",
+            "WrelaCI.AuHandoffMixedHistoryTests.neg_6_policy_widening_and_early_release_rejected",
+            "WrelaCI.AuHandoffMixedHistoryTests.neg_7_blind_destination_projections_rejected",
+            "WrelaCI.AuHandoffMixedHistoryTests.neg_8_postcut_nontermination_leaky_prefix_rejected",
+            "WrelaCI.AuHandoffMixedHistoryTests.neg_9_secret_biased_composite_cut_rejected",
             "WrelaCI.AuHandoffMixedHistoryTests.pos_lease_interactions_and_concurrent_history_bridge",
             "WrelaCI.AuHandoffMixedHistoryTests.pos_lottery_all_first_tickets_nonvacuous_and_secret_switch_refutes_mixedHistoryLaws",
             "WrelaCI.AuHandoffMixedHistoryTests.pos_auction_multiStep_and_unfair_stall_separation",
@@ -551,7 +558,6 @@ def cross_check_lease_5tick() -> Dict[str, Any]:
 
 def cross_check_auction_all_phases() -> Dict[str, Any]:
     phases = ("openPhase", "oneBid", "twoBids", "closed")
-    bids = (0, 10, 49, 50, 90, 100, 249, 250)
 
     def step_a(phase: str, b0: int, b1: int, cmd: Tuple[Any, ...]) -> Tuple[str, int, int, Any, Tuple[Any, ...]]:
         op = cmd[0]
@@ -713,9 +719,11 @@ def cross_check_lottery_exact_fractions() -> Dict[str, Any]:
                 "cond_remainder_weight": "1/2",
             }
 
-    # Negative #4a: independent resampling with replacement (preserves marginals 1/3, breaks joint 1/6!)
+    # Negative #4a: independent resampling with replacement (preserves both 1/3 marginals, breaks joint 1/6!)
     resample_joint = {(a, b): Fraction(1, 9) for a in tickets for b in tickets}
+    # First marginal P(X1 = a) = 1/3 for all a
     assert all(sum(resample_joint[(a, b)] for b in tickets) == Fraction(1, 3) for a in tickets)
+    # Second marginal P(X2 = b) = 1/3 for all b
     assert all(sum(resample_joint[(a, b)] for a in tickets) == Fraction(1, 3) for b in tickets)
     assert resample_joint[(0, 0)] == Fraction(1, 9) != Fraction(0)
     assert resample_joint[(0, 1)] == Fraction(1, 9) != Fraction(1, 6)
@@ -1191,6 +1199,34 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "observed_first_rejection_boundary": "lean_kernel_service_window_progress_and_wf_rank",
                 "rejected": True,
                 "diagnostic": "Proved preemptiveNoWindowStep under adversarial infinite stream leaves servedCount=0 for all t even under fair non-stalling scheduler, refutes ServiceWindowProgress, and admits no well-founded progress measure (0/2400 served in stress check).",
+            },
+            {
+                "id": "neg_6_policy_widening_and_early_release_rejected",
+                "expected_first_rejection_boundary": "lean_kernel_handoff_transfer_ni_and_mixed_paired_run_ni",
+                "observed_first_rejection_boundary": "lean_kernel_handoff_transfer_ni_and_mixed_paired_run_ni",
+                "rejected": True,
+                "diagnostic": "Proved both polLeakAll (widened close release) and evilAuctionSysB (early submit1 release) individually satisfy PairedRunNI yet strictly refute HandoffTransferNI (xfer_rel_nonwidening / xfer_auth_iff) and MixedPairedRunNI.",
+            },
+            {
+                "id": "neg_7_blind_destination_projections_rejected",
+                "expected_first_rejection_boundary": "lean_kernel_handoff_transfer_pub_back_and_mixed_paired_run_ni",
+                "observed_first_rejection_boundary": "lean_kernel_handoff_transfer_pub_back_and_mixed_paired_run_ni",
+                "rejected": True,
+                "diagnostic": "Proved blindSysB (Unit pubOut/pubEffs/pubObs hiding concrete Outcome leak under un-widened auctionPolB) satisfies PairedRunNI yet strictly refutes HandoffTransferNI (xfer_pubOut_back & xfer_pubEffs_back) and MixedPairedRunNI.",
+            },
+            {
+                "id": "neg_8_postcut_nontermination_leaky_prefix_rejected",
+                "expected_first_rejection_boundary": "lean_kernel_mixed_paired_run_ni_prefix_conjunct",
+                "observed_first_rejection_boundary": "lean_kernel_mixed_paired_run_ni_prefix_conjunct",
+                "rejected": True,
+                "diagnostic": "Proved leakySysA paired with always-diverging divergingSysB makes evalMixedPaired universally none yet is unconditionally rejected by Conjunct 2 of MixedPairedRunNI.",
+            },
+            {
+                "id": "neg_9_secret_biased_composite_cut_rejected",
+                "expected_first_rejection_boundary": "lean_kernel_compose_boundaries_no_secret_bias",
+                "observed_first_rejection_boundary": "lean_kernel_compose_boundaries_no_secret_bias",
+                "rejected": True,
+                "diagnostic": "Proved composeBoundaries conservatively joins cutClass/transferMode and ORs requireNoSecretBias/requireCondDistLaw without laundering to .codeOnly, strictly refuting Replaceable on a secret-biased A->B->C composite cut.",
             },
         ],
         "commands": commands_log,

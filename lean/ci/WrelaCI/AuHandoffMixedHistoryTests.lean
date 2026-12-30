@@ -1161,21 +1161,43 @@ def auctionHandoffObsBA (_ : AuctionReprB) (sw : Bool) : HandoffObsChannels Nat 
 
 theorem auctionTransferAB_ni :
     HandoffTransferNI auctionSysA auctionSysB xferAuctionAB auctionHandoffObs where
-  xfer_inv       := fun s _ => ⟨by dsimp [xferAuctionAB]; omega, by dsimp [xferAuctionAB]; omega⟩
-  xfer_dom       := fun _ _ _ _ => trivial
-  xfer_pubState  := fun _ _ hp => hp
-  xfer_obs_pub   := fun _ _ _ _ => rfl
-  handoff_sel_eq := fun _ _ => rfl
-  xfer_pubIn     := fun _ _ hp => hp
+  xfer_inv             := fun s _ => ⟨by dsimp [xferAuctionAB]; omega, by dsimp [xferAuctionAB]; omega⟩
+  xfer_dom             := fun _ _ _ _ => trivial
+  xfer_pubState        := fun _ _ hp => hp
+  xfer_obs_pub         := fun _ _ _ _ => rfl
+  handoff_sel_eq       := fun _ _ => rfl
+  xfer_pubIn           := fun _ _ hp => hp
+  xfer_auth_iff        := fun _ _ _ _ => Iff.rfl
+  xfer_rel_nonwidening := fun s1 s2 i1 i2 o1 o2 _ _ ⟨r, hp1, hp2⟩ => by
+    have hRelEq : ∀ (s : AuctionReprA) (i : H3AuctionCmd) (o : Outcome H3AuctionOut H3AuctionErr),
+        auctionSysB.pol.release (xferAuctionAB s) i o = auctionSysA.pol.release s i o := by
+      intro s i o
+      cases o with
+      | reject _ => rfl
+      | ok _ =>
+        cases s.phase <;> cases i <;> simp [auctionSysB, auctionSysA, auctionPolB, auctionPolA, xferAuctionAB]
+    refine ⟨r, ?_, ?_⟩
+    · rcases hp1 with ⟨ha, hr⟩ | ⟨hna, hr⟩
+      · exact Or.inl ⟨ha, by rw [hRelEq]; exact hr⟩
+      · exact Or.inr ⟨hna, hr⟩
+    · rcases hp2 with ⟨ha, hr⟩ | ⟨hna, hr⟩
+      · exact Or.inl ⟨ha, by rw [hRelEq]; exact hr⟩
+      · exact Or.inr ⟨hna, hr⟩
+  xfer_pubOut_back     := fun _ _ h => h
+  xfer_pubEffs_back    := fun _ _ h => h
 
 theorem auctionTransferBA_ni :
     HandoffTransferNI auctionSysB auctionSysA xferAuctionBA auctionHandoffObsBA where
-  xfer_inv       := fun _ _ => trivial
-  xfer_dom       := fun _ _ _ _ => trivial
-  xfer_pubState  := fun _ _ hp => hp
-  xfer_obs_pub   := fun _ _ _ _ => rfl
-  handoff_sel_eq := fun _ _ => rfl
-  xfer_pubIn     := fun _ _ hp => hp
+  xfer_inv             := fun _ _ => trivial
+  xfer_dom             := fun _ _ _ _ => trivial
+  xfer_pubState        := fun _ _ hp => hp
+  xfer_obs_pub         := fun _ _ _ _ => rfl
+  handoff_sel_eq       := fun _ _ => rfl
+  xfer_pubIn           := fun _ _ hp => hp
+  xfer_auth_iff        := fun _ _ _ _ => Iff.rfl
+  xfer_rel_nonwidening := fun _ _ _ _ _ _ _ _ h => h
+  xfer_pubOut_back     := fun _ _ h => h
+  xfer_pubEffs_back    := fun _ _ h => h
 
 /-- **Flagship Witness 2 (`pos_auction_handoff_all_four_phases`):**
     Swapping `AuctionReprA → AuctionReprB` under a public-only switch policy at ALL FOUR
@@ -1276,12 +1298,18 @@ def xferSortedToBitmask (u : SortedListUrn) : BitmaskUrn where
 def bitmaskDraw2 (u : BitmaskUrn) (coin : Bool) : H3Ticket :=
   match (if u.has0 then [t0] else []) ++ (if u.has1 then [t1] else []) ++ (if u.has2 then [t2] else []) with
   | [a, b] => if coin then b else a
-  | _      => lotteryDraw2Spec u.drawn1 coin
+  | _      => t0
 
 def sortedDraw2 (u : SortedListUrn) (coin : Bool) : H3Ticket :=
   match u.rem with
   | [a, b] => if coin then b else a
-  | _      => lotteryDraw2Spec u.drawn1 coin
+  | _      => t0
+
+def bitmaskValid (u : BitmaskUrn) : Prop :=
+  u.has0 = (u.drawn1 != t0) ∧ u.has1 = (u.drawn1 != t1) ∧ u.has2 = (u.drawn1 != t2)
+
+def sortedValid (u : SortedListUrn) : Prop :=
+  u.rem = (sortedDraw1 u.drawn1).rem
 
 def bitmaskReal : StochasticRealization BitmaskUrn H3Ticket H3Ticket H3Ticket where
   stage1Dist   := lotteryStage1EM.inducedDist bitmaskDraw1
@@ -1327,12 +1355,42 @@ private theorem sorted_stage1_refines :
       FiniteDist.totalWeight_pushforward, FiniteDist.totalWeight_pushforward]
   rfl
 
+private theorem bitmask_stage1_valid :
+    ∀ p ∈ bitmaskReal.stage1Dist.entries, bitmaskValid p.1 := by
+  intro p hp
+  simp only [bitmaskReal, lotteryStage1EM, EntropyModel.inducedDist, FiniteDist.pushforward,
+    FiniteDist.uniform, List.map, List.mem_cons, List.not_mem_nil, or_false] at hp
+  rcases hp with rfl | rfl | rfl <;> exact ⟨rfl, rfl, rfl⟩
+
+private theorem sorted_stage1_valid :
+    ∀ p ∈ sortedReal.stage1Dist.entries, sortedValid p.1 := by
+  intro p hp
+  simp only [sortedReal, lotteryStage1EM, EntropyModel.inducedDist, FiniteDist.pushforward,
+    FiniteDist.uniform, List.map, List.mem_cons, List.not_mem_nil, or_false] at hp
+  rcases hp with rfl | rfl | rfl <;> rfl
+
+private theorem xferBitmaskToSorted_preserves_valid (u : BitmaskUrn) (h : bitmaskValid u) :
+    sortedValid (xferBitmaskToSorted u) := by
+  rcases u with ⟨h0, h1, h2, d1⟩
+  dsimp [bitmaskValid] at h
+  obtain ⟨rfl, rfl, rfl⟩ := h
+  revert d1
+  exact h3Ticket_cases _ rfl rfl rfl
+
+private theorem xferSortedToBitmask_preserves_valid (u : SortedListUrn) (h : sortedValid u) :
+    bitmaskValid (xferSortedToBitmask u) := by
+  rcases u with ⟨rem, d1⟩
+  dsimp [sortedValid] at h
+  subst h
+  revert d1
+  exact h3Ticket_cases _ ⟨rfl, rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ ⟨rfl, rfl, rfl⟩
+
 private theorem bitmask_stage2_refines_valid (u : BitmaskUrn)
-    (hvalid : (u.has0 = (u.drawn1 != t0)) ∧ (u.has1 = (u.drawn1 != t1)) ∧ (u.has2 = (u.drawn1 != t2))) :
+    (hvalid : bitmaskValid u) :
     DistPushforwardRefines bitmaskReal.proj2 (bitmaskReal.stage2Kernel u)
       (lotterySpecDraw2Kernel (bitmaskReal.proj1 u)) := by
   rcases u with ⟨h0, h1, h2, d1⟩
-  dsimp only at hvalid
+  dsimp [bitmaskValid] at hvalid
   obtain ⟨rfl, rfl, rfl⟩ := hvalid
   revert d1
   refine h3Ticket_cases _ ?_ ?_ ?_ <;>
@@ -1344,11 +1402,11 @@ private theorem bitmask_stage2_refines_valid (u : BitmaskUrn)
     rfl
 
 private theorem sorted_stage2_refines_valid (u : SortedListUrn)
-    (hvalid : u.rem = (sortedDraw1 u.drawn1).rem) :
+    (hvalid : sortedValid u) :
     DistPushforwardRefines sortedReal.proj2 (sortedReal.stage2Kernel u)
       (lotterySpecDraw2Kernel (sortedReal.proj1 u)) := by
   rcases u with ⟨rem, d1⟩
-  dsimp only at hvalid
+  dsimp [sortedValid] at hvalid
   subst hvalid
   revert d1
   refine h3Ticket_cases _ ?_ ?_ ?_ <;>
@@ -1359,91 +1417,29 @@ private theorem sorted_stage2_refines_valid (u : SortedListUrn)
         FiniteDist.totalWeight_pushforward, FiniteDist.totalWeight_pushforward]
     rfl
 
-/-- Normalize draw-2 kernels onto canonical well-formed urns so `mixed_cond_dist_preservation_all_cuts`
-    applies directly across arbitrary reachable and transferred cuts! -/
-def bitmaskRealCanon : StochasticRealization BitmaskUrn H3Ticket H3Ticket H3Ticket where
-  stage1Dist   := lotteryStage1EM.inducedDist bitmaskDraw1
-  stage2Kernel := fun u =>
-    if u.has0 == (u.drawn1 != t0) && u.has1 == (u.drawn1 != t1) && u.has2 == (u.drawn1 != t2) then
-      lotteryStage2EM.inducedDist (bitmaskDraw2 u)
-    else
-      lotterySpecDraw2Kernel u.drawn1
-  proj1 := BitmaskUrn.drawn1
-  proj2 := id
-
-def sortedRealCanon : StochasticRealization SortedListUrn H3Ticket H3Ticket H3Ticket where
-  stage1Dist   := lotteryStage1EM.inducedDist sortedDraw1
-  stage2Kernel := fun u =>
-    if u.rem == (sortedDraw1 u.drawn1).rem then
-      lotteryStage2EM.inducedDist (sortedDraw2 u)
-    else
-      lotterySpecDraw2Kernel u.drawn1
-  proj1 := SortedListUrn.drawn1
-  proj2 := id
-
-def lotteryHandoff_BtoS_canon : StochasticHandoff BitmaskUrn H3Ticket SortedListUrn H3Ticket H3Ticket H3Ticket where
-  src        := bitmaskRealCanon
-  dst        := sortedRealCanon
-  xfer1      := xferBitmaskToSorted
-  xfer2      := fun p => (xferBitmaskToSorted p.1, p.2)
-  xfer1_comm := fun _ => rfl
-  xfer2_comm := fun _ => rfl
-
-def lotteryHandoff_StoB_canon : StochasticHandoff SortedListUrn H3Ticket BitmaskUrn H3Ticket H3Ticket H3Ticket where
-  src        := sortedRealCanon
-  dst        := bitmaskRealCanon
-  xfer1      := xferSortedToBitmask
-  xfer2      := fun p => (xferSortedToBitmask p.1, p.2)
-  xfer1_comm := fun _ => rfl
-  xfer2_comm := fun _ => rfl
-
-/-- On every reachable urn produced by draw 1 + transfer, the canonical kernel executes
-    the exact concrete `bitmaskDraw2` / `sortedDraw2` branch (never the fallback). -/
-theorem canon_kernels_agree_on_all_reachable_cuts :
-    (∀ t : H3Ticket,
-      sortedRealCanon.stage2Kernel (xferBitmaskToSorted (bitmaskDraw1 t)) =
-      sortedReal.stage2Kernel (xferBitmaskToSorted (bitmaskDraw1 t))) ∧
-    (∀ t : H3Ticket,
-      bitmaskRealCanon.stage2Kernel (xferSortedToBitmask (sortedDraw1 t)) =
-      bitmaskReal.stage2Kernel (xferSortedToBitmask (sortedDraw1 t))) :=
-  ⟨h3Ticket_cases _ rfl rfl rfl, h3Ticket_cases _ rfl rfl rfl⟩
-
 /-- **Flagship Witness 3a (`pos_lottery_bidirectional_all_cuts`):**
-    Proves `MixedCondDistPreservation` for BOTH directions (`BitmaskUrn → SortedListUrn`
-    AND `SortedListUrn → BitmaskUrn`) across ALL cut positions (`beforeStage1`,
-    `afterStage1`, `afterStage2`), PLUS two successive cuts (`Bitmask → SortedList → Bitmask`)
-    via `mixed_cond_dist_compose_two_cuts` (Gluing Lemma `CouplingRefines.comp`)! -/
+    Proves `MixedCondDistPreservation` directly on the concrete `bitmaskReal` and
+    `sortedReal` (ZERO canonical spec fallbacks!) via `(bitmaskValid, sortedValid)` for
+    BOTH directions (`BitmaskUrn → SortedListUrn` AND `SortedListUrn → BitmaskUrn`) across
+    ALL cut positions (`beforeStage1`, `afterStage1`, `afterStage2`), PLUS two successive
+    cuts (`Bitmask → SortedList → Bitmask`) via `mixed_cond_dist_compose_two_cuts`! -/
 theorem pos_lottery_bidirectional_all_cuts :
-    MixedCondDistPreservation lotteryHandoff_BtoS_canon lotterySpecDraw1 lotterySpecDraw2Kernel ∧
-    MixedCondDistPreservation lotteryHandoff_StoB_canon lotterySpecDraw1 lotterySpecDraw2Kernel ∧
-    (let dMix2 := (lotteryHandoff_BtoS_canon.mixedDistAtCut .afterStage1).pushforward lotteryHandoff_StoB_canon.xfer2
-     DistPushforwardRefines lotteryHandoff_StoB_canon.dstProj dMix2 lotterySpecJoint ∧
-     CouplingRefines (fun c a => lotteryHandoff_StoB_canon.dstProj c = a) dMix2 lotterySpecJoint) := by
-  have hB2 : ∀ u, DistPushforwardRefines bitmaskRealCanon.proj2 (bitmaskRealCanon.stage2Kernel u)
-      (lotterySpecDraw2Kernel (bitmaskRealCanon.proj1 u)) := by
-    intro u
-    unfold bitmaskRealCanon
-    dsimp only
-    split
-    · rename_i hc
-      simp only [Bool.and_eq_true, beq_iff_eq] at hc
-      exact bitmask_stage2_refines_valid u ⟨hc.1.1, hc.1.2, hc.2⟩
-    · exact DistPushforwardRefines.refl _
-  have hS2 : ∀ u, DistPushforwardRefines sortedRealCanon.proj2 (sortedRealCanon.stage2Kernel u)
-      (lotterySpecDraw2Kernel (sortedRealCanon.proj1 u)) := by
-    intro u
-    unfold sortedRealCanon
-    dsimp only
-    split
-    · rename_i hc
-      simp only [beq_iff_eq] at hc
-      exact sorted_stage2_refines_valid u hc
-    · exact DistPushforwardRefines.refl _
-  have hBtoS := mixed_cond_dist_preservation_all_cuts lotteryHandoff_BtoS_canon
-    lotterySpecDraw1 lotterySpecDraw2Kernel bitmask_stage1_refines hB2 sorted_stage1_refines hS2
-  have hStoB := mixed_cond_dist_preservation_all_cuts lotteryHandoff_StoB_canon
-    lotterySpecDraw1 lotterySpecDraw2Kernel sorted_stage1_refines hS2 bitmask_stage1_refines hB2
-  have hTwo := mixed_cond_dist_compose_two_cuts lotteryHandoff_BtoS_canon lotteryHandoff_StoB_canon
+    MixedCondDistPreservation lotteryHandoff_BtoS lotterySpecDraw1 lotterySpecDraw2Kernel ∧
+    MixedCondDistPreservation lotteryHandoff_StoB lotterySpecDraw1 lotterySpecDraw2Kernel ∧
+    (let dMix2 := (lotteryHandoff_BtoS.mixedDistAtCut .afterStage1).pushforward lotteryHandoff_StoB.xfer2
+     DistPushforwardRefines lotteryHandoff_StoB.dstProj dMix2 lotterySpecJoint ∧
+     CouplingRefines (fun c a => lotteryHandoff_StoB.dstProj c = a) dMix2 lotterySpecJoint) := by
+  have hBtoS := mixed_cond_dist_preservation_all_cuts lotteryHandoff_BtoS
+    lotterySpecDraw1 lotterySpecDraw2Kernel bitmaskValid sortedValid
+    bitmask_stage1_valid sorted_stage1_valid xferBitmaskToSorted_preserves_valid
+    bitmask_stage1_refines bitmask_stage2_refines_valid
+    sorted_stage1_refines sorted_stage2_refines_valid
+  have hStoB := mixed_cond_dist_preservation_all_cuts lotteryHandoff_StoB
+    lotterySpecDraw1 lotterySpecDraw2Kernel sortedValid bitmaskValid
+    sorted_stage1_valid bitmask_stage1_valid xferSortedToBitmask_preserves_valid
+    sorted_stage1_refines sorted_stage2_refines_valid
+    bitmask_stage1_refines bitmask_stage2_refines_valid
+  have hTwo := mixed_cond_dist_compose_two_cuts lotteryHandoff_BtoS lotteryHandoff_StoB
     rfl lotterySpecDraw1 lotterySpecDraw2Kernel hBtoS
   exact ⟨hBtoS, hStoB, hTwo.1, hTwo.2.1⟩
 
@@ -1454,17 +1450,17 @@ theorem pos_lottery_bidirectional_all_cuts :
     `afterStage1`, `afterStage2`) in BOTH directions (`BitmaskUrn ↔ SortedListUrn`)! -/
 theorem pos_lottery_exact_1_6_joint_and_1_2_cond_all_cuts :
     (∀ cut : TwoStageCutPos,
-      let dMix := (lotteryHandoff_BtoS_canon.mixedDistAtCut cut).pushforward lotteryHandoff_BtoS_canon.dstProj
+      let dMix := (lotteryHandoff_BtoS.mixedDistAtCut cut).pushforward lotteryHandoff_BtoS.dstProj
       (∀ a b : H3Ticket, a ≠ b → dMix.massAt (a, b) * 6 = dMix.totalWeight) ∧
       (∀ a : H3Ticket, dMix.massAt (a, a) = 0)) ∧
     (∀ cut : TwoStageCutPos,
-      let dMix := (lotteryHandoff_StoB_canon.mixedDistAtCut cut).pushforward lotteryHandoff_StoB_canon.dstProj
+      let dMix := (lotteryHandoff_StoB.mixedDistAtCut cut).pushforward lotteryHandoff_StoB.dstProj
       (∀ a b : H3Ticket, a ≠ b → dMix.massAt (a, b) * 6 = dMix.totalWeight) ∧
       (∀ a : H3Ticket, dMix.massAt (a, a) = 0)) ∧
     (∀ a : H3Ticket,
-      ∀ hpos : 0 < (lotteryHandoff_BtoS_canon.mixedDistAtCut .afterStage1).eventWeight
+      ∀ hpos : 0 < (lotteryHandoff_BtoS.mixedDistAtCut .afterStage1).eventWeight
           (fun p => decide (p.1.drawn1 = a)),
-        let dCond := ((lotteryHandoff_BtoS_canon.mixedDistAtCut .afterStage1).condDist
+        let dCond := ((lotteryHandoff_BtoS.mixedDistAtCut .afterStage1).condDist
           (fun p => decide (p.1.drawn1 = a)) hpos).pushforward Prod.snd
         ∀ b : H3Ticket, a ≠ b → dCond.massAt b * 2 = dCond.totalWeight) := by
   have hSpecSixth : ∀ a b : H3Ticket, a ≠ b →
@@ -1596,12 +1592,7 @@ theorem neg_1_deadline_reset_rejected :
     ¬ lease5Contract.legalHistory (tickPrefix 4 ++ [.step (.authorize 7 1) (.authOk 5)]) := by
   intro badBoundary kA4 kBReset
   have hNeLeases : kBReset.obligations.leases ≠ kA4.obligations.leases := by decide
-  refine ⟨fun h => hNeLeases h.2.2.2.2.2.1, ?_, ?_, by simp [lease5Contract]; decide⟩
-  · intro ⟨_, hmem⟩
-    have hIn : ({ leaseId := 1, holderId := 7, leaseEpoch := 1, totalTicks := 5, elapsedTicks := 0 } : LeaseObligation) ∈
-        kA4.obligations.leases :=
-      (hmem _).mp (List.Mem.head _)
-    simp [kA4, leaseCutA_at, mkLeaseObligations] at hIn
+  refine ⟨fun h => hNeLeases h.2.2.2.2.2.1, hNeLeases, ?_, by simp [lease5Contract]; decide⟩
   · exact refute_deadline_reset (leaseCutA_covered 4 (by decide))
       ⟨trivial, by decide, rfl, rfl, Nat.le_refl _, rfl, rfl⟩ rfl hNeLeases
 
@@ -1701,11 +1692,11 @@ theorem neg_3_secret_conditioned_switch_rejected :
        via `refute_biased_restart`! -/
 theorem neg_4_biased_restart_rejected :
     let dResample : FiniteDist (SortedListUrn × H3Ticket) :=
-      FiniteDist.bindJoint (bitmaskRealCanon.stage1Dist.pushforward xferBitmaskToSorted)
+      FiniteDist.bindJoint (bitmaskReal.stage1Dist.pushforward xferBitmaskToSorted)
         (fun _ => lotterySpecDraw1)
     let biasedBit : FiniteDist Bool := ⟨[(false, 3), (true, 1)], by decide⟩
     let dBiasedRestart : FiniteDist (SortedListUrn × H3Ticket) :=
-      FiniteDist.bindJoint (bitmaskRealCanon.stage1Dist.pushforward xferBitmaskToSorted)
+      FiniteDist.bindJoint (bitmaskReal.stage1Dist.pushforward xferBitmaskToSorted)
         (fun u => biasedBit.pushforward (sortedDraw2 u))
     -- Independent resampling preserves marginals yet violates joint & conditional laws!
     DistEquiv (dResample.pushforward (fun p => p.1.drawn1)) lotterySpecDraw1 ∧
@@ -1720,7 +1711,7 @@ theorem neg_4_biased_restart_rejected :
   intro dResample biasedBit dBiasedRestart
   have hMarg1 : DistEquiv (dResample.pushforward (fun p => p.1.drawn1)) lotterySpecDraw1 := by
     have hFst := FiniteDist.bindJoint_fst_equiv
-      (bitmaskRealCanon.stage1Dist.pushforward xferBitmaskToSorted) (fun _ => lotterySpecDraw1)
+      (bitmaskReal.stage1Dist.pushforward xferBitmaskToSorted) (fun _ => lotterySpecDraw1)
     have hPush := DistEquiv.pushforward_congr SortedListUrn.drawn1 hFst
     refine DistEquiv.trans ?_ (DistEquiv.trans hPush ?_)
     · intro ev
@@ -1728,7 +1719,7 @@ theorem neg_4_biased_restart_rejected :
       rfl
     · intro ev
       have h := bitmask_stage1_refines ev
-      simpa [bitmaskRealCanon, bitmaskReal, xferBitmaskToSorted,
+      simpa [bitmaskReal, xferBitmaskToSorted,
         FiniteDist.eventWeight_pushforward, FiniteDist.totalWeight_pushforward] using h
   have hMarg2 : DistEquiv (dResample.pushforward Prod.snd) lotterySpecDraw1 := by
     intro ev
@@ -1872,7 +1863,7 @@ theorem pos_lease_interactions_and_concurrent_history_bridge :
     via `publicSwitchInvariant_of_mixedHistoryLaws`! -/
 theorem pos_lottery_all_first_tickets_nonvacuous_and_secret_switch_refutes_mixedHistoryLaws :
     (∀ a : H3Ticket,
-      0 < (lotteryHandoff_BtoS_canon.mixedDistAtCut .afterStage1).eventWeight
+      0 < (lotteryHandoff_BtoS.mixedDistAtCut .afterStage1).eventWeight
             (fun p => decide (p.1.drawn1 = a))) ∧
     (∀ (contract : HistoryContract Unit Nat)
        (A B : Realization H3AuctionPhase (Nat × Nat) Unit Nat)
@@ -1924,9 +1915,9 @@ theorem pos_auction_multiStep_and_unfair_stall_separation :
         [.close, .reveal] [.close, .reveal]
         { phase := .closed, encBid1 := 1250, encBid0 := 1100 }
         { phase := .closed, encBid1 := 1250, encBid0 := 1249 } trPost1 trPost2 ∧
-      auctionPublicSwitch .twoBids m1 = auctionPublicSwitch .twoBids m2 ∧
-      auctionHandoffObs m1 (auctionPublicSwitch .twoBids m1) =
-        auctionHandoffObs m2 (auctionPublicSwitch .twoBids m2) ∧
+      auctionPublicSwitch .twoBids m1 = true ∧
+      auctionPublicSwitch .twoBids m2 = true ∧
+      auctionHandoffObs m1 true = auctionHandoffObs m2 true ∧
       trPre1 = trPre2 ∧
       trPost1 = trPost2) := by
   intro pol s0 runStall m1 m2
@@ -1958,10 +1949,568 @@ theorem pos_auction_multiStep_and_unfair_stall_separation :
   have hNI := mixed_multiStep_paired_ni auctionSysA_ni auctionSysB_ni hPubSw auctionTransferAB_ni
     (pre1 := [.submit0 100, .submit1 250]) (pre2 := [.submit0 249, .submit1 250])
     (post1 := [.close, .reveal]) (post2 := [.close, .reveal])
-    rfl rfl rfl hPre hPost
-  exact ⟨_, _, _, _, hPre, hPost, hNI.1, hNI.2.1, hNI.2.2.1, hNI.2.2.2.1⟩
+    rfl rfl rfl hPre rfl hPost
+  exact ⟨_, _, _, _, hPre, hPost, hNI.1, hNI.2.1, hNI.2.2.1, hNI.2.2.2.1, hNI.2.2.2.2.1⟩
 
-/-- Top-level AU-H3 sanity check uniting all 3 Contract E witnesses and all 5 negative rejections. -/
+/-! ============================================================================
+    SECTION 5: Hardening Negative Proofs for Adversarial Audit Soundness Holes
+    ============================================================================ -/
+
+/-- Widened destination release policy (`polLeakAll`): authorizes on the exact same
+    `close`/`reveal` boundary as `auctionPolA`, yet widens `release` to leak secret `bid0`! -/
+def polLeakAll : ReleasePolicy AuctionReprB H3AuctionCmd H3AuctionOut H3AuctionErr (Bool × Nat) where
+  name := "h3_pol_leak_all_widened"
+  authorized := fun st cmd out =>
+    out.isOk = true ∧ ((st.phase = .twoBids ∧ cmd = .close) ∨ (st.phase = .closed ∧ cmd = .reveal))
+  release := fun st cmd out =>
+    match out with
+    | .reject _ => none
+    | .ok _ =>
+      match st.phase, cmd with
+      | .twoBids, .close => some (h3Winner (st.encBid0 - 1000) (st.encBid1 - 1000), st.encBid0 - 1000)
+      | .closed, .reveal => some (h3Winner (st.encBid0 - 1000) (st.encBid1 - 1000), st.encBid0 - 1000)
+      | _, _             => none
+  auth_requires_ok := fun _ _ _ h => h.1
+
+/-- Destination system exploiting `polLeakAll`: leaks secret losing `bid0` through `timing`
+    on `close`/`reveal` while STILL individually satisfying `PairedRunNI`! -/
+def leakAllSysB : PairedRunSystem AuctionReprB H3AuctionCmd H3AuctionOut H3AuctionErr H3AuctionEff
+    (ObsChannels (Outcome H3AuctionOut H3AuctionErr) Nat Nat String String)
+    H3AuctionPhase H3AuctionPubCmd (Outcome H3AuctionOut H3AuctionErr) (List H3AuctionEff)
+    (ObsChannels (Outcome H3AuctionOut H3AuctionErr) Nat Nat String String) (Bool × Nat) where
+  contract := auctionSysB.contract
+  run := fun st cmd =>
+    let (st', out, effs) := auctionStepB st cmd
+    let tCost :=
+      match st.phase, cmd with
+      | .twoBids, .close => st.encBid0 - 1000
+      | .closed, .reveal => st.encBid0 - 1000
+      | _, _             => 14
+    some (st', out, effs,
+      { pubOut := out, timing := tCost, varLen := 40, selection := "reprB_leakAll", recovery := "wal_B" })
+  run_sound := fun _ _ _ _ _ _ _ _ h => by
+    simp only [Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl, rfl, _⟩ := h; rfl
+  pubState := AuctionReprB.phase
+  pubIn    := h3PubCmd
+  pubOut   := id
+  pubEffs  := id
+  pubObs   := id
+  pol      := polLeakAll
+
+/-- Early-release transition function leaking `decide (200 ≤ bid0)` BEFORE auction close! -/
+def evilStepB (st : AuctionReprB) (cmd : H3AuctionCmd) :
+    AuctionReprB × Outcome H3AuctionOut H3AuctionErr × List H3AuctionEff :=
+  match st.phase, cmd with
+  | .openPhase, .submit0 a => ({ st with phase := .oneBid, encBid0 := a + 1000 }, .ok .bidAck, [.evBid false])
+  | .oneBid, .submit1 a    =>
+    ({ st with phase := .twoBids, encBid1 := a + 1000 },
+     .ok (.winnerOut (decide (200 ≤ st.encBid0 - 1000))), [.evBid true])
+  | .twoBids, .close       =>
+    let w := h3Winner (st.encBid0 - 1000) (st.encBid1 - 1000)
+    ({ st with phase := .closed }, .ok (.winnerOut w), [.evWin w])
+  | .closed, .reveal       => (st, .ok (.winnerOut (h3Winner (st.encBid0 - 1000) (st.encBid1 - 1000))), [])
+  | _, _                   => (st, .reject .badPhase, [])
+
+/-- Widened early-release policy authorizing secret disclosure on `oneBid + submit1` before `close`. -/
+def evilPolB : ReleasePolicy AuctionReprB H3AuctionCmd H3AuctionOut H3AuctionErr Bool where
+  name := "h3_evil_early_release_B"
+  authorized := fun st cmd out =>
+    out.isOk = true ∧
+    ((st.phase = .oneBid ∧ match cmd with | .submit1 _ => True | _ => False) ∨
+     (st.phase = .twoBids ∧ cmd = .close) ∨
+     (st.phase = .closed ∧ cmd = .reveal))
+  release := fun st cmd out =>
+    match out with
+    | .reject _ => none
+    | .ok _ =>
+      match st.phase, cmd with
+      | .oneBid, .submit1 _ => some (decide (200 ≤ st.encBid0 - 1000))
+      | .twoBids, .close    => some (h3Winner (st.encBid0 - 1000) (st.encBid1 - 1000))
+      | .closed, .reveal    => some (h3Winner (st.encBid0 - 1000) (st.encBid1 - 1000))
+      | _, _                => none
+  auth_requires_ok := fun _ _ _ h => h.1
+
+/-- Evil destination realization (`evilAuctionSysB`) releasing `bid0 ≥ 200` early on `submit1`
+    while STILL individually satisfying `PairedRunNI` under its own widened `evilPolB`! -/
+def evilAuctionSysB : PairedRunSystem AuctionReprB H3AuctionCmd H3AuctionOut H3AuctionErr H3AuctionEff
+    (ObsChannels (Outcome H3AuctionOut H3AuctionErr) Nat Nat String String)
+    H3AuctionPhase H3AuctionPubCmd (Outcome H3AuctionOut H3AuctionErr) (List H3AuctionEff)
+    (ObsChannels (Outcome H3AuctionOut H3AuctionErr) Nat Nat String String) Bool where
+  contract :=
+    { auctionSysB.contract with
+      step := fun s c s' o e => evilStepB s c = (s', o, e) }
+  run := fun st cmd =>
+    let (st', out, effs) := evilStepB st cmd
+    some (st', out, effs,
+      { pubOut := out, timing := 14, varLen := 40, selection := "reprB_evil", recovery := "wal_B" })
+  run_sound := fun _ _ _ _ _ _ _ _ h => by
+    simp only [Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl, rfl, _⟩ := h; rfl
+  pubState := AuctionReprB.phase
+  pubIn    := h3PubCmd
+  pubOut   := id
+  pubEffs  := id
+  pubObs   := id
+  pol      := evilPolB
+
+/-- **Hardening Negative Rejection #6 — Policy Widening (`polLeakAll`) & Early Release (`evilAuctionSysB`):**
+    BOTH `leakAllSysB` (widened release policy at `close`) AND `evilAuctionSysB` (early
+    secret release on `submit1`) individually satisfy `PairedRunNI`, yet BOTH are strictly
+    rejected by `HandoffTransferNI` (`xfer_rel_nonwidening` / `xfer_auth_iff`) AND strictly
+    rejected by `MixedPairedRunNI`! -/
+theorem neg_6_policy_widening_and_early_release_rejected :
+    PairedRunNI leakAllSysB ∧
+    ¬ HandoffTransferNI auctionSysA leakAllSysB xferAuctionAB auctionHandoffObs ∧
+    ¬ MixedPairedRunNI auctionSysA leakAllSysB (auctionPublicSwitch .twoBids) xferAuctionAB auctionHandoffObs ∧
+    PairedRunNI evilAuctionSysB ∧
+    ¬ HandoffTransferNI auctionSysA evilAuctionSysB xferAuctionAB auctionHandoffObs ∧
+    ¬ MixedPairedRunNI auctionSysA evilAuctionSysB (auctionPublicSwitch .oneBid) xferAuctionAB auctionHandoffObs := by
+  have hLeakAllNI : PairedRunNI leakAllSysB := by
+    intro s1 s2 i1 i2 _ _ _ _ hps hpi
+    refine ⟨Iff.rfl, fun s1' o1 e1 ob1 s2' o2 e2 ob2 hr1 hr2 => ?_⟩
+    simp only [leakAllSysB, Option.some.injEq, Prod.mk.injEq] at hr1 hr2
+    obtain ⟨rfl, rfl, rfl, rfl⟩ := hr1
+    obtain ⟨rfl, rfl, rfl, rfl⟩ := hr2
+    have hPh : s1.phase = s2.phase := hps
+    have hRelPair : ∀ (ha1 : polLeakAll.authorized s1 i1 (auctionStepB s1 i1).2.1)
+        (ha2 : polLeakAll.authorized s2 i2 (auctionStepB s2 i2).2.1),
+        polLeakAll.EffectiveEq s1 i1 (auctionStepB s1 i1).2.1 s2 i2 (auctionStepB s2 i2).2.1 →
+        h3Winner (s1.encBid0 - 1000) (s1.encBid1 - 1000) = h3Winner (s2.encBid0 - 1000) (s2.encBid1 - 1000) ∧
+        s1.encBid0 - 1000 = s2.encBid0 - 1000 := by
+      intro ha1 ha2 ⟨r, hp1, hp2⟩
+      have h1 : r = polLeakAll.release s1 i1 (auctionStepB s1 i1).2.1 :=
+        hp1.elim (fun x => x.2) (fun x => False.elim (x.1 ha1))
+      have h2 : r = polLeakAll.release s2 i2 (auctionStepB s2 i2).2.1 :=
+        hp2.elim (fun x => x.2) (fun x => False.elim (x.1 ha2))
+      have hreq := h1.symm.trans h2
+      rcases ha1 with ⟨_, ⟨p1, k1⟩ | ⟨p1, k1⟩⟩ <;> rcases ha2 with ⟨_, ⟨p2, k2⟩ | ⟨p2, k2⟩⟩ <;>
+      simp only [polLeakAll, auctionStepB, p1, k1, p2, k2, Option.some.injEq, Prod.mk.injEq] at hreq <;> exact hreq
+    cases hp1 : s1.phase <;> rw [hp1] at hPh <;>
+    · cases i1 <;> cases i2 <;> simp [leakAllSysB, h3PubCmd] at hpi
+      all_goals
+        try (simp [auctionStepB, leakAllSysB, polLeakAll, hp1, ← hPh]; done)
+      all_goals
+        refine ⟨by simp [auctionStepB, hp1, ← hPh], by simp [auctionStepB, leakAllSysB, polLeakAll, hp1, ← hPh], ?_⟩
+        intro heff
+        obtain ⟨hw, hb0⟩ := hRelPair (by simp [auctionStepB, polLeakAll, hp1])
+          (by simp [auctionStepB, polLeakAll, ← hPh]) heff
+        dsimp only [leakAllSysB]
+        simp only [auctionStepB, hp1, ← hPh, id]
+        rw [hw, hb0]
+        simp
+  have hEvilNI : PairedRunNI evilAuctionSysB := by
+    intro s1 s2 i1 i2 _hInv1 _hInv2 _hDom1 _hDom2 hps hpi
+    refine ⟨Iff.rfl, fun s1' o1 e1 ob1 s2' o2 e2 ob2 hr1 hr2 => ?_⟩
+    simp only [evilAuctionSysB, Option.some.injEq, Prod.mk.injEq] at hr1 hr2
+    obtain ⟨rfl, rfl, rfl, rfl⟩ := hr1
+    obtain ⟨rfl, rfl, rfl, rfl⟩ := hr2
+    have hPh : s1.phase = s2.phase := hps
+    have hEarlyEq : ∀ a1 a2, s1.phase = .oneBid → s2.phase = .oneBid →
+        evilPolB.EffectiveEq s1 (.submit1 a1) (evilStepB s1 (.submit1 a1)).2.1
+          s2 (.submit1 a2) (evilStepB s2 (.submit1 a2)).2.1 →
+        decide (200 ≤ s1.encBid0 - 1000) = decide (200 ≤ s2.encBid0 - 1000) := by
+      intro a1 a2 p1 p2 ⟨r, hp1, hp2⟩
+      have ha1 : evilPolB.authorized s1 (.submit1 a1) (evilStepB s1 (.submit1 a1)).2.1 := by
+        simp [evilPolB, evilStepB, p1]
+      have ha2 : evilPolB.authorized s2 (.submit1 a2) (evilStepB s2 (.submit1 a2)).2.1 := by
+        simp [evilPolB, evilStepB, p2]
+      have h1 : r = evilPolB.release s1 (.submit1 a1) (evilStepB s1 (.submit1 a1)).2.1 :=
+        hp1.elim (fun x => x.2) (fun x => False.elim (x.1 ha1))
+      have h2 : r = evilPolB.release s2 (.submit1 a2) (evilStepB s2 (.submit1 a2)).2.1 :=
+        hp2.elim (fun x => x.2) (fun x => False.elim (x.1 ha2))
+      have hreq := h1.symm.trans h2
+      simp only [evilPolB, evilStepB, p1, p2, Option.some.injEq] at hreq
+      exact hreq
+    have hWinEq : ∀ (ha1 : evilPolB.authorized s1 i1 (evilStepB s1 i1).2.1)
+        (ha2 : evilPolB.authorized s2 i2 (evilStepB s2 i2).2.1),
+        (s1.phase = .twoBids ∧ i1 = .close ∨ s1.phase = .closed ∧ i1 = .reveal) →
+        (s2.phase = .twoBids ∧ i2 = .close ∨ s2.phase = .closed ∧ i2 = .reveal) →
+        evilPolB.EffectiveEq s1 i1 (evilStepB s1 i1).2.1 s2 i2 (evilStepB s2 i2).2.1 →
+        h3Winner (s1.encBid0 - 1000) (s1.encBid1 - 1000) = h3Winner (s2.encBid0 - 1000) (s2.encBid1 - 1000) := by
+      intro ha1 ha2 hc1 hc2 ⟨r, hp1, hp2⟩
+      have h1 : r = evilPolB.release s1 i1 (evilStepB s1 i1).2.1 :=
+        hp1.elim (fun x => x.2) (fun x => False.elim (x.1 ha1))
+      have h2 : r = evilPolB.release s2 i2 (evilStepB s2 i2).2.1 :=
+        hp2.elim (fun x => x.2) (fun x => False.elim (x.1 ha2))
+      have hreq := h1.symm.trans h2
+      rcases hc1 with ⟨p1, k1⟩ | ⟨p1, k1⟩ <;> rcases hc2 with ⟨p2, k2⟩ | ⟨p2, k2⟩ <;>
+      simp only [evilPolB, evilStepB, p1, k1, p2, k2, Option.some.injEq] at hreq <;> exact hreq
+    cases hp1 : s1.phase <;> rw [hp1] at hPh
+    · cases i1 <;> cases i2 <;> simp [evilAuctionSysB, h3PubCmd] at hpi <;>
+        simp [evilStepB, evilAuctionSysB, evilPolB, hp1, ← hPh]
+    · cases i1 <;> cases i2 <;> simp [evilAuctionSysB, h3PubCmd] at hpi
+      · simp [evilStepB, evilAuctionSysB, evilPolB, hp1, ← hPh]
+      · rename_i a1 a2
+        refine ⟨by simp [evilStepB, hp1, ← hPh], by simp [evilStepB, evilAuctionSysB, evilPolB, hp1, ← hPh], ?_⟩
+        intro heff
+        have hb := hEarlyEq a1 a2 hp1 hPh.symm heff
+        simp [evilStepB, evilAuctionSysB, hp1, ← hPh, hb]
+      · simp [evilStepB, evilAuctionSysB, evilPolB, hp1, ← hPh]
+      · simp [evilStepB, evilAuctionSysB, evilPolB, hp1, ← hPh]
+    · cases i1 <;> cases i2 <;> simp [evilAuctionSysB, h3PubCmd] at hpi
+      · simp [evilStepB, evilAuctionSysB, evilPolB, hp1, ← hPh]
+      · simp [evilStepB, evilAuctionSysB, evilPolB, hp1, ← hPh]
+      · refine ⟨by simp [evilStepB, hp1, ← hPh], by simp [evilStepB, evilAuctionSysB, evilPolB, hp1, ← hPh], ?_⟩
+        intro heff
+        have hw := hWinEq (by simp [evilStepB, evilPolB, hp1])
+          (by simp [evilStepB, evilPolB, ← hPh]) (Or.inl ⟨hp1, rfl⟩) (Or.inl ⟨hPh.symm, rfl⟩) heff
+        simp [evilStepB, evilAuctionSysB, hp1, ← hPh, hw]
+      · simp [evilStepB, evilAuctionSysB, evilPolB, hp1, ← hPh]
+    · cases i1 <;> cases i2 <;> simp [evilAuctionSysB, h3PubCmd] at hpi
+      · simp [evilStepB, evilAuctionSysB, evilPolB, hp1, ← hPh]
+      · simp [evilStepB, evilAuctionSysB, evilPolB, hp1, ← hPh]
+      · simp [evilStepB, evilAuctionSysB, evilPolB, hp1, ← hPh]
+      · refine ⟨by simp [evilStepB, hp1, ← hPh], by simp [evilStepB, evilAuctionSysB, evilPolB, hp1, ← hPh], ?_⟩
+        intro heff
+        have hw := hWinEq (by simp [evilStepB, evilPolB, hp1])
+          (by simp [evilStepB, evilPolB, ← hPh]) (Or.inr ⟨hp1, rfl⟩) (Or.inr ⟨hPh.symm, rfl⟩) heff
+        simp [evilStepB, evilAuctionSysB, hp1, ← hPh, hw]
+  refine ⟨hLeakAllNI, ?_, ?_, hEvilNI, ?_, ?_⟩
+  · intro hX
+    let s1 : AuctionReprA := { phase := .twoBids, bid0 := 100, bid1 := 250 }
+    let s2 : AuctionReprA := { phase := .twoBids, bid0 := 249, bid1 := 250 }
+    have hEffA : auctionPolA.EffectiveEq s1 .close (.ok (.winnerOut true))
+        s2 .close (.ok (.winnerOut true)) :=
+      ReleasePolicy.effectiveEq_of_auth auctionPolA
+        (by simp [auctionPolA, s1]) (by simp [auctionPolA, s2]) (by decide)
+    obtain ⟨r, hp1, hp2⟩ := hX.xfer_rel_nonwidening s1 s2 .close .close
+      (.ok (.winnerOut true)) (.ok (.winnerOut true)) trivial trivial hEffA
+    have ha1 : polLeakAll.authorized (xferAuctionAB s1) .close (.ok (.winnerOut true)) := by
+      simp [polLeakAll, xferAuctionAB, s1]
+    have ha2 : polLeakAll.authorized (xferAuctionAB s2) .close (.ok (.winnerOut true)) := by
+      simp [polLeakAll, xferAuctionAB, s2]
+    have h1 : r = polLeakAll.release (xferAuctionAB s1) .close (.ok (.winnerOut true)) :=
+      hp1.elim (fun x => x.2) (fun x => False.elim (x.1 ha1))
+    have h2 : r = polLeakAll.release (xferAuctionAB s2) .close (.ok (.winnerOut true)) :=
+      hp2.elim (fun x => x.2) (fun x => False.elim (x.1 ha2))
+    have hEq := h1.symm.trans h2
+    simp [polLeakAll, xferAuctionAB, s1, s2] at hEq
+  · intro hMix
+    let s1 : AuctionReprA := { phase := .oneBid, bid0 := 100, bid1 := 0 }
+    let s2 : AuctionReprA := { phase := .oneBid, bid0 := 249, bid1 := 0 }
+    have hEv1 : ∃ tr1,
+        evalMixedPaired auctionSysA leakAllSysB (auctionPublicSwitch .twoBids) xferAuctionAB auctionHandoffObs
+          s1 (.submit1 250) .close =
+          some ({ phase := .twoBids, bid0 := 100, bid1 := 250 }, .ok .bidAck, true, .ok (.winnerOut true), tr1) ∧
+        tr1.postPubObs = .inr { pubOut := .ok (.winnerOut true), timing := 100, varLen := 40,
+                                selection := "reprB_leakAll", recovery := "wal_B" } := by
+      simp [evalMixedPaired, auctionSysA, leakAllSysB, auctionStepA, auctionStepB,
+        auctionPublicSwitch, xferAuctionAB, auctionHandoffObs, h3Winner, s1,
+        show (H3AuctionPhase.twoBids == H3AuctionPhase.twoBids) = true from rfl]
+    have hEv2 : ∃ tr2,
+        evalMixedPaired auctionSysA leakAllSysB (auctionPublicSwitch .twoBids) xferAuctionAB auctionHandoffObs
+          s2 (.submit1 250) .close =
+          some ({ phase := .twoBids, bid0 := 249, bid1 := 250 }, .ok .bidAck, true, .ok (.winnerOut true), tr2) ∧
+        tr2.postPubObs = .inr { pubOut := .ok (.winnerOut true), timing := 249, varLen := 40,
+                                selection := "reprB_leakAll", recovery := "wal_B" } := by
+      simp [evalMixedPaired, auctionSysA, leakAllSysB, auctionStepA, auctionStepB,
+        auctionPublicSwitch, xferAuctionAB, auctionHandoffObs, h3Winner, s2,
+        show (H3AuctionPhase.twoBids == H3AuctionPhase.twoBids) = true from rfl]
+    obtain ⟨tr1, hE1, hO1⟩ := hEv1
+    obtain ⟨tr2, hE2, hO2⟩ := hEv2
+    have hRes := (hMix s1 s2 (.submit1 250) (.submit1 250) .close .close
+      trivial trivial trivial trivial
+      (fun _ _ _ _ _ => ⟨trivial, trivial⟩) (fun _ _ _ _ _ => ⟨trivial, trivial⟩)
+      rfl rfl rfl).2.2
+      { phase := .twoBids, bid0 := 100, bid1 := 250 } (.ok .bidAck) true (.ok (.winnerOut true)) tr1
+      { phase := .twoBids, bid0 := 249, bid1 := 250 } (.ok .bidAck) true (.ok (.winnerOut true)) tr2
+      hE1 hE2
+      (ReleasePolicy.effectiveEq_of_unauth auctionPolA (by simp [auctionPolA, s1]) (by simp [auctionPolA, s2]))
+    have hTrEq := (hRes.2.2.2.2.1 rfl).2.2.2
+      (ReleasePolicy.effectiveEq_of_auth auctionPolA
+        (by simp [auctionPolA]) (by simp [auctionPolA]) (by decide))
+    have hObsEq : tr1.postPubObs = tr2.postPubObs := congrArg MixedPairedTrace.postPubObs hTrEq
+    rw [hO1, hO2] at hObsEq
+    cases hObsEq
+  · intro hX
+    let s1 : AuctionReprA := { phase := .oneBid, bid0 := 100, bid1 := 0 }
+    have hAuth := (hX.xfer_auth_iff s1 (.submit1 250) (.ok .bidAck) trivial).mp
+      (by simp [evilAuctionSysB, evilPolB, xferAuctionAB, s1])
+    simp [auctionSysA, auctionPolA, s1] at hAuth
+  · intro hMix
+    let s0 : AuctionReprA := { phase := .openPhase, bid0 := 0, bid1 := 0 }
+    have hEv1 : ∃ tr1,
+        evalMixedPaired auctionSysA evilAuctionSysB (auctionPublicSwitch .oneBid) xferAuctionAB auctionHandoffObs
+          s0 (.submit0 100) (.submit1 250) =
+          some ({ phase := .oneBid, bid0 := 100, bid1 := 0 }, .ok .bidAck, true, .ok (.winnerOut false), tr1) ∧
+        tr1.postPubOut = .ok (.winnerOut false) := by
+      simp [evalMixedPaired, auctionSysA, evilAuctionSysB, auctionStepA, evilStepB,
+        auctionPublicSwitch, xferAuctionAB, auctionHandoffObs, s0,
+        show (H3AuctionPhase.oneBid == H3AuctionPhase.oneBid) = true from rfl]
+    have hEv2 : ∃ tr2,
+        evalMixedPaired auctionSysA evilAuctionSysB (auctionPublicSwitch .oneBid) xferAuctionAB auctionHandoffObs
+          s0 (.submit0 249) (.submit1 250) =
+          some ({ phase := .oneBid, bid0 := 249, bid1 := 0 }, .ok .bidAck, true, .ok (.winnerOut true), tr2) ∧
+        tr2.postPubOut = .ok (.winnerOut true) := by
+      simp [evalMixedPaired, auctionSysA, evilAuctionSysB, auctionStepA, evilStepB,
+        auctionPublicSwitch, xferAuctionAB, auctionHandoffObs, s0,
+        show (H3AuctionPhase.oneBid == H3AuctionPhase.oneBid) = true from rfl]
+    obtain ⟨tr1, hE1, hO1⟩ := hEv1
+    obtain ⟨tr2, hE2, hO2⟩ := hEv2
+    have hRes := (hMix s0 s0 (.submit0 100) (.submit0 249) (.submit1 250) (.submit1 250)
+      trivial trivial trivial trivial
+      (fun _ _ _ _ _ => ⟨trivial, trivial⟩) (fun _ _ _ _ _ => ⟨trivial, trivial⟩)
+      rfl rfl rfl).2.2
+      { phase := .oneBid, bid0 := 100, bid1 := 0 } (.ok .bidAck) true (.ok (.winnerOut false)) tr1
+      { phase := .oneBid, bid0 := 249, bid1 := 0 } (.ok .bidAck) true (.ok (.winnerOut true)) tr2
+      hE1 hE2
+      (ReleasePolicy.effectiveEq_of_unauth auctionPolA (by simp [auctionPolA, s0]) (by simp [auctionPolA, s0]))
+    have hTrEq := (hRes.2.2.2.2.1 rfl).2.2.2
+      (ReleasePolicy.effectiveEq_of_unauth auctionPolA (by simp [auctionPolA]) (by simp [auctionPolA]))
+    have hOutEq : tr1.postPubOut = tr2.postPubOut := congrArg MixedPairedTrace.postPubOut hTrEq
+    rw [hO1, hO2] at hOutEq
+    cases hOutEq
+
+/-- Blind destination system (`blindSysB`): uses the EXACT un-widened `auctionPolB` yet sets
+    `pubOut := ()`, `pubEffs := ()`, `pubObs := ()`, hiding `evilStepB`'s concrete secret leak! -/
+def blindSysB : PairedRunSystem AuctionReprB H3AuctionCmd H3AuctionOut H3AuctionErr H3AuctionEff
+    Unit H3AuctionPhase H3AuctionPubCmd Unit Unit Unit Bool where
+  contract := evilAuctionSysB.contract
+  run := fun st cmd =>
+    let (st', out, effs) := evilStepB st cmd
+    some (st', out, effs, ())
+  run_sound := fun _ _ _ _ _ _ _ _ h => by
+    simp only [Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl, rfl, _⟩ := h; rfl
+  pubState := AuctionReprB.phase
+  pubIn    := h3PubCmd
+  pubOut   := fun _ => ()
+  pubEffs  := fun _ => ()
+  pubObs   := fun _ => ()
+  pol      := auctionPolB
+
+/-- **Hardening Negative Rejection #7 — Blind Destination Projections (`blindSysB`):**
+    `blindSysB` uses un-widened `auctionPolB` and trivially satisfies `PairedRunNI blindSysB`
+    while leaking `bid0 ≥ 200` in its concrete `Outcome`, yet is strictly rejected by BOTH
+    `HandoffTransferNI` (`xfer_pubOut_back` & `xfer_pubEffs_back`) AND `MixedPairedRunNI`
+    (which enforces `sysA.pubOut`/`sysA.pubEffs` equality on post-cut outputs/effects)! -/
+theorem neg_7_blind_destination_projections_rejected :
+    PairedRunNI blindSysB ∧
+    ¬ HandoffTransferNI auctionSysA blindSysB xferAuctionAB auctionHandoffObs ∧
+    ¬ (∀ e1 e2, blindSysB.pubEffs e1 = blindSysB.pubEffs e2 → auctionSysA.pubEffs e1 = auctionSysA.pubEffs e2) ∧
+    ¬ MixedPairedRunNI auctionSysA blindSysB (auctionPublicSwitch .oneBid) xferAuctionAB auctionHandoffObs := by
+  have hBlindNI : PairedRunNI blindSysB := by
+    intro s1 s2 i1 i2 _ _ _ _ hps hpi
+    refine ⟨Iff.rfl, fun s1' o1 e1 ob1 s2' o2 e2 ob2 hr1 hr2 => ?_⟩
+    simp only [blindSysB, Option.some.injEq, Prod.mk.injEq] at hr1 hr2
+    obtain ⟨rfl, rfl, rfl, _⟩ := hr1
+    obtain ⟨rfl, rfl, rfl, _⟩ := hr2
+    have hPh : s1.phase = s2.phase := hps
+    cases hp1 : s1.phase <;> rw [hp1] at hPh <;>
+    · cases i1 <;> cases i2 <;> simp [blindSysB, h3PubCmd] at hpi
+      all_goals simp [evilStepB, blindSysB, auctionPolB, hp1, ← hPh]
+  refine ⟨hBlindNI, ?_, ?_, ?_⟩
+  · intro hX
+    have hEq := hX.xfer_pubOut_back (.ok .bidAck) (.ok (.winnerOut true)) rfl
+    simp [auctionSysA] at hEq
+  · intro hEffBack
+    have hEq := hEffBack [] [.evBid false] rfl
+    simp [auctionSysA] at hEq
+  · intro hMix
+    let s0 : AuctionReprA := { phase := .openPhase, bid0 := 0, bid1 := 0 }
+    have hEv1 : ∃ tr1,
+        evalMixedPaired auctionSysA blindSysB (auctionPublicSwitch .oneBid) xferAuctionAB auctionHandoffObs
+          s0 (.submit0 100) (.submit1 250) =
+          some ({ phase := .oneBid, bid0 := 100, bid1 := 0 }, .ok .bidAck, true, .ok (.winnerOut false), tr1) ∧
+        tr1.postPubOut = .ok (.winnerOut false) := by
+      simp [evalMixedPaired, auctionSysA, blindSysB, auctionStepA, evilStepB,
+        auctionPublicSwitch, xferAuctionAB, auctionHandoffObs, s0,
+        show (H3AuctionPhase.oneBid == H3AuctionPhase.oneBid) = true from rfl]
+    have hEv2 : ∃ tr2,
+        evalMixedPaired auctionSysA blindSysB (auctionPublicSwitch .oneBid) xferAuctionAB auctionHandoffObs
+          s0 (.submit0 249) (.submit1 250) =
+          some ({ phase := .oneBid, bid0 := 249, bid1 := 0 }, .ok .bidAck, true, .ok (.winnerOut true), tr2) ∧
+        tr2.postPubOut = .ok (.winnerOut true) := by
+      simp [evalMixedPaired, auctionSysA, blindSysB, auctionStepA, evilStepB,
+        auctionPublicSwitch, xferAuctionAB, auctionHandoffObs, s0,
+        show (H3AuctionPhase.oneBid == H3AuctionPhase.oneBid) = true from rfl]
+    obtain ⟨tr1, hE1, hO1⟩ := hEv1
+    obtain ⟨tr2, hE2, hO2⟩ := hEv2
+    have hRes := (hMix s0 s0 (.submit0 100) (.submit0 249) (.submit1 250) (.submit1 250)
+      trivial trivial trivial trivial
+      (fun _ _ _ _ _ => ⟨trivial, trivial⟩) (fun _ _ _ _ _ => ⟨trivial, trivial⟩)
+      rfl rfl rfl).2.2
+      { phase := .oneBid, bid0 := 100, bid1 := 0 } (.ok .bidAck) true (.ok (.winnerOut false)) tr1
+      { phase := .oneBid, bid0 := 249, bid1 := 0 } (.ok .bidAck) true (.ok (.winnerOut true)) tr2
+      hE1 hE2
+      (ReleasePolicy.effectiveEq_of_unauth auctionPolA (by simp [auctionPolA, s0]) (by simp [auctionPolA, s0]))
+    have hTrEq := (hRes.2.2.2.2.1 rfl).2.2.2
+      (ReleasePolicy.effectiveEq_of_unauth auctionPolA (by simp [auctionPolA]) (by simp [auctionPolA]))
+    have hOutEq : tr1.postPubOut = tr2.postPubOut := congrArg MixedPairedTrace.postPubOut hTrEq
+    rw [hO1, hO2] at hOutEq
+    cases hOutEq
+
+/-- Leaky prefix system (`leakySysA`): leaks `50 ≤ amt` via timing channel on `submit0`. -/
+def leakySysA : PairedRunSystem AuctionReprA H3AuctionCmd H3AuctionOut H3AuctionErr H3AuctionEff
+    (ObsChannels (Outcome H3AuctionOut H3AuctionErr) Nat Nat String String)
+    H3AuctionPhase H3AuctionPubCmd (Outcome H3AuctionOut H3AuctionErr) (List H3AuctionEff)
+    (ObsChannels (Outcome H3AuctionOut H3AuctionErr) Nat Nat String String) Bool where
+  contract := auctionSysA.contract
+  run := fun st cmd =>
+    let (st', out, effs) := auctionStepA st cmd
+    let tLeak := match cmd with | .submit0 a => if 50 ≤ a then 99 else 7 | _ => 7
+    some (st', out, effs,
+      { pubOut := out, timing := tLeak, varLen := 32, selection := "reprA_leaky", recovery := "wal_A" })
+  run_sound := fun _ _ _ _ _ _ _ _ h => by
+    simp only [Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl, rfl, _⟩ := h; rfl
+  pubState := AuctionReprA.phase
+  pubIn    := h3PubCmd
+  pubOut   := id
+  pubEffs  := id
+  pubObs   := id
+  pol      := auctionPolA
+
+/-- Always-diverging destination system (`divergingSysB`): never terminates post-cut. -/
+def divergingSysB : PairedRunSystem AuctionReprB H3AuctionCmd H3AuctionOut H3AuctionErr H3AuctionEff
+    (ObsChannels (Outcome H3AuctionOut H3AuctionErr) Nat Nat String String)
+    H3AuctionPhase H3AuctionPubCmd (Outcome H3AuctionOut H3AuctionErr) (List H3AuctionEff)
+    (ObsChannels (Outcome H3AuctionOut H3AuctionErr) Nat Nat String String) Bool where
+  contract := auctionSysB.contract
+  run := fun _ _ => none
+  run_sound := fun _ _ _ _ _ _ _ _ h => by cases h
+  pubState := AuctionReprB.phase
+  pubIn    := h3PubCmd
+  pubOut   := id
+  pubEffs  := id
+  pubObs   := id
+  pol      := auctionPolB
+
+/-- **Hardening Negative Rejection #8 — Post-Cut Non-Termination Cannot Mask Prefix Leaks (`leakySysA`):**
+    Even when `divergingSysB` ALWAYS fails to terminate post-cut (making full-run Conjunct 3
+    100% vacuous), Conjunct 2 of `MixedPairedRunNI` unconditionally rejects `leakySysA`! -/
+theorem neg_8_postcut_nontermination_leaky_prefix_rejected :
+    PairedRunNI divergingSysB ∧
+    (∀ s0 iPre iPost,
+      evalMixedPaired leakySysA divergingSysB (fun _ => true) xferAuctionAB auctionHandoffObs s0 iPre iPost = none) ∧
+    ¬ MixedPairedRunNI leakySysA divergingSysB (fun _ => true) xferAuctionAB auctionHandoffObs := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro _ _ _ _ _ _ _ _ _ _
+    exact ⟨Iff.rfl, fun _ _ _ _ _ _ _ _ h1 _ => by cases h1⟩
+  · intro s0 iPre iPost
+    simp [evalMixedPaired, leakySysA, divergingSysB]
+  · intro hMix
+    let s0 : AuctionReprA := { phase := .openPhase, bid0 := 0, bid1 := 0 }
+    have hPre := (hMix s0 s0 (.submit0 10) (.submit0 90) .close .close
+      trivial trivial trivial trivial
+      (fun _ _ _ _ _ => ⟨trivial, trivial⟩) (fun _ _ _ _ _ => ⟨trivial, trivial⟩)
+      rfl rfl rfl).2.1
+      { phase := .oneBid, bid0 := 10, bid1 := 0 } (.ok .bidAck) [.evBid false]
+        { pubOut := .ok .bidAck, timing := 7, varLen := 32, selection := "reprA_leaky", recovery := "wal_A" }
+      { phase := .oneBid, bid0 := 90, bid1 := 0 } (.ok .bidAck) [.evBid false]
+        { pubOut := .ok .bidAck, timing := 99, varLen := 32, selection := "reprA_leaky", recovery := "wal_A" }
+      rfl rfl
+    have hObsEq := (hPre.2.2
+      (ReleasePolicy.effectiveEq_of_unauth auctionPolA (by simp [auctionPolA, s0]) (by simp [auctionPolA, s0]))).2.2.2.1
+    simp [leakySysA] at hObsEq
+
+/-- **Hardening Negative Rejection #9 — Secret-Biased Composite Cuts & Flag/Mode Laundering (`composeBoundaries`):**
+    Composing an unguarded `.stateless / .codeOnly` stage `bAB` (which exposes private secret
+    into `kB.publicSnapshot`) with a `.probabilisticSecret / .canonical` stage `bBC`
+    (`requireNoSecretBias = true`, `requireCondDistLaw = true`, `eligible kB := 50 ≤ kB.publicSnapshot`):
+    1. NEVER downgrades `cutClass` or launders `transferMode` to `.codeOnly`,
+    2. NEVER strips `bBC`'s `requireNoSecretBias` or `requireCondDistLaw` flags,
+    3. Preserves `(cutClassSupport bAC.cutClass bAC.transferMode).isSupported = true`,
+    4. Strictly refutes `Replaceable` on the secret-biased composite cut via `noSecretBiasSound`! -/
+theorem neg_9_secret_biased_composite_cut_rejected :
+    let compContract : HistoryContract Unit Unit :=
+      { legalHistory := fun _ => True, prefixClosed := fun _ _ _ => trivial }
+    let compRealA : Realization Unit Nat Unit Unit :=
+      { binding := { realizationDigest := "rA", admissionRootDigest := "aA",
+                     schemaDigest := "schema_comp_A", theoremId := "tA" }
+        init := fun k =>
+          k.publicSnapshot = () ∧
+          k.privateHandle.secretBlobDigest = some "opaque_secret" ∧
+          k.obligations = emptyObligations ∧
+          k.owner = { ownerEpoch := 1, ownerSeq := 0, snapshotVersion := 0, fenced := true } ∧
+          k.cutClass = .stateless ∧
+          k.schemaDigest = "schema_comp_A"
+        step := fun _ _ _ _ => False
+        crash := fun _ _ _ => False
+        inv := fun _ => True }
+    let compRealC : Realization Nat Unit Unit Unit :=
+      { binding := { realizationDigest := "rC", admissionRootDigest := "aC",
+                     schemaDigest := "schema_comp_C", theoremId := "tC" }
+        init := fun _ => True
+        step := fun _ _ _ _ => False
+        crash := fun _ _ _ => False
+        inv := fun _ => True }
+    let bAB : HandoffBoundary Unit Nat Nat Unit Unit Unit :=
+      { cutClass := .stateless
+        transferMode := .codeOnly
+        requireNoSecretBias := false
+        requireCondDistLaw := false
+        eligible := fun _ => True
+        transfer := fun kA kB =>
+          kB = { publicSnapshot := kA.privateHandle.privateState
+                 privateHandle := { secretBlobDigest := none, privateState := () }
+                 obligations := kA.obligations
+                 owner := { kA.owner with ownerEpoch := kA.owner.ownerEpoch + 1, fenced := true }
+                 cutClass := .probabilisticSecret
+                 schemaDigest := "schema_comp_B" }
+        preCommitCrash := fun _ _ _ => False
+        obsProject := id
+        obligationPreserved := fun kA kB => ObligationsPreserved kA.obligations kB.obligations
+        ownerMonotone := OwnerMonotone }
+    let bBC : HandoffBoundary Nat Unit Nat Unit Unit Unit :=
+      { cutClass := .probabilisticSecret
+        transferMode := .canonical
+        requireNoSecretBias := true
+        requireCondDistLaw := true
+        eligible := fun kB => 50 ≤ kB.publicSnapshot
+        transfer := fun kB kC =>
+          kC = { kB with owner := { kB.owner with ownerEpoch := kB.owner.ownerEpoch + 1, fenced := true },
+                         schemaDigest := "schema_comp_C" }
+        preCommitCrash := fun _ _ _ => False
+        obsProject := id
+        obligationPreserved := fun kB kC => ObligationsPreserved kB.obligations kC.obligations
+        ownerMonotone := OwnerMonotone }
+    let bAC := composeBoundaries bAB bBC
+    bAC.cutClass = .probabilisticSecret ∧
+    bAC.transferMode = .canonical ∧
+    bAC.requireNoSecretBias = true ∧
+    bAC.requireCondDistLaw = true ∧
+    (cutClassSupport bAC.cutClass bAC.transferMode).isSupported = true ∧
+    joinCutClass .reprChanging .stateless = .reprChanging ∧
+    joinTransferMode .direct .codeOnly = .direct ∧
+    ¬ Replaceable compContract compRealA compRealC bAC := by
+  intro compContract compRealA compRealC bAB bBC bAC
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+  intro hRep
+  let kLow : LiveCut Unit Nat :=
+    { publicSnapshot := ()
+      privateHandle := { secretBlobDigest := some "opaque_secret", privateState := 10 }
+      obligations := emptyObligations
+      owner := { ownerEpoch := 1, ownerSeq := 0, snapshotVersion := 0, fenced := true }
+      cutClass := .stateless
+      schemaDigest := "schema_comp_A" }
+  let kHigh : LiveCut Unit Nat :=
+    { kLow with privateHandle := { kLow.privateHandle with privateState := 90 } }
+  have hCovLow : CoveredHistory compRealA [] kLow :=
+    ⟨kLow, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, RunFrom.nil _⟩
+  have hCovHigh : CoveredHistory compRealA [] kHigh :=
+    ⟨kHigh, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, RunFrom.nil _⟩
+  have hPubEq : kLow.publicView = kHigh.publicView :=
+    (publicView_independent_of_private_state kLow 90).symm
+  have hEligHigh : bAC.eligible kHigh := by
+    refine ⟨trivial, fun kB hT => ?_⟩
+    subst hT
+    dsimp [bBC, kHigh, kLow]
+    omega
+  have hEligLow : bAC.eligible kLow :=
+    (hRep.noSecretBiasSound rfl [] [] kLow kHigh hCovLow hCovHigh hPubEq).mpr hEligHigh
+  let kBLow : LiveCut Nat Unit :=
+    { publicSnapshot := 10
+      privateHandle := { secretBlobDigest := none, privateState := () }
+      obligations := emptyObligations
+      owner := { ownerEpoch := 2, ownerSeq := 0, snapshotVersion := 0, fenced := true }
+      cutClass := .probabilisticSecret
+      schemaDigest := "schema_comp_B" }
+  have hFiftyLeTen : 50 ≤ 10 := hEligLow.2 kBLow rfl
+  omega
+
+/-- Top-level AU-H3 sanity check uniting all 3 Contract E witnesses and all 9 negative rejections. -/
 theorem au_h3_sanity_check :
     (∀ k : Nat, k ≤ 5 →
       ∃ kB,
@@ -1973,8 +2522,8 @@ theorem au_h3_sanity_check :
     (∀ ph : H3AuctionPhase,
       PublicSwitchInvariant auctionSysA.pubState (auctionPublicSwitch ph) ∧
       MixedPairedRunNI auctionSysA auctionSysB (auctionPublicSwitch ph) xferAuctionAB auctionHandoffObs) ∧
-    MixedCondDistPreservation lotteryHandoff_BtoS_canon lotterySpecDraw1 lotterySpecDraw2Kernel ∧
-    MixedCondDistPreservation lotteryHandoff_StoB_canon lotterySpecDraw1 lotterySpecDraw2Kernel :=
+    MixedCondDistPreservation lotteryHandoff_BtoS lotterySpecDraw1 lotterySpecDraw2Kernel ∧
+    MixedCondDistPreservation lotteryHandoff_StoB lotterySpecDraw1 lotterySpecDraw2Kernel :=
   ⟨pos_lease_5tick_all_cuts_0_to_5.1,
    pos_auction_handoff_all_four_phases.1,
    pos_lottery_bidirectional_all_cuts.1,

@@ -74,11 +74,11 @@ theorem obligationsPreserved_trans {o1 o2 o3 : ObligationState}
    h23.2.2.2.1.trans h12.2.2.2.1, h23.2.2.2.2.1.trans h12.2.2.2.2.1,
    h23.2.2.2.2.2.1.trans h12.2.2.2.2.2.1, h23.2.2.2.2.2.2.trans h12.2.2.2.2.2.2⟩
 
-/-- Exact preservation of every active lease obligation (remaining ticks, total ticks,
-    elapsed ticks, epoch, and holder — strictly forbidding deadline reset). -/
+/-- Exact preservation of every active lease obligation (exact list equality preserving
+    multiplicity, remaining ticks, total ticks, elapsed ticks, epoch, and holder — strictly
+    forbidding deadline reset or multiplicity swaps). -/
 def LeaseRemainingPreserved (oA oB : ObligationState) : Prop :=
-  oB.leases.length = oA.leases.length ∧
-  ∀ l, l ∈ oB.leases ↔ l ∈ oA.leases
+  oB.leases = oA.leases
 
 /-- Exact authorization check for an inherited capability grant at `(ownerEpoch, clockEpoch)`:
     the grant must be present (not revoked) and its `epochBound` must cover both epochs. -/
@@ -110,7 +110,7 @@ theorem obligationsPreserved_extracts_all {oA oB : ObligationState}
       GrantAuthorized oA ownerEpoch clockEpoch gid cap) := by
   have hLeases : oB.leases = oA.leases := h.2.2.2.2.2.1
   have hGrants : oB.grants = oA.grants := h.2.2.2.2.1
-  refine ⟨⟨congrArg List.length hLeases, fun l => by rw [hLeases]⟩,
+  refine ⟨hLeases,
           ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.2.2⟩, ?_⟩
   intro ownerEpoch clockEpoch gid cap
   simp [GrantAuthorized, hGrants]
@@ -398,15 +398,82 @@ theorem compose_successive_cuts
     rw [hFn, List.map_id]
   rwa [hMapC] at hCrashMap
 
-/-- Direct composite boundary for back-to-back handoff `A → B → C`. -/
+/-- Monotone security/stricter-requirement rank on `CutClass`:
+    ensures composite boundaries NEVER downgrade stricter classes (`.reprChanging`,
+    `.outstandingEffect`, `.leaseConcurrent`, `.probabilisticSecret`, `.distributed`)
+    to weaker classes (`.stateless`, `.quiescent`, `.checkpoint`). -/
+def cutClassRank : CutClass → Nat
+  | .stateless           => 0
+  | .quiescent           => 1
+  | .checkpoint          => 2
+  | .reprChanging        => 3
+  | .outstandingEffect   => 4
+  | .leaseConcurrent     => 5
+  | .probabilisticSecret => 6
+  | .distributed         => 7
+
+/-- Conservative semilattice join on `CutClass` (commutative, associative, idempotent). -/
+def joinCutClass (c1 c2 : CutClass) : CutClass :=
+  if cutClassRank c1 ≤ cutClassRank c2 then c2 else c1
+
+/-- Monotone rank on `TransferMode`: ensures composite boundaries NEVER launder
+    non-`.codeOnly` modes (`.direct`, `.canonical`, `.incremental`) down to `.codeOnly`. -/
+def transferModeRank : TransferMode → Nat
+  | .codeOnly    => 0
+  | .direct      => 1
+  | .canonical   => 2
+  | .incremental => 3
+
+/-- Conservative semilattice join on `TransferMode` (commutative, associative, idempotent). -/
+def joinTransferMode (m1 m2 : TransferMode) : TransferMode :=
+  if transferModeRank m1 ≤ transferModeRank m2 then m2 else m1
+
+/-- If `joinCutClass c1 c2 = .probabilisticSecret`, then at least one component cut class
+    was `.probabilisticSecret`. -/
+theorem joinCutClass_eq_probabilisticSecret {c1 c2 : CutClass}
+    (h : joinCutClass c1 c2 = .probabilisticSecret) :
+    c1 = .probabilisticSecret ∨ c2 = .probabilisticSecret := by
+  cases c1 <;> cases c2 <;> simp [joinCutClass, cutClassRank] at h ⊢
+
+/-- Conservative boundary join preserves `(cutClassSupport cls mode).isSupported = true`
+    while forbidding any downgrade to `.codeOnly` or weaker `CutClass`. -/
+theorem cutClassSupport_join {c1 c2 : CutClass} {m1 m2 : TransferMode}
+    (h1 : (cutClassSupport c1 m1).isSupported = true)
+    (h2 : (cutClassSupport c2 m2).isSupported = true) :
+    (cutClassSupport (joinCutClass c1 c2) (joinTransferMode m1 m2)).isSupported = true := by
+  have hNotDist : joinCutClass c1 c2 ≠ .distributed := by
+    cases c1 <;> cases c2 <;>
+      simp [cutClassSupport, CutSupportStatus.isSupported] at h1 h2 <;>
+      simp [joinCutClass, cutClassRank]
+  cases hm : joinTransferMode m1 m2 with
+  | codeOnly =>
+    have hm1 : m1 = .codeOnly := by
+      cases m1 <;> cases m2 <;> simp [joinTransferMode, transferModeRank] at hm ⊢
+    have hm2 : m2 = .codeOnly := by
+      cases m1 <;> cases m2 <;> simp [joinTransferMode, transferModeRank] at hm ⊢
+    subst hm1; subst hm2
+    cases c1 <;> cases c2 <;>
+      simp [cutClassSupport, CutSupportStatus.isSupported] at h1 h2 <;>
+      simp [joinCutClass, cutClassRank, cutClassSupport, CutSupportStatus.isSupported]
+  | direct =>
+    cases hc : joinCutClass c1 c2 <;> first | exact absurd hc hNotDist | rfl
+  | canonical =>
+    cases hc : joinCutClass c1 c2 <;> first | exact absurd hc hNotDist | rfl
+  | incremental =>
+    cases hc : joinCutClass c1 c2 <;> first | exact absurd hc hNotDist | rfl
+
+/-- Direct composite boundary for back-to-back handoff `A → B → C`.
+    Conservatively joins `cutClass`, `transferMode`, `requireNoSecretBias`, and
+    `requireCondDistLaw` so stricter security flags and non-`.codeOnly` / stricter
+    cut-class obligations on EITHER stage can NEVER be stripped or downgraded. -/
 def composeBoundaries {PubA PrivA PubB PrivB PubC PrivC In Obs : Type}
     (bAB : HandoffBoundary PubA PrivA PubB PrivB In Obs)
     (bBC : HandoffBoundary PubB PrivB PubC PrivC In Obs) :
     HandoffBoundary PubA PrivA PubC PrivC In Obs where
-  cutClass            := bAB.cutClass
-  transferMode        := bAB.transferMode
-  requireNoSecretBias := bAB.requireNoSecretBias
-  requireCondDistLaw  := bAB.requireCondDistLaw
+  cutClass            := joinCutClass bAB.cutClass bBC.cutClass
+  transferMode        := joinTransferMode bAB.transferMode bBC.transferMode
+  requireNoSecretBias := bAB.requireNoSecretBias || bBC.requireNoSecretBias
+  requireCondDistLaw  := bAB.requireCondDistLaw || bBC.requireCondDistLaw
   eligible            := fun kA => bAB.eligible kA ∧ ∀ kB, bAB.transfer kA kB → bBC.eligible kB
   transfer            := fun kA kC => ∃ kB, bAB.transfer kA kB ∧ bBC.transfer kB kC
   preCommitCrash      := bAB.preCommitCrash
@@ -416,7 +483,8 @@ def composeBoundaries {PubA PrivA PubB PrivB PubC PrivC In Obs : Type}
 
 /-- Full compositional closure (`CutComposable.comp`): composes `CutComposable A B` and
     `CutComposable B C` into `CutComposable A C` (and therefore `Replaceable A C`), enabling
-    inductive composition over arbitrary finite chains of successive cuts! -/
+    inductive composition over arbitrary finite chains of successive cuts while preserving
+    the union of security flags and conservatively joined cut class / transfer mode! -/
 theorem CutComposable.comp
     {PubA PrivA PubB PrivB PubC PrivC In Obs : Type}
     {contract : HistoryContract In Obs}
@@ -431,7 +499,7 @@ theorem CutComposable.comp
     (hAB : CutComposable contract compatA compatB A B bAB)
     (hBC : CutComposable contract compatB compatC B C bBC)
     (hNonVac : ∃ h kA, CoveredHistory A h kA ∧ (composeBoundaries bAB bBC).eligible kA)
-    (hNoBias : bAB.requireNoSecretBias = true →
+    (hNoBias : (bAB.requireNoSecretBias || bBC.requireNoSecretBias) = true →
       ∀ h1 h2 k1 k2, CoveredHistory A h1 k1 → CoveredHistory A h2 k2 →
         k1.publicView = k2.publicView →
         ((composeBoundaries bAB bBC).eligible k1 ↔ (composeBoundaries bAB bBC).eligible k2)) :
@@ -439,7 +507,8 @@ theorem CutComposable.comp
   have hFn1 : bAB.obsProject = id := funext hAB.replaceable.obsProjectFaithful
   have hFn2 : bBC.obsProject = id := funext hBC.replaceable.obsProjectFaithful
   have hRep : Replaceable contract A C (composeBoundaries bAB bBC) :=
-    { modeSupported            := hAB.replaceable.modeSupported
+    { modeSupported            :=
+        cutClassSupport_join hAB.replaceable.modeSupported hBC.replaceable.modeSupported
       schemaNonEmpty           := ⟨hAB.replaceable.schemaNonEmpty.1, hBC.replaceable.schemaNonEmpty.2⟩
       obligationPreservedSound := fun _ _ h => h
       ownerMonotoneSound       := fun _ _ h => h
@@ -447,7 +516,13 @@ theorem CutComposable.comp
       obsProjectFaithful       := fun e => by
         dsimp [composeBoundaries]
         rw [hAB.replaceable.obsProjectFaithful, hBC.replaceable.obsProjectFaithful]
-      probabilisticPolicyEnforced := hAB.replaceable.probabilisticPolicyEnforced
+      probabilisticPolicyEnforced := fun hProb => by
+        dsimp [composeBoundaries] at hProb ⊢
+        rcases joinCutClass_eq_probabilisticSecret hProb with h1 | h2
+        · obtain ⟨hb, hc⟩ := hAB.replaceable.probabilisticPolicyEnforced h1
+          simp [hb, hc]
+        · obtain ⟨hb, hc⟩ := hBC.replaceable.probabilisticPolicyEnforced h2
+          simp [hb, hc]
       noSecretBiasSound        := hNoBias
       nonVacuousCut            := hNonVac
       transferSound := by
@@ -928,53 +1003,70 @@ abbrev HandoffObsChannels (Tim Len Rec : Type) := ObsChannels Unit Tim Len Bool 
     - Preserves invariants and domain on `B`.
     - Publicly equivalent source states transfer to publicly equivalent destination states.
     - Cutover `ObsChannels` depend strictly on public state & public switch bit.
-    - Public input equivalence transfers from `A` to `B`. -/
+    - Public input equivalence transfers from `A` to `B`.
+    - Enforces release-policy non-widening across `xfer` (`xfer_auth_iff`,
+      `xfer_rel_nonwidening`), preventing destination policy widening or early leaks.
+    - Enforces AU-R3-style public output/effect reflection (`xfer_pubOut_back`,
+      `xfer_pubEffs_back`), preventing blind destination projections from hiding leaks. -/
 structure HandoffTransferNI
-    {SA SB I O E Eff ObsA ObsB PS PI PO PEff PObsA PObsB Rel TimH LenH RecH : Type}
-    (sysA : PairedRunSystem SA I O E Eff ObsA PS PI PO PEff PObsA Rel)
-    (sysB : PairedRunSystem SB I O E Eff ObsB PS PI PO PEff PObsB Rel)
+    {SA SB I O E Eff ObsA ObsB PS PI POA POB PEffA PEffB PObsA PObsB RelA RelB TimH LenH RecH : Type}
+    (sysA : PairedRunSystem SA I O E Eff ObsA PS PI POA PEffA PObsA RelA)
+    (sysB : PairedRunSystem SB I O E Eff ObsB PS PI POB PEffB PObsB RelB)
     (xfer : SA → SB)
     (handoffObs : SA → Bool → HandoffObsChannels TimH LenH RecH) : Prop where
-  xfer_inv       : ∀ sA, sysA.contract.inv sA → sysB.contract.inv (xfer sA)
-  xfer_dom       : ∀ sA i, sysA.contract.inv sA → sysA.contract.dom sA i → sysB.contract.dom (xfer sA) i
-  xfer_pubState  : ∀ s1 s2, sysA.pubState s1 = sysA.pubState s2 →
+  xfer_inv             : ∀ sA, sysA.contract.inv sA → sysB.contract.inv (xfer sA)
+  xfer_dom             : ∀ sA i, sysA.contract.inv sA → sysA.contract.dom sA i → sysB.contract.dom (xfer sA) i
+  xfer_pubState        : ∀ s1 s2, sysA.pubState s1 = sysA.pubState s2 →
     sysB.pubState (xfer s1) = sysB.pubState (xfer s2)
-  xfer_obs_pub   : ∀ s1 s2 sw, sysA.pubState s1 = sysA.pubState s2 →
+  xfer_obs_pub         : ∀ s1 s2 sw, sysA.pubState s1 = sysA.pubState s2 →
     handoffObs s1 sw = handoffObs s2 sw
-  handoff_sel_eq : ∀ s sw, (handoffObs s sw).selection = sw
-  xfer_pubIn     : ∀ i1 i2, sysA.pubIn i1 = sysA.pubIn i2 → sysB.pubIn i1 = sysB.pubIn i2
+  handoff_sel_eq       : ∀ s sw, (handoffObs s sw).selection = sw
+  xfer_pubIn           : ∀ i1 i2, sysA.pubIn i1 = sysA.pubIn i2 → sysB.pubIn i1 = sysB.pubIn i2
+  xfer_auth_iff        : ∀ sA i o, sysA.contract.inv sA →
+    (sysB.pol.authorized (xfer sA) i o ↔ sysA.pol.authorized sA i o)
+  xfer_rel_nonwidening : ∀ s1 s2 i1 i2 o1 o2,
+    sysA.contract.inv s1 → sysA.contract.inv s2 →
+    sysA.pol.EffectiveEq s1 i1 o1 s2 i2 o2 →
+    sysB.pol.EffectiveEq (xfer s1) i1 o1 (xfer s2) i2 o2
+  xfer_pubOut_back     : ∀ o1 o2, sysB.pubOut o1 = sysB.pubOut o2 → sysA.pubOut o1 = sysA.pubOut o2
+  xfer_pubEffs_back    : ∀ e1 e2, sysB.pubEffs e1 = sysB.pubEffs e2 → sysA.pubEffs e1 = sysA.pubEffs e2
 
 /-- Public observation trace of a single-cut mixed paired-run execution:
     prefix outcome/effects/obs in `A`, handoff cutover `ObsChannels`, and
-    continuation outcome/effects/obs in either `B` (if switched) or `A` (if stayed). -/
+    continuation outcome/effects/obs projected under BOTH source `sysA` public views
+    (`postPubOut`, `postPubEffs`) and active destination public views
+    (`postDstPubOut`, `postDstPubEffs`) so a blind `sysB.pubOut`/`sysB.pubEffs`
+    can NEVER hide concrete leaks! -/
 structure MixedPairedTrace
-    (PS PO PEff PObsA PObsB TimH LenH RecH : Type) where
-  preOk        : Bool
-  prePubState  : PS
-  prePubOut    : PO
-  prePubEffs   : PEff
-  prePubObs    : PObsA
-  cutObs       : HandoffObsChannels TimH LenH RecH
-  postOk       : Bool
-  postPubState : PS
-  postPubOut   : PO
-  postPubEffs  : PEff
-  postPubObs   : Sum PObsA PObsB
+    (PS POA POB PEffA PEffB PObsA PObsB TimH LenH RecH : Type) where
+  preOk          : Bool
+  prePubState    : PS
+  prePubOut      : POA
+  prePubEffs     : PEffA
+  prePubObs      : PObsA
+  cutObs         : HandoffObsChannels TimH LenH RecH
+  postOk         : Bool
+  postPubState   : PS
+  postPubOut     : POA
+  postPubEffs    : PEffA
+  postDstPubOut  : Sum POA POB
+  postDstPubEffs : Sum PEffA PEffB
+  postPubObs     : Sum PObsA PObsB
   deriving DecidableEq, BEq, Repr
 
 /-- Evaluate a two-phase mixed run (`iPre` on `A`, then switch decision `shouldSwitch` +
     optional `xfer`, then `iPost` on `B` if switched else `A`), returning both the
     intermediate/continuation outcomes and the full multi-channel `MixedPairedTrace`. -/
 def evalMixedPaired
-    {SA SB I O E Eff ObsA ObsB PS PI PO PEff PObsA PObsB Rel TimH LenH RecH : Type}
-    (sysA : PairedRunSystem SA I O E Eff ObsA PS PI PO PEff PObsA Rel)
-    (sysB : PairedRunSystem SB I O E Eff ObsB PS PI PO PEff PObsB Rel)
+    {SA SB I O E Eff ObsA ObsB PS PI POA POB PEffA PEffB PObsA PObsB RelA RelB TimH LenH RecH : Type}
+    (sysA : PairedRunSystem SA I O E Eff ObsA PS PI POA PEffA PObsA RelA)
+    (sysB : PairedRunSystem SB I O E Eff ObsB PS PI POB PEffB PObsB RelB)
     (shouldSwitch : SA → Bool)
     (xfer : SA → SB)
     (handoffObs : SA → Bool → HandoffObsChannels TimH LenH RecH)
     (s0 : SA) (iPre iPost : I) :
     Option (SA × Outcome O E × Bool × Outcome O E ×
-      MixedPairedTrace PS PO PEff PObsA PObsB TimH LenH RecH) :=
+      MixedPairedTrace PS POA POB PEffA PEffB PObsA PObsB TimH LenH RecH) :=
   match sysA.run s0 iPre with
   | none => none
   | some (sMid, oPre, effPre, obsPre) =>
@@ -993,8 +1085,10 @@ def evalMixedPaired
             cutObs := cObs
             postOk := oPost.isOk
             postPubState := sysB.pubState sFinB
-            postPubOut := sysB.pubOut oPost
-            postPubEffs := sysB.pubEffs effPost
+            postPubOut := sysA.pubOut oPost
+            postPubEffs := sysA.pubEffs effPost
+            postDstPubOut := .inr (sysB.pubOut oPost)
+            postDstPubEffs := .inr (sysB.pubEffs effPost)
             postPubObs := .inr (sysB.pubObs obsPostB) })
     else
       match sysA.run sMid iPost with
@@ -1011,23 +1105,32 @@ def evalMixedPaired
             postPubState := sysA.pubState sFinA
             postPubOut := sysA.pubOut oPost
             postPubEffs := sysA.pubEffs effPost
+            postDstPubOut := .inl (sysA.pubOut oPost)
+            postDstPubEffs := .inl (sysA.pubEffs effPost)
             postPubObs := .inl (sysA.pubObs obsPostA) })
 
 /-- **Termination- and Authorization-Sensitive Paired-Run Secrecy Across Mixed Histories (`MixedPairedRunNI`):**
     For every pair of publicly equivalent initial states `(s1, s2)` and publicly
     equivalent `(prefix, continuation)` inputs:
-    - Prefix termination agrees (`isSome ↔ isSome`).
-    - Whenever prefix runs terminate and prefix authorized releases agree:
-      1. Post-handoff termination agrees,
-      2. Switch decision agrees (`sw1 = sw2`),
-      3. Cutover `ObsChannels` agree (`tr1.cutObs = tr2.cutObs`),
-      4. Prefix and post-cut acceptance polarity AND release authorization agree,
-      5. Whenever post-cut authorized releases ALSO agree, the entire multi-channel
-         `MixedPairedTrace` (all 5 `ObsChannels`, public outputs, effects, states) is identical! -/
+    1. Prefix termination agrees (`isSome ↔ isSome`).
+    2. Whenever prefix runs terminate — UNCONDITIONALLY of whether `iPost` terminates —
+       prefix acceptance polarity and release authorization agree, AND under prefix
+       `sysA.pol.EffectiveEq`:
+       - prefix public post-state, output, effects, and all 5 `ObsChannels` agree,
+       - switch decision agrees (`shouldSwitch sMid1 = shouldSwitch sMid2`),
+       - cutover `ObsChannels` agree (`handoffObs sMid1 ... = handoffObs sMid2 ...`),
+       - post-handoff termination agrees (`evalMixedPaired ... isSome ↔ isSome`).
+    3. Whenever both full mixed runs terminate under prefix `sysA.pol.EffectiveEq`:
+       - switch decision, cutover `ObsChannels`, prefix/post-cut acceptance polarities agree,
+       - post-cut release authorization agrees against **`sysA.pol`** (forbidding policy
+         widening or early release across handoff),
+       - whenever post-cut **`sysA.pol.EffectiveEq`** holds, the entire multi-channel
+         `MixedPairedTrace` (including BOTH `sysA.pubOut`/`sysA.pubEffs` AND destination
+         `pubOut`/`pubEffs`/`pubObs`) is identical! -/
 def MixedPairedRunNI
-    {SA SB I O E Eff ObsA ObsB PS PI PO PEff PObsA PObsB Rel TimH LenH RecH : Type}
-    (sysA : PairedRunSystem SA I O E Eff ObsA PS PI PO PEff PObsA Rel)
-    (sysB : PairedRunSystem SB I O E Eff ObsB PS PI PO PEff PObsB Rel)
+    {SA SB I O E Eff ObsA ObsB PS PI POA POB PEffA PEffB PObsA PObsB RelA RelB TimH LenH RecH : Type}
+    (sysA : PairedRunSystem SA I O E Eff ObsA PS PI POA PEffA PObsA RelA)
+    (sysB : PairedRunSystem SB I O E Eff ObsB PS PI POB PEffB PObsB RelB)
     (shouldSwitch : SA → Bool)
     (xfer : SA → SB)
     (handoffObs : SA → Bool → HandoffObsChannels TimH LenH RecH) : Prop :=
@@ -1045,8 +1148,15 @@ def MixedPairedRunNI
     (∀ sMid1 oPre1 ePre1 obPre1 sMid2 oPre2 ePre2 obPre2,
       sysA.run s1 iPre1 = some (sMid1, oPre1, ePre1, obPre1) →
       sysA.run s2 iPre2 = some (sMid2, oPre2, ePre2, obPre2) →
+      oPre1.isOk = oPre2.isOk ∧
       (sysA.pol.authorized s1 iPre1 oPre1 ↔ sysA.pol.authorized s2 iPre2 oPre2) ∧
       (sysA.pol.EffectiveEq s1 iPre1 oPre1 s2 iPre2 oPre2 →
+        sysA.pubState sMid1 = sysA.pubState sMid2 ∧
+        sysA.pubOut oPre1 = sysA.pubOut oPre2 ∧
+        sysA.pubEffs ePre1 = sysA.pubEffs ePre2 ∧
+        sysA.pubObs obPre1 = sysA.pubObs obPre2 ∧
+        shouldSwitch sMid1 = shouldSwitch sMid2 ∧
+        handoffObs sMid1 (shouldSwitch sMid1) = handoffObs sMid2 (shouldSwitch sMid2) ∧
         ((evalMixedPaired sysA sysB shouldSwitch xfer handoffObs s1 iPre1 iPost1).isSome ↔
          (evalMixedPaired sysA sysB shouldSwitch xfer handoffObs s2 iPre2 iPost2).isSome))) ∧
     ∀ sMid1 oPre1 sw1 oPost1 tr1 sMid2 oPre2 sw2 oPost2 tr2,
@@ -1061,8 +1171,12 @@ def MixedPairedRunNI
       tr1.postOk = tr2.postOk ∧
       ((sw1 = true →
           (sysB.pol.authorized (xfer sMid1) iPost1 oPost1 ↔
-           sysB.pol.authorized (xfer sMid2) iPost2 oPost2) ∧
-          (sysB.pol.EffectiveEq (xfer sMid1) iPost1 oPost1 (xfer sMid2) iPost2 oPost2 → tr1 = tr2)) ∧
+           sysA.pol.authorized sMid1 iPost1 oPost1) ∧
+          (sysB.pol.authorized (xfer sMid2) iPost2 oPost2 ↔
+           sysA.pol.authorized sMid2 iPost2 oPost2) ∧
+          (sysA.pol.authorized sMid1 iPost1 oPost1 ↔
+           sysA.pol.authorized sMid2 iPost2 oPost2) ∧
+          (sysA.pol.EffectiveEq sMid1 iPost1 oPost1 sMid2 iPost2 oPost2 → tr1 = tr2)) ∧
        (sw1 = false →
           (sysA.pol.authorized sMid1 iPost1 oPost1 ↔
            sysA.pol.authorized sMid2 iPost2 oPost2) ∧
@@ -1074,9 +1188,9 @@ def MixedPairedRunNI
     then the mixed execution satisfies full termination- and authorization-sensitive
     multi-channel `MixedPairedRunNI`! -/
 theorem mixed_paired_run_ni
-    {SA SB I O E Eff ObsA ObsB PS PI PO PEff PObsA PObsB Rel TimH LenH RecH : Type}
-    {sysA : PairedRunSystem SA I O E Eff ObsA PS PI PO PEff PObsA Rel}
-    {sysB : PairedRunSystem SB I O E Eff ObsB PS PI PO PEff PObsB Rel}
+    {SA SB I O E Eff ObsA ObsB PS PI POA POB PEffA PEffB PObsA PObsB RelA RelB TimH LenH RecH : Type}
+    {sysA : PairedRunSystem SA I O E Eff ObsA PS PI POA PEffA PObsA RelA}
+    {sysB : PairedRunSystem SB I O E Eff ObsB PS PI POB PEffB PObsB RelB}
     {shouldSwitch : SA → Bool}
     {xfer : SA → SB}
     {handoffObs : SA → Bool → HandoffObsChannels TimH LenH RecH}
@@ -1091,11 +1205,15 @@ theorem mixed_paired_run_ni
   refine ⟨hPreBase.1, ?_, ?_⟩
   · intro m1 op1 ep1 ob1 m2 op2 ep2 ob2 hR1 hR2
     have hPair := hPreBase.2 m1 op1 ep1 ob1 m2 op2 ep2 ob2 hR1 hR2
-    refine ⟨hPair.2.1, fun hRelPre => ?_⟩
-    have hPrePubS := (hPair.2.2 hRelPre).1
+    refine ⟨hPair.1, hPair.2.1, fun hRelPre => ?_⟩
+    obtain ⟨hPrePubS, hPrePubO, hPrePubE, hPrePubObs⟩ := hPair.2.2 hRelPre
     have hSwEq : shouldSwitch m1 = shouldSwitch m2 := hPubSw m1 m2 hPrePubS
+    have hCutObs : handoffObs m1 (shouldSwitch m1) = handoffObs m2 (shouldSwitch m2) := by
+      rw [hSwEq]
+      exact hXfer.xfer_obs_pub m1 m2 (shouldSwitch m2) hPrePubS
     have ⟨hMidInv1, hMidDom1⟩ := hMidOk1 m1 op1 ep1 ob1 hR1
     have ⟨hMidInv2, hMidDom2⟩ := hMidOk2 m2 op2 ep2 ob2 hR2
+    refine ⟨hPrePubS, hPrePubO, hPrePubE, hPrePubObs, hSwEq, hCutObs, ?_⟩
     unfold evalMixedPaired
     rw [hR1, hR2]
     dsimp only
@@ -1189,12 +1307,17 @@ theorem mixed_paired_run_ni
                   (hXfer.xfer_pubState m1 m2 hPrePubS)
                   (hXfer.xfer_pubIn iPost1 iPost2 hPubPost)).2
                   f1 oo1 ef1 obB1 f2 oo2 ef2 obB2 hB1 hB2
+              have hAuth1 := hXfer.xfer_auth_iff m1 iPost1 oo1 hMidInv1
+              have hAuth2 := hXfer.xfer_auth_iff m2 iPost2 oo2 hMidInv2
               refine ⟨rfl, hCutObs, hPrePair.1, hPostPair.1, ?_, fun h => by cases h⟩
               intro _
-              refine ⟨hPostPair.2.1, fun hRelPost => ?_⟩
-              obtain ⟨hPostPubS, hPostPubO, hPostPubE, hPostPubObs⟩ := hPostPair.2.2 hRelPost
+              refine ⟨hAuth1, hAuth2, hAuth1.symm.trans (hPostPair.2.1.trans hAuth2), fun hRelPostA => ?_⟩
+              have hRelPostB := hXfer.xfer_rel_nonwidening m1 m2 iPost1 iPost2 oo1 oo2 hMidInv1 hMidInv2 hRelPostA
+              obtain ⟨hPostPubS, hPostPubO, hPostPubE, hPostPubObs⟩ := hPostPair.2.2 hRelPostB
+              have hSrcPubO := hXfer.xfer_pubOut_back oo1 oo2 hPostPubO
+              have hSrcPubE := hXfer.xfer_pubEffs_back ef1 ef2 hPostPubE
               simp only [hPrePair.1, hPrePubS, hPrePubO, hPrePubE, hPrePubObs, hCutObs,
-                hPostPair.1, hPostPubS, hPostPubO, hPostPubE, hPostPubObs]
+                hPostPair.1, hPostPubS, hSrcPubO, hSrcPubE, hPostPubO, hPostPubE, hPostPubObs]
         | false =>
           have hSw2 : shouldSwitch m2 = false := hSwEq.symm.trans hSw1
           rw [hSw1] at hEv1; rw [hSw2] at hEv2
@@ -1270,13 +1393,24 @@ theorem pairedSteps_ni {S I O E Eff Obs PS PI PO PEff PObs Rel : Type}
     obtain ⟨hFinEq, hTrEq⟩ := ih hPubS' hPubCs.2
     exact ⟨hFinEq, by simp [hPair.1, hPubS', hPubO, hPubE, hPubObs, hTrEq]⟩
 
-/-- Multi-step mixed-history NI across an arbitrary prefix `preCmds` in `A`, a public-only
-    switch decision + transfer `xfer` into `B`, and an arbitrary continuation `postCmds` in `B`
-    (supporting arbitrary declassifying release policies step by step)! -/
+private theorem pairedSteps_end_inv {S I O E Eff Obs PS PI PO PEff PObs Rel : Type}
+    {sys : PairedRunSystem S I O E Eff Obs PS PI PO PEff PObs Rel}
+    {s1 s2 s1Fin s2Fin : S} {cs1 cs2 : List I}
+    {tr1 tr2 : List (Bool × PS × PO × PEff × PObs)}
+    (hP : PairedSteps sys s1 s2 cs1 cs2 s1Fin s2Fin tr1 tr2) :
+    sys.contract.inv s1Fin ∧ sys.contract.inv s2Fin := by
+  induction hP with
+  | nil hi1 hi2 => exact ⟨hi1, hi2⟩
+  | cons _ _ _ _ _ _ _ _ ih => exact ih
+
+/-- Multi-step mixed-history NI across an arbitrary prefix `preCmds` in `A`, an active
+    public-only switch (`shouldSwitch m1 = true`) + transfer `xfer` into `B`, and an
+    arbitrary continuation `postCmds` in `B` — enforcing non-widening release authorization
+    and source-level public output/effect reflection at the cut boundary! -/
 theorem mixed_multiStep_paired_ni
-    {SA SB I O E Eff ObsA ObsB PS PI PO PEff PObsA PObsB Rel TimH LenH RecH : Type}
-    {sysA : PairedRunSystem SA I O E Eff ObsA PS PI PO PEff PObsA Rel}
-    {sysB : PairedRunSystem SB I O E Eff ObsB PS PI PO PEff PObsB Rel}
+    {SA SB I O E Eff ObsA ObsB PS PI POA POB PEffA PEffB PObsA PObsB RelA RelB TimH LenH RecH : Type}
+    {sysA : PairedRunSystem SA I O E Eff ObsA PS PI POA PEffA PObsA RelA}
+    {sysB : PairedRunSystem SB I O E Eff ObsB PS PI POB PEffB PObsB RelB}
     {shouldSwitch : SA → Bool}
     {xfer : SA → SB}
     {handoffObs : SA → Bool → HandoffObsChannels TimH LenH RecH}
@@ -1286,23 +1420,40 @@ theorem mixed_multiStep_paired_ni
     (hXfer : HandoffTransferNI sysA sysB xfer handoffObs)
     {s1 s2 m1 m2 : SA} {f1 f2 : SB}
     {pre1 pre2 post1 post2 : List I}
-    {trPre1 trPre2 : List (Bool × PS × PO × PEff × PObsA)}
-    {trPost1 trPost2 : List (Bool × PS × PO × PEff × PObsB)}
+    {trPre1 trPre2 : List (Bool × PS × POA × PEffA × PObsA)}
+    {trPost1 trPost2 : List (Bool × PS × POB × PEffB × PObsB)}
     (hPub0 : sysA.pubState s1 = sysA.pubState s2)
     (hPubPre : pre1.map sysA.pubIn = pre2.map sysA.pubIn)
     (hPubPost : post1.map sysA.pubIn = post2.map sysA.pubIn)
     (hPre : PairedSteps sysA s1 s2 pre1 pre2 m1 m2 trPre1 trPre2)
+    (hSw : shouldSwitch m1 = true)
     (hPost : PairedSteps sysB (xfer m1) (xfer m2) post1 post2 f1 f2 trPost1 trPost2) :
-    shouldSwitch m1 = shouldSwitch m2 ∧
-    handoffObs m1 (shouldSwitch m1) = handoffObs m2 (shouldSwitch m2) ∧
+    shouldSwitch m1 = true ∧
+    shouldSwitch m2 = true ∧
+    handoffObs m1 true = handoffObs m2 true ∧
     trPre1 = trPre2 ∧
     trPost1 = trPost2 ∧
-    sysB.pubState f1 = sysB.pubState f2 := by
+    sysB.pubState f1 = sysB.pubState f2 ∧
+    (∀ i1 i2 f1' o1 e1 ob1 f2' o2 e2 ob2,
+      sysA.contract.dom m1 i1 → sysA.contract.dom m2 i2 →
+      sysA.pubIn i1 = sysA.pubIn i2 →
+      sysB.run (xfer m1) i1 = some (f1', o1, e1, ob1) →
+      sysB.run (xfer m2) i2 = some (f2', o2, e2, ob2) →
+      (sysB.pol.authorized (xfer m1) i1 o1 ↔ sysA.pol.authorized m1 i1 o1) ∧
+      (sysB.pol.authorized (xfer m2) i2 o2 ↔ sysA.pol.authorized m2 i2 o2) ∧
+      (sysA.pol.authorized m1 i1 o1 ↔ sysA.pol.authorized m2 i2 o2) ∧
+      (sysA.pol.EffectiveEq m1 i1 o1 m2 i2 o2 →
+        sysB.pol.EffectiveEq (xfer m1) i1 o1 (xfer m2) i2 o2 ∧
+        sysA.pubOut o1 = sysA.pubOut o2 ∧
+        sysA.pubEffs e1 = sysA.pubEffs e2 ∧
+        sysB.pubState f1' = sysB.pubState f2' ∧
+        sysB.pubObs ob1 = sysB.pubObs ob2)) := by
+  obtain ⟨hInvM1, hInvM2⟩ := pairedSteps_end_inv hPre
   obtain ⟨hPubMid, hTrPre⟩ := pairedSteps_ni hNIA hPub0 hPubPre hPre
   have hSwEq : shouldSwitch m1 = shouldSwitch m2 := hPubSw m1 m2 hPubMid
-  have hCutObs : handoffObs m1 (shouldSwitch m1) = handoffObs m2 (shouldSwitch m2) := by
-    rw [hSwEq]
-    exact hXfer.xfer_obs_pub m1 m2 (shouldSwitch m2) hPubMid
+  have hSw2 : shouldSwitch m2 = true := hSwEq.symm.trans hSw
+  have hCutObs : handoffObs m1 true = handoffObs m2 true :=
+    hXfer.xfer_obs_pub m1 m2 true hPubMid
   have hPubPostB : post1.map sysB.pubIn = post2.map sysB.pubIn := by
     clear hPre hPost
     induction post1 generalizing post2 with
@@ -1315,27 +1466,48 @@ theorem mixed_multiStep_paired_ni
         exact ⟨hXfer.xfer_pubIn a b hPubPost.1, ih hPubPost.2⟩
   obtain ⟨hPubFin, hTrPost⟩ :=
     pairedSteps_ni hNIB (hXfer.xfer_pubState m1 m2 hPubMid) hPubPostB hPost
-  exact ⟨hSwEq, hCutObs, hTrPre, hTrPost, hPubFin⟩
+  refine ⟨hSw, hSw2, hCutObs, hTrPre, hTrPost, hPubFin, ?_⟩
+  intro i1 i2 f1' o1 e1 ob1 f2' o2 e2 ob2 hDom1 hDom2 hPubI hRun1 hRun2
+  have hPostPair :=
+    (hNIB (xfer m1) (xfer m2) i1 i2
+      (hXfer.xfer_inv m1 hInvM1) (hXfer.xfer_inv m2 hInvM2)
+      (hXfer.xfer_dom m1 i1 hInvM1 hDom1) (hXfer.xfer_dom m2 i2 hInvM2 hDom2)
+      (hXfer.xfer_pubState m1 m2 hPubMid) (hXfer.xfer_pubIn i1 i2 hPubI)).2
+      f1' o1 e1 ob1 f2' o2 e2 ob2 hRun1 hRun2
+  have hAuth1 := hXfer.xfer_auth_iff m1 i1 o1 hInvM1
+  have hAuth2 := hXfer.xfer_auth_iff m2 i2 o2 hInvM2
+  refine ⟨hAuth1, hAuth2, hAuth1.symm.trans (hPostPair.2.1.trans hAuth2), fun hRelA => ?_⟩
+  have hRelB := hXfer.xfer_rel_nonwidening m1 m2 i1 i2 o1 o2 hInvM1 hInvM2 hRelA
+  obtain ⟨hPS', hPO', hPE', hPObs'⟩ := hPostPair.2.2 hRelB
+  exact ⟨hRelB, hXfer.xfer_pubOut_back o1 o2 hPO', hXfer.xfer_pubEffs_back e1 e2 hPE', hPS', hPObs'⟩
 
 /-- Successive-cut transfer composition (`A → B → C`) for `HandoffTransferNI`. -/
 theorem handoffTransferNI_comp
-    {SA SB SC I O E Eff ObsA ObsB ObsC PS PI PO PEff PObsA PObsB PObsC Rel TimH LenH RecH : Type}
-    {sysA : PairedRunSystem SA I O E Eff ObsA PS PI PO PEff PObsA Rel}
-    {sysB : PairedRunSystem SB I O E Eff ObsB PS PI PO PEff PObsB Rel}
-    {sysC : PairedRunSystem SC I O E Eff ObsC PS PI PO PEff PObsC Rel}
+    {SA SB SC I O E Eff ObsA ObsB ObsC PS PI POA POB POC PEffA PEffB PEffC PObsA PObsB PObsC RelA RelB RelC TimH LenH RecH : Type}
+    {sysA : PairedRunSystem SA I O E Eff ObsA PS PI POA PEffA PObsA RelA}
+    {sysB : PairedRunSystem SB I O E Eff ObsB PS PI POB PEffB PObsB RelB}
+    {sysC : PairedRunSystem SC I O E Eff ObsC PS PI POC PEffC PObsC RelC}
     {xfer1 : SA → SB} {xfer2 : SB → SC}
     {handoffObs1 : SA → Bool → HandoffObsChannels TimH LenH RecH}
     {handoffObs2 : SB → Bool → HandoffObsChannels TimH LenH RecH}
     (h1 : HandoffTransferNI sysA sysB xfer1 handoffObs1)
     (h2 : HandoffTransferNI sysB sysC xfer2 handoffObs2) :
     HandoffTransferNI sysA sysC (xfer2 ∘ xfer1) handoffObs1 where
-  xfer_inv       := fun sA hi => h2.xfer_inv (xfer1 sA) (h1.xfer_inv sA hi)
-  xfer_dom       := fun sA i hi hd =>
+  xfer_inv             := fun sA hi => h2.xfer_inv (xfer1 sA) (h1.xfer_inv sA hi)
+  xfer_dom             := fun sA i hi hd =>
     h2.xfer_dom (xfer1 sA) i (h1.xfer_inv sA hi) (h1.xfer_dom sA i hi hd)
-  xfer_pubState  := fun s1 s2 hp => h2.xfer_pubState (xfer1 s1) (xfer1 s2) (h1.xfer_pubState s1 s2 hp)
-  xfer_obs_pub   := h1.xfer_obs_pub
-  handoff_sel_eq := h1.handoff_sel_eq
-  xfer_pubIn     := fun i1 i2 hp => h2.xfer_pubIn i1 i2 (h1.xfer_pubIn i1 i2 hp)
+  xfer_pubState        := fun s1 s2 hp => h2.xfer_pubState (xfer1 s1) (xfer1 s2) (h1.xfer_pubState s1 s2 hp)
+  xfer_obs_pub         := h1.xfer_obs_pub
+  handoff_sel_eq       := h1.handoff_sel_eq
+  xfer_pubIn           := fun i1 i2 hp => h2.xfer_pubIn i1 i2 (h1.xfer_pubIn i1 i2 hp)
+  xfer_auth_iff        := fun sA i o hi =>
+    (h2.xfer_auth_iff (xfer1 sA) i o (h1.xfer_inv sA hi)).trans (h1.xfer_auth_iff sA i o hi)
+  xfer_rel_nonwidening := fun s1 s2 i1 i2 o1 o2 hi1 hi2 heff =>
+    h2.xfer_rel_nonwidening (xfer1 s1) (xfer1 s2) i1 i2 o1 o2
+      (h1.xfer_inv s1 hi1) (h1.xfer_inv s2 hi2)
+      (h1.xfer_rel_nonwidening s1 s2 i1 i2 o1 o2 hi1 hi2 heff)
+  xfer_pubOut_back     := fun o1 o2 h => h1.xfer_pubOut_back o1 o2 (h2.xfer_pubOut_back o1 o2 h)
+  xfer_pubEffs_back    := fun e1 e2 h => h1.xfer_pubEffs_back e1 e2 (h2.xfer_pubEffs_back e1 e2 h)
 
 /-- **Negative Rejection Theorem #3 (`refute_secret_conditioned_switch`):**
     If two publicly equivalent reachable runs reach mid-states `(sMid1, sMid2)` where
@@ -1343,15 +1515,15 @@ theorem handoffTransferNI_comp
     (leaking secret through `sw` and `cutObs.selection`) — EVEN when `sysA` and `sysB`
     individually satisfy `PairedRunNI` and `xfer = id`! -/
 theorem refute_secret_conditioned_switch
-    {SA SB I O E Eff ObsA ObsB PS PI PO PEff PObsA PObsB Rel TimH LenH RecH : Type}
-    {sysA : PairedRunSystem SA I O E Eff ObsA PS PI PO PEff PObsA Rel}
-    {sysB : PairedRunSystem SB I O E Eff ObsB PS PI PO PEff PObsB Rel}
+    {SA SB I O E Eff ObsA ObsB PS PI POA POB PEffA PEffB PObsA PObsB RelA RelB TimH LenH RecH : Type}
+    {sysA : PairedRunSystem SA I O E Eff ObsA PS PI POA PEffA PObsA RelA}
+    {sysB : PairedRunSystem SB I O E Eff ObsB PS PI POB PEffB PObsB RelB}
     {shouldSwitch : SA → Bool}
     {xfer : SA → SB}
     {handoffObs : SA → Bool → HandoffObsChannels TimH LenH RecH}
     {s1 s2 sMid1 sMid2 : SA} {iPre1 iPre2 iPost1 iPost2 : I}
     {oPre1 oPre2 oPost1 oPost2 : Outcome O E} {sw1 sw2 : Bool}
-    {tr1 tr2 : MixedPairedTrace PS PO PEff PObsA PObsB TimH LenH RecH}
+    {tr1 tr2 : MixedPairedTrace PS POA POB PEffA PEffB PObsA PObsB TimH LenH RecH}
     (hInv1 : sysA.contract.inv s1) (hInv2 : sysA.contract.inv s2)
     (hDom1 : sysA.contract.dom s1 iPre1) (hDom2 : sysA.contract.dom s2 iPre2)
     (hMidOk1 : ∀ m op ep ob, sysA.run s1 iPre1 = some (m, op, ep, ob) →
@@ -1513,20 +1685,120 @@ theorem cond_continuation_of_joint_pushforward {Sc1B Sc2B Sa1 Sa2 : Type} [Decid
   have h := hTrans ev2
   simpa [FiniteDist.eventWeight_pushforward, FiniteDist.totalWeight_pushforward] using h
 
+private def liftEntries {α : Type} {P : α → Prop} :
+    (xs : List (α × Nat)) → (∀ p ∈ xs, P p.1) → List ({ x : α // P x } × Nat)
+  | [], _ => []
+  | (a, w) :: rest, h =>
+    (⟨a, h (a, w) (List.mem_cons_self ..)⟩, w) ::
+      liftEntries rest (fun q hq => h q (List.mem_cons_of_mem _ hq))
+
+private theorem liftEntries_map_fst {α β : Type} {P : α → Prop} (f : α → β)
+    (xs : List (α × Nat)) (h : ∀ p ∈ xs, P p.1) :
+    (liftEntries xs h).map (fun p => (f p.1.1, p.2)) = xs.map (fun p => (f p.1, p.2)) := by
+  induction xs with
+  | nil => rfl
+  | cons p rest ih =>
+    rcases p with ⟨a, w⟩
+    simp [liftEntries, ih]
+
+private theorem weightSumNat_liftEntries {α : Type} {P : α → Prop}
+    (xs : List (α × Nat)) (h : ∀ p ∈ xs, P p.1) :
+    weightSumNat (liftEntries xs h) = weightSumNat xs := by
+  induction xs with
+  | nil => rfl
+  | cons p rest ih =>
+    rcases p with ⟨a, w⟩
+    simp [liftEntries, weightSumNat, ih]
+
+private theorem denomProd_liftEntries {α β : Type} {P : α → Prop}
+    (k : α → FiniteDist β) (xs : List (α × Nat)) (h : ∀ p ∈ xs, P p.1) :
+    FiniteDist.denomProd (fun x : { a // P a } => k x.1) (liftEntries xs h) =
+      FiniteDist.denomProd k xs := by
+  induction xs with
+  | nil => rfl
+  | cons p rest ih =>
+    rcases p with ⟨a, w⟩
+    simp [liftEntries, FiniteDist.denomProd, ih]
+
+private theorem bindJointEntries_liftEntries {α β : Type} {P : α → Prop}
+    (k : α → FiniteDist β) (xs : List (α × Nat)) (h : ∀ p ∈ xs, P p.1) :
+    (FiniteDist.bindJointEntries (fun x : { a // P a } => k x.1) (liftEntries xs h)).map
+        (fun p => ((p.1.1.1, p.1.2), p.2)) =
+      FiniteDist.bindJointEntries k xs := by
+  induction xs with
+  | nil => rfl
+  | cons p rest ih =>
+    rcases p with ⟨a, w⟩
+    simp only [liftEntries, FiniteDist.bindJointEntries, List.map_append, List.map_map,
+      Function.comp_def, denomProd_liftEntries]
+    congr 1
+    have hcomm :
+        (FiniteDist.bindJointEntries (fun x : { a // P a } => k x.1)
+          (liftEntries rest (fun q hq => h q (List.mem_cons_of_mem _ hq)))).map
+          (fun x => ((x.1.1.1, x.1.2), x.2 * (k a).totalWeight)) =
+        ((FiniteDist.bindJointEntries (fun x : { a // P a } => k x.1)
+          (liftEntries rest (fun q hq => h q (List.mem_cons_of_mem _ hq)))).map
+          (fun x => ((x.1.1.1, x.1.2), x.2))).map (fun r => (r.1, r.2 * (k a).totalWeight)) := by
+      simp [List.map_map, Function.comp_def]
+    rw [hcomm, ih (fun q hq => h q (List.mem_cons_of_mem _ hq))]
+
+/-- Invariant-restricted conditional continuation handoff theorem:
+    requires `kC c1` to refine `kA (f1 c1)` ONLY on reachable stage-1 states satisfying
+    `inv c1` (eliminating any need for artificial fallback branches on ill-formed states). -/
+theorem cond_handoff_preserves_joint_inv {Sc1 Sc2 Sa1 Sa2 : Type}
+    {f1 : Sc1 → Sa1} {f2 : Sc2 → Sa2}
+    {d1C : FiniteDist Sc1} {d1A : FiniteDist Sa1}
+    {kC : Sc1 → FiniteDist Sc2} {kA : Sa1 → FiniteDist Sa2}
+    (inv : Sc1 → Prop)
+    (hSupp : ∀ p ∈ d1C.entries, inv p.1)
+    (h1 : DistPushforwardRefines f1 d1C d1A)
+    (h2 : ∀ c1, inv c1 → DistPushforwardRefines f2 (kC c1) (kA (f1 c1))) :
+    DistPushforwardRefines (fun p : Sc1 × Sc2 => (f1 p.1, f2 p.2))
+      (FiniteDist.bindJoint d1C kC) (FiniteDist.bindJoint d1A kA) := by
+  let d1Sub : FiniteDist { c1 : Sc1 // inv c1 } :=
+    ⟨liftEntries d1C.entries hSupp, by rw [weightSumNat_liftEntries]; exact d1C.totalPos⟩
+  have h1Sub : DistPushforwardRefines (fun x : { c1 : Sc1 // inv c1 } => f1 x.1) d1Sub d1A := by
+    intro ev
+    have heq := h1 ev
+    unfold FiniteDist.pushforward FiniteDist.eventWeight FiniteDist.totalWeight at heq ⊢
+    dsimp only [d1Sub] at heq ⊢
+    rw [liftEntries_map_fst]
+    exact heq
+  have hSubJoint := DistPushforwardRefines.cond_handoff_preserves_joint
+    (f1 := fun x : { c1 : Sc1 // inv c1 } => f1 x.1) (f2 := f2)
+    (kC := fun x : { c1 : Sc1 // inv c1 } => kC x.1) h1Sub (fun x => h2 x.1 x.2)
+  intro ev
+  have heq := hSubJoint ev
+  have hEnt : ((FiniteDist.bindJoint d1Sub (fun x => kC x.1)).pushforward
+        (fun p => (f1 p.1.1, f2 p.2))).entries =
+      ((FiniteDist.bindJoint d1C kC).pushforward (fun p => (f1 p.1, f2 p.2))).entries := by
+    unfold FiniteDist.pushforward FiniteDist.bindJoint
+    dsimp only [d1Sub]
+    rw [← bindJointEntries_liftEntries kC d1C.entries hSupp]
+    simp [List.map_map, Function.comp_def]
+  unfold FiniteDist.eventWeight FiniteDist.totalWeight at heq ⊢
+  rwa [hEnt] at heq
+
 /-- **Theorem 5 (`mixed_cond_dist_preservation_all_cuts`):**
-    If both `src` and `dst` preserve stage-1 and conditional stage-2 distributions
-    relative to `(d1Spec, k2Spec)`, then handing off at ANY cut position
+    Parameterized by reachable stage-1 invariants `(invA, invB)` preserved by `sh.xfer1`:
+    if both `src` and `dst` preserve stage-1 and conditional stage-2 distributions on
+    reachable states relative to `(d1Spec, k2Spec)`, then handing off at ANY cut position
     (`beforeStage1`, `afterStage1`, `afterStage2`) preserves BOTH exact conditional
-    continuation distributions AND exact full joint distributions (and couplings)! -/
+    continuation distributions AND exact full joint distributions (and couplings) —
+    requiring ZERO fallback behavior on unreachable/ill-formed states! -/
 theorem mixed_cond_dist_preservation_all_cuts
     {Sc1A Sc2A Sc1B Sc2B Sa1 Sa2 : Type} [DecidableEq Sa1]
     (sh : StochasticHandoff Sc1A Sc2A Sc1B Sc2B Sa1 Sa2)
     (d1Spec : FiniteDist Sa1) (k2Spec : Sa1 → FiniteDist Sa2)
+    (invA : Sc1A → Prop) (invB : Sc1B → Prop)
+    (hSrcInv : ∀ p ∈ sh.src.stage1Dist.entries, invA p.1)
+    (hDstInv : ∀ p ∈ sh.dst.stage1Dist.entries, invB p.1)
+    (hXferInv : ∀ c1, invA c1 → invB (sh.xfer1 c1))
     (hSrc1 : DistPushforwardRefines sh.src.proj1 sh.src.stage1Dist d1Spec)
-    (hSrc2 : ∀ c1, DistPushforwardRefines sh.src.proj2 (sh.src.stage2Kernel c1)
+    (hSrc2 : ∀ c1, invA c1 → DistPushforwardRefines sh.src.proj2 (sh.src.stage2Kernel c1)
       (k2Spec (sh.src.proj1 c1)))
     (hDst1 : DistPushforwardRefines sh.dst.proj1 sh.dst.stage1Dist d1Spec)
-    (hDst2 : ∀ c1, DistPushforwardRefines sh.dst.proj2 (sh.dst.stage2Kernel c1)
+    (hDst2 : ∀ c1, invB c1 → DistPushforwardRefines sh.dst.proj2 (sh.dst.stage2Kernel c1)
       (k2Spec (sh.dst.proj1 c1))) :
     MixedCondDistPreservation sh d1Spec k2Spec := by
   intro cut
@@ -1534,11 +1806,22 @@ theorem mixed_cond_dist_preservation_all_cuts
       (FiniteDist.bindJoint d1Spec k2Spec) := by
     cases cut with
     | beforeStage1 =>
-      exact DistPushforwardRefines.cond_handoff_preserves_joint hDst1 hDst2
+      exact cond_handoff_preserves_joint_inv invB hDstInv hDst1 hDst2
     | afterStage1 =>
-      exact DistPushforwardRefines.cond_handoff_change_repr sh.xfer1 sh.xfer1_comm hSrc1 hDst2
+      have hPushInv : ∀ p ∈ (sh.src.stage1Dist.pushforward sh.xfer1).entries, invB p.1 := by
+        intro p hp
+        obtain ⟨q, hq, rfl⟩ := List.mem_map.mp hp
+        exact hXferInv q.1 (hSrcInv q hq)
+      have hPush1 : DistPushforwardRefines sh.dst.proj1
+          (sh.src.stage1Dist.pushforward sh.xfer1) d1Spec := by
+        apply DistPushforwardRefines.change_repr
+        intro ev
+        have heq := hSrc1 ev
+        simpa [Function.comp_def, sh.xfer1_comm,
+          FiniteDist.eventWeight_pushforward, FiniteDist.totalWeight_pushforward] using heq
+      exact cond_handoff_preserves_joint_inv invB hPushInv hPush1 hDst2
     | afterStage2 =>
-      have hSrcJoint := DistPushforwardRefines.cond_handoff_preserves_joint hSrc1 hSrc2
+      have hSrcJoint := cond_handoff_preserves_joint_inv invA hSrcInv hSrc1 hSrc2
       apply DistPushforwardRefines.change_repr
       intro ev
       have heq := hSrcJoint ev
