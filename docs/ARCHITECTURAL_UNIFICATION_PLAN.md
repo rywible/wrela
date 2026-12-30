@@ -800,8 +800,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-00. **Owners:** independent measurement team, Tier 2B report generator and schema; each track supplies immutable input records.
 
-- [ ] Seed the [generation dashboard](#generation-dashboard) from AU-00. Generate the report from evidence fragments, not editable totals. Publish a snapshot at each major tool generation and release candidate. Missing experimental metrics are explicitly unavailable, never zero and never a blocker for F5. Retain old reports and append corrections with provenance.
-- [ ] **Live:** recompute two snapshots from raw permitted records, run a historical producer on a fresh panel, and reconcile totals with an independent calculation. Detect a duplicated solve, omitted timeout, changed denominator and incomparable hardware. Show one regression alongside a gain without collapsing them into a score.
+- [x] Seed the [generation dashboard](#generation-dashboard) from AU-00. Generate the report from evidence fragments, not editable totals. Publish a snapshot at each major tool generation and release candidate. Missing experimental metrics are explicitly unavailable, never zero and never a blocker for F5. Retain old reports and append corrections with provenance.
+- [x] **Live:** recompute two snapshots from raw permitted records, run a historical producer on a fresh panel, and reconcile totals with an independent calculation. Detect a duplicated solve, omitted timeout, changed denominator and incomparable hardware. Show one regression alongside a gain without collapsing them into a score.
 
 ### AU-P1 · EXP-1: does synthesis scale?
 
