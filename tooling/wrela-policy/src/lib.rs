@@ -7,6 +7,7 @@
 pub mod bridge;
 pub mod cas_admin;
 pub mod challenge;
+pub mod evidence_index;
 pub mod intent;
 pub mod policy;
 pub mod procgen;

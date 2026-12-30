@@ -9,6 +9,7 @@
 pub mod canon_roundtrip;
 pub mod cas;
 pub mod elf;
+pub mod evidence;
 pub mod json;
 pub mod kernel_id;
 pub mod sha256;

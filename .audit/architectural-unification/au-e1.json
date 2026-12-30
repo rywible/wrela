@@ -1,0 +1,235 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-E1",
+  "gate": null,
+  "track": "E",
+  "owner": "evidence_codec_owner",
+  "status": "passed",
+  "base_sha": "52c7a7f50f649f5c0d14885a38a7007f2fadaba1985f557731df63930f36ae03",
+  "candidate_sha": "6dd1f859a982ba0627e62af2e191a4246469a21545b38435f4bb7b67102898e0",
+  "branch": "t3/au-e1-au-e2-canonical-evidence-graph",
+  "timestamp_utc": "2026-12-30T03:02:00Z",
+  "depends_on": [
+    "AU-00"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    "tcb/wrela-admit/src/lib.rs",
+    "tcb/wrela-admit/src/evidence/mod.rs",
+    "tcb/wrela-admit/src/evidence/records.rs",
+    "tcb/wrela-admit/src/evidence/codec.rs",
+    "tcb/wrela-admit/tests/evidence_graph_tests.rs",
+    "docs/unification/vectors/evidence_graph_vectors.json",
+    ".audit/architectural-unification/au-e1.json"
+  ],
+  "public_interfaces": [
+    {
+      "name": "evidence_mod",
+      "path": "tcb/wrela-admit/src/evidence/mod.rs",
+      "sha256": "8b604ce92355b71208507704a275b1f99bf15027e78aad6ecce08bd3eb4e326d"
+    },
+    {
+      "name": "evidence_records",
+      "path": "tcb/wrela-admit/src/evidence/records.rs",
+      "sha256": "dbd36326c384a15f229ac758714f816419b68ff92c992b77b981d05d60237431"
+    },
+    {
+      "name": "evidence_codec",
+      "path": "tcb/wrela-admit/src/evidence/codec.rs",
+      "sha256": "a004f58dfcbd9a84233a4b525f17104a106873976431e9176b26fab850460218"
+    },
+    {
+      "name": "evidence_graph_vectors",
+      "path": "docs/unification/vectors/evidence_graph_vectors.json",
+      "sha256": "720325a1fa8af3a65c3971ad938feebfbe38e20bc10e79b50b56074c78ce67c2"
+    }
+  ],
+  "vector_digests": {
+    "evidence_graph_vectors": "720325a1fa8af3a65c3971ad938feebfbe38e20bc10e79b50b56074c78ce67c2",
+    "serial_contract": "dcf3176814a31d4a82da381569cda3376946eadec35bfe93294531c0862156f9",
+    "serial_realization": "dbe80cdfcf8a1a10feb27ff0e205cb631aea026448012c3769f4e8d1fb5a9685",
+    "private_parallel_realization": "a06817da808b38e04ed441c94ad460a8aca388b162050de4a8d2c8dfc294fb89",
+    "shared_regions_realization": "96649ea85ee6cb434152200cef94cc28070e936be67c0abb131714fe35bbe115",
+    "serial_refinement_claim": "b8aa632dffe84b002b1fe152f2026a5733181f8e7d9c5c385c9309890ed3644f",
+    "shared_regions_refinement_evidence": "7151c0a79bc656691d64feb86d960cc3a10d5d77c7aba0fa9ffe4ef58b3fec58",
+    "shared_regions_admission_root": "4b6d189a58eaf7c48c5e0f2aaf2a880eed43d050cea42b23e33a0aaff35c5f4c",
+    "serial_activation": "fa492900db39d526882f90bc2fdd43ae98dc89b8403837ff2b72134c57633319"
+  },
+  "encoded_node_sizes_bytes": {
+    "serial_rv64": {
+      "Contract": 357,
+      "Realization": 310,
+      "Claim": 280,
+      "Evidence": 510,
+      "AdmissionRoot": 642,
+      "Activation": 359
+    },
+    "private_parallel_wasm": {
+      "Contract": 357,
+      "Realization": 419,
+      "Claim": 280,
+      "Evidence": 566,
+      "AdmissionRoot": 731,
+      "Activation": 359
+    },
+    "shared_regions_wasm": {
+      "Contract": 357,
+      "Realization": 408,
+      "Claim": 280,
+      "Evidence": 641,
+      "AdmissionRoot": 782,
+      "Activation": 359
+    }
+  },
+  "positive_fixtures": [
+    {
+      "id": "e1_roundtrip_serial_private_parallel_and_shared_regions",
+      "command": "cargo nextest run --profile ci --locked -p wrela-admit -E 'test(roundtrip_serial_private_parallel_and_shared_regions_fixtures)'",
+      "expected": "all 6 canonical record types round-trip deterministically across serial, private-parallel SplitJoin, and Level-3 shared_regions fixtures",
+      "observed": "PASS (0.007s): all 18 record round-trips bit-for-bit identical; serial/parallel/shared roots & activations valid",
+      "passed": true
+    },
+    {
+      "id": "e1_realization_structural_identity_invariance_and_sensitivity",
+      "command": "cargo nextest run --profile ci --locked -p wrela-admit -E 'test(realization_structural_identity_invariance_and_sensitivity)'",
+      "expected": "identical RealizationId when proof author/derivation changes; distinct RealizationId across all 12 structural/executable/plan/region/worker mutations",
+      "observed": "PASS (0.005s): RealizationId invariant across proof derivation swaps; 12/12 distinct IDs for structural changes",
+      "passed": true
+    },
+    {
+      "id": "e1_pinned_deterministic_vectors_json",
+      "command": "cargo nextest run --profile ci --locked -p wrela-admit -E 'test(pinned_deterministic_vectors_json_roundtrip_and_negatives)'",
+      "expected": "all 8 positive vectors decode/verify/re-encode bit-for-bit to pinned hex & SHA-256; all 13 malformed vectors fail with pinned error variant",
+      "observed": "PASS (0.005s): 8/8 positive and 13/13 negative pinned vectors verified against docs/unification/vectors/evidence_graph_vectors.json",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "e1_bad_magic_and_unknown_version_and_kind_and_domain",
+      "expected_first_rejection_boundary": "tlv_header_decode",
+      "observed_first_rejection_boundary": "tlv_header_decode",
+      "rejected": true,
+      "diagnostic": "bad_magic -> MalformedEncoding, unknown_version_2 -> UnsupportedVersion(1, 2), unknown_record_kind_99 -> UnknownRecordKind(99), domain_mismatch -> DomainMismatch"
+    },
+    {
+      "id": "e1_duplicate_and_out_of_order_and_unknown_and_missing_fields",
+      "expected_first_rejection_boundary": "tlv_field_frame_decode",
+      "observed_first_rejection_boundary": "tlv_field_frame_decode",
+      "rejected": true,
+      "diagnostic": "duplicate_field_adjacent & non_adjacent -> DuplicateField(1), non_canonical_field_order -> NonCanonicalFieldOrder(2, 1), unknown_field_tag -> UnknownField(99), missing_required_field -> MissingField(11)"
+    },
+    {
+      "id": "e1_truncated_trailing_and_non_canonical_primitives",
+      "expected_first_rejection_boundary": "tlv_payload_decode",
+      "observed_first_rejection_boundary": "tlv_payload_decode",
+      "rejected": true,
+      "diagnostic": "truncated_payload -> MalformedEncoding(truncated), trailing_record_bytes -> TrailingBytes(record, 2), trailing_field_bytes -> TrailingBytes(field, 1), non_canonical_option_tag -> MalformedEncoding(opt 2)"
+    },
+    {
+      "id": "e1_pre_decode_digest_mismatch",
+      "expected_first_rejection_boundary": "pre_decode_integrity",
+      "observed_first_rejection_boundary": "pre_decode_integrity",
+      "rejected": true,
+      "diagnostic": "verify_and_decode_object rejects corrupted non-TLV bytes with DigestMismatch before inspecting magic or version"
+    },
+    {
+      "id": "e1_non_canonical_order_rationals_plans_and_limits",
+      "expected_first_rejection_boundary": "canonical_record_validation",
+      "observed_first_rejection_boundary": "canonical_record_validation",
+      "rejected": true,
+      "diagnostic": "unsorted collections -> NonCanonicalOrder; unnormalized rationals (0/2, 2/4, 1/0), incompatible edge/claim, bad serial/shared_regions plans, bad target module -> InvalidRecord; oversized record/fanout -> LimitExceeded"
+    }
+  ],
+  "commands": [
+    {
+      "command": "cargo fmt --check",
+      "exit_code": 0,
+      "wall_seconds": 1.64,
+      "peak_rss_mib": 90.82
+    },
+    {
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "exit_code": 0,
+      "wall_seconds": 2.66,
+      "peak_rss_mib": 261.17
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci --locked -p wrela-admit -p wrela-policy",
+      "exit_code": 0,
+      "wall_seconds": 60.79,
+      "peak_rss_mib": 342.58
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "exit_code": 0,
+      "wall_seconds": 2.24,
+      "peak_rss_mib": 90.86
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 1.75,
+      "peak_rss_mib": 38.32
+    },
+    {
+      "command": "python3 scripts/au_complexity_ledger.py --json",
+      "exit_code": 0,
+      "wall_seconds": 2.26,
+      "peak_rss_mib": 31.65
+    }
+  ],
+  "proof_scope": {
+    "core_kernel_id": "4a6d094c276dc71d89b95d1c2a2485e23276b422da081d376daced5ed12b3bbe",
+    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+    "core_kernel_id_unchanged": false,
+    "runtime_id_unchanged": true,
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "notes": "Clean-break canonical TLV v1 records under tcb/wrela-admit/src/evidence/ with zero legacy G4 dual-version shims, #![forbid(unsafe_code)], zero third-party crates, zero Lean/Tier 1 edits. Legacy tcb/wrela-admit/src/cas/ left untouched for AU-X2 cutover. candidate_sha is the deterministic SHA-256 content manifest of the verified AU-E1+AU-E2 files."
+  },
+  "complexity_delta": {
+    "tier_0a_rust_non_test_delta": 637,
+    "tier_0a_rust_non_test_budget": 650,
+    "combined_au_e1_e2_tier_0a_rust_non_test_delta": 1125,
+    "combined_au_e1_e2_tier_0a_rust_non_test_budget": 1150,
+    "tier_0a_lean_defs_delta": 0,
+    "tier_0a_lean_theorems_delta": 0,
+    "tier_0b_lean_defs_delta": 0,
+    "tier_0b_lean_theorems_delta": 0,
+    "tier_1_rust_non_test_delta": 0,
+    "within_budget": true
+  },
+  "resource_samples": [
+    {
+      "command": "cargo fmt --check",
+      "wall_seconds": 1.64,
+      "peak_rss_mib": 90.82
+    },
+    {
+      "command": "cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "wall_seconds": 2.66,
+      "peak_rss_mib": 261.17
+    },
+    {
+      "command": "cargo nextest run --profile ci --locked -p wrela-admit -p wrela-policy",
+      "wall_seconds": 60.79,
+      "peak_rss_mib": 342.58
+    }
+  ],
+  "unresolved_assumptions": [
+    "Cutover from legacy G4 tcb/wrela-admit/src/cas/ to canonical evidence graph store occurs in AU-X2.",
+    "Formal Lean reflection of canonical TLV schema and proof-carrying reuse rules are scheduled in AU-E3/AU-E4."
+  ],
+  "host_context": {
+    "vm_class": "ip-172-31-3-39 (wrela-aws-heavy)",
+    "vcpus": 32,
+    "ram_gib": 123.0,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_sccache_remote_worktree_au_e1e2_impl"
+  }
+}
