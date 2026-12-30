@@ -19,6 +19,14 @@ pub const DOMAIN_ACTIVATION: &str = "wrela.evidence.activation.v1";
 pub const DOMAIN_OLEAN_MANIFEST: &str = "wrela.evidence.olean_manifest.v1";
 pub const DOMAIN_SNAPSHOT_PIN: &str = "wrela.evidence.snapshot_pin.v1";
 pub const MIN_QUORUM_KERNELS: u8 = 6;
+pub const CANONICAL_KERNEL_IDS: &[&str] = &[
+    "Lean default",
+    "Lean paranoid",
+    "con-leche",
+    "con-ron",
+    "lean4lean",
+    "nanoda",
+];
 pub const SUPPORTED_PROPOSITION_VERSION: u16 = 1;
 pub const SUPPORTED_RULE_VERSION: u16 = 1;
 pub const MAX_SHARED_REGION_PAGES: u32 = 1_200;
@@ -158,7 +166,7 @@ pub_structs!(
     #[derive(Debug, Clone, PartialEq, Eq)] PremiseSlot { slot_name: String, edge_kind: EdgeKind, evidence_id: EvidenceId, expected_claim_kind: ClaimKind, expected_subject: SubjectRef, expected_claim_id: Option<ClaimId> };
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] ToolEvidenceRef { tool_kind: ToolKind, tool_artifact_digest: Digest, evidence_id: EvidenceId };
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] ProoflibDepRef { module_name: String, module_digest: Digest, evidence_id: EvidenceId };
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] KernelAttestation { kernels_ok: u8, kernels_total: u8, sandboxed: bool, transcript_digest: Digest };
+    #[derive(Debug, Clone, PartialEq, Eq)] KernelAttestation { kernels_ok: u8, kernels_total: u8, kernel_ids: Vec<String>, sandboxed: bool, transcript_digest: Digest };
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] GoalBinding { slot: GoalSlot, evidence_id: EvidenceId };
     #[derive(Debug, Clone, PartialEq, Eq)] CostAxisBound { axis: String, lin_num: u64, lin_den: u64, log_mul: u64, quad_mul: u64, const_val: u64 };
     #[derive(Debug, Clone, PartialEq, Eq)] ContractRecord { behavior_id: BehaviorId, canonical_behavior_digest: Digest, canonical_behavior_len: u64, defaults_digest: Digest, imported_semantic_closure: Vec<Digest>, environment_semantics_digest: Digest, interaction_semantics_digest: Digest, release_semantics_digest: Digest };

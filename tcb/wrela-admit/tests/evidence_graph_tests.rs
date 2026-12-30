@@ -7,16 +7,16 @@ use std::path::PathBuf;
 
 use wrela_admit::evidence::{
     ActivationId, ActivationRecord, AdmissionRootId, AdmissionRootRecord,
-    AuthenticatedConeManifest, ClaimId, ClaimKind, ClaimRecord, ComponentRealizationRef,
-    ComponentRole, ContractId, ContractRecord, CostAxisBound, DOMAIN_ACTIVATION,
-    DOMAIN_ADMISSION_ROOT, DOMAIN_CLAIM, DOMAIN_CONTRACT, DOMAIN_EVIDENCE, DOMAIN_REALIZATION,
-    EVIDENCE_TLV_MAGIC, EVIDENCE_TLV_VERSION, EdgeKind, EvidenceError, EvidenceId, EvidenceObject,
-    EvidenceRecord, GoalBinding, GoalSlot, GraphLimits, HARD_LIMITS, KernelAttestation, LimitKind,
-    MemoryMode, PlanKind, PremiseSlot, ProoflibDepRef, REGION_FLAGS_CANONICAL, RealizationId,
-    RealizationRecord, RecordKind, RegionContract, SUPPORTED_PROPOSITION_VERSION,
-    SUPPORTED_RULE_VERSION, StructuralPlan, SubjectKind, SubjectRef, ToolEvidenceRef, ToolKind,
-    TrustedBasis, decode_object, encode_object, validate_activation, validate_admission_root,
-    validate_evidence_node, verify_and_decode_object,
+    AuthenticatedConeManifest, CANONICAL_KERNEL_IDS, ClaimId, ClaimKind, ClaimRecord,
+    ComponentRealizationRef, ComponentRole, ContractId, ContractRecord, CostAxisBound,
+    DOMAIN_ACTIVATION, DOMAIN_ADMISSION_ROOT, DOMAIN_CLAIM, DOMAIN_CONTRACT, DOMAIN_EVIDENCE,
+    DOMAIN_REALIZATION, EVIDENCE_TLV_MAGIC, EVIDENCE_TLV_VERSION, EdgeKind, EvidenceError,
+    EvidenceId, EvidenceObject, EvidenceRecord, GoalBinding, GoalSlot, GraphLimits, HARD_LIMITS,
+    KernelAttestation, LimitKind, MemoryMode, PlanKind, PremiseSlot, ProoflibDepRef,
+    REGION_FLAGS_CANONICAL, RealizationId, RealizationRecord, RecordKind, RegionContract,
+    SUPPORTED_PROPOSITION_VERSION, SUPPORTED_RULE_VERSION, StructuralPlan, SubjectKind, SubjectRef,
+    ToolEvidenceRef, ToolKind, TrustedBasis, decode_object, encode_object, validate_activation,
+    validate_admission_root, validate_evidence_node, verify_and_decode_object,
 };
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::{CoreKernelId, RuntimeId, TargetConeId};
@@ -73,10 +73,15 @@ fn canonical_subjects(mut xs: Vec<SubjectRef>) -> Vec<SubjectRef> {
     xs
 }
 
+fn canonical_kernel_ids() -> Vec<String> {
+    CANONICAL_KERNEL_IDS.iter().map(|s| (*s).into()).collect()
+}
+
 fn full_quorum(tag: &str) -> KernelAttestation {
     KernelAttestation {
         kernels_ok: 6,
         kernels_total: 6,
+        kernel_ids: canonical_kernel_ids(),
         sandboxed: true,
         transcript_digest: d(&format!("transcript:{tag}")),
     }
@@ -2022,6 +2027,10 @@ fn adversarial_tamper_premises_quorum_prooflib_tools_manifests_and_activations()
         ev.attestation = KernelAttestation {
             kernels_ok: ok,
             kernels_total: tot,
+            kernel_ids: CANONICAL_KERNEL_IDS[..usize::from(tot)]
+                .iter()
+                .map(|k| (*k).into())
+                .collect(),
             sandboxed: sb,
             transcript_digest: d("tx:bad_q"),
         };
@@ -2218,5 +2227,533 @@ fn scoped_tier0b_invalidation_and_global_core_kernel_invalidation() {
             validate_admission_root(&store, rid, &limits, &global_changed_basis),
             Err(EvidenceError::CoreKernelMismatch(_, exp, _)) if exp == new_ck
         ));
+    }
+}
+
+#[test]
+fn exploit_regressions_refutation_activation_schema_runtime_quorum_limits_bindings_and_manifests() {
+    let limits = GraphLimits::default();
+    let (serial, _, shared) = build_all_canonical_fixtures();
+    let ck = serial.basis.core_kernel_id;
+
+    // -------------------------------------------------------------------------
+    // EXPLOIT_1A & EXPLOIT_1B: Refutation root unproved-binary activation bypass,
+    // mixed refutation goals, and ValidatedClosure.realization_id == None.
+    // -------------------------------------------------------------------------
+    {
+        let mut s = serial.store.clone();
+        let unproved_real = RealizationRecord {
+            executable_digest: d("unproved_hostile_binary"),
+            executable_len: 1024,
+            target_descriptor_digest: serial.realization.target_descriptor_digest,
+            entry_symbol: "evil_entry".into(),
+            entry_offset: 0,
+            external_schema_digest: d("evil_ext"),
+            state_schema_digest: d("evil_state"),
+            structural_plan: serial_plan(),
+        };
+        let unproved_real_id = RealizationId(
+            put_obj(
+                &mut s,
+                &EvidenceObject::Realization(unproved_real.clone()),
+                &limits,
+            )
+            .0,
+        );
+        let plan_digest = unproved_real.structural_plan_digest(&limits).unwrap();
+
+        let src_eid = serial
+            .root
+            .goal_slots
+            .iter()
+            .find(|g| g.slot == GoalSlot::SourceCorrespondence)
+            .unwrap()
+            .evidence_id;
+        let ref_eid = serial.refinement_evidence_id;
+
+        let refut_claim = ClaimRecord {
+            proposition_version: SUPPORTED_PROPOSITION_VERSION,
+            kind: ClaimKind::Refutation,
+            subjects: vec![subj(
+                "contract",
+                SubjectKind::Contract,
+                serial.contract_id.0,
+            )],
+            quantified_domain_digest: d("q:refut"),
+            observation_model_digest: d("o:refut"),
+            assumption_digests: vec![],
+            conclusion_digest: d("c:refut_impossible"),
+        };
+        let refut_cid = ClaimId(put_obj(&mut s, &EvidenceObject::Claim(refut_claim), &limits).0);
+        let refut_ev = EvidenceRecord {
+            claim_id: refut_cid,
+            rule_version: SUPPORTED_RULE_VERSION,
+            lean_export_digest: d("lean:refut"),
+            proof_dependency_digests: vec![],
+            premises: vec![],
+            prooflib_deps: vec![],
+            tool_evidence: vec![],
+            attestation: full_quorum("refut"),
+            core_kernel_id: ck,
+            target_cone_modules: vec![],
+            target_cone_id: TargetConeId::empty(),
+        };
+        let refut_eid = EvidenceId(put_obj(&mut s, &EvidenceObject::Evidence(refut_ev), &limits).0);
+
+        // Valid refutation root: ONLY {SourceCorrespondence, Refutation}.
+        let refut_root = AdmissionRootRecord {
+            source_digest: serial.root.source_digest,
+            contract_id: serial.contract_id,
+            deploy_id: serial.root.deploy_id,
+            target_descriptor_digest: unproved_real.target_descriptor_digest,
+            structural_plan_digest: plan_digest,
+            realization_id: unproved_real_id,
+            goal_slots: vec![
+                GoalBinding {
+                    slot: GoalSlot::SourceCorrespondence,
+                    evidence_id: src_eid,
+                },
+                GoalBinding {
+                    slot: GoalSlot::Refutation,
+                    evidence_id: refut_eid,
+                },
+            ],
+            core_kernel_id: ck,
+            target_cone_modules: vec![],
+            target_cone_id: TargetConeId::empty(),
+            cost_model: "exact_step_mem_v1".into(),
+            cost_axes: serial.root.cost_axes.clone(),
+            unresolved_assumptions: vec![],
+        };
+        let refut_root_id = AdmissionRootId(
+            put_obj(
+                &mut s,
+                &EvidenceObject::AdmissionRoot(refut_root.clone()),
+                &limits,
+            )
+            .0,
+        );
+
+        // Valid refutation root passes validate_admission_root, but NEVER exposes an unproved realization_id!
+        let refut_closure = validate_admission_root(&s, refut_root_id, &limits, &serial.basis)
+            .expect("valid refutation root should validate");
+        assert_eq!(refut_closure.root_id, Some(refut_root_id));
+        assert_eq!(refut_closure.contract_id, Some(serial.contract_id));
+        assert_eq!(
+            refut_closure.realization_id, None,
+            "refutation closure MUST NOT expose an unproved executable realization_id"
+        );
+
+        // EXPLOIT_1A: Attempting to activate a refutation root MUST fail closed!
+        let refut_act = ActivationRecord {
+            admission_root_id: refut_root_id,
+            parent_activation_id: None,
+            host_engine_digest: serial.activation.host_engine_digest,
+            runtime_id: serial.basis.runtime_id.unwrap(),
+            accepted_residual_policy_digest: serial.activation.accepted_residual_policy_digest,
+            capability_scope_digest: serial.activation.capability_scope_digest,
+            handoff_judgment_id: None,
+            schema_digest: unproved_real.state_schema_digest,
+            owner_epoch: 1,
+            sequence: 1,
+            snapshot_version: 1,
+        };
+        let refut_act_id =
+            ActivationId(put_obj(&mut s, &EvidenceObject::Activation(refut_act), &limits).0);
+        assert_eq!(
+            validate_activation(&s, refut_act_id, &limits, &serial.basis),
+            Err(EvidenceError::RootBindingMismatch(
+                refut_root_id,
+                "refutation_root"
+            ))
+        );
+
+        // EXPLOIT_1B: Contradictory mixed refutation root [SourceCorrespondence, Refinement, Refutation] MUST fail!
+        let mut mixed_root = serial.root.clone();
+        mixed_root.goal_slots = vec![
+            GoalBinding {
+                slot: GoalSlot::SourceCorrespondence,
+                evidence_id: src_eid,
+            },
+            GoalBinding {
+                slot: GoalSlot::Refinement,
+                evidence_id: ref_eid,
+            },
+            GoalBinding {
+                slot: GoalSlot::Refutation,
+                evidence_id: refut_eid,
+            },
+        ];
+        let mixed_root_id =
+            AdmissionRootId(put_obj(&mut s, &EvidenceObject::AdmissionRoot(mixed_root), &limits).0);
+        assert_eq!(
+            validate_admission_root(&s, mixed_root_id, &limits, &serial.basis),
+            Err(EvidenceError::RootBindingMismatch(
+                mixed_root_id,
+                "mixed_refutation_goals"
+            ))
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // EXPLOIT_2A & EXPLOIT_2B: Mixed-schema bypass & optional runtime_id bypass.
+    // -------------------------------------------------------------------------
+    {
+        // EXPLOIT_2A: act.schema_digest != real.state_schema_digest MUST fail closed!
+        let mut s = serial.store.clone();
+        let mut bad_schema_act = serial.activation.clone();
+        bad_schema_act.schema_digest = d("mismatched_state_schema_v99");
+        let bad_schema_act_id =
+            ActivationId(put_obj(&mut s, &EvidenceObject::Activation(bad_schema_act), &limits).0);
+        assert_eq!(
+            validate_activation(&s, bad_schema_act_id, &limits, &serial.basis),
+            Err(EvidenceError::RootBindingMismatch(
+                serial.root_id,
+                "schema_digest"
+            ))
+        );
+
+        // EXPLOIT_2B: TrustedBasis { runtime_id: None, .. } MUST fail closed in validate_activation!
+        let mut no_rt_basis = serial.basis.clone();
+        no_rt_basis.runtime_id = None;
+        assert!(matches!(
+            validate_activation(&serial.store, serial.activation_id, &limits, &no_rt_basis),
+            Err(EvidenceError::InvalidRecord(ref msg)) if msg.contains("runtime_id")
+        ));
+    }
+
+    // -------------------------------------------------------------------------
+    // Issue 3: KernelAttestation canonical sorted unique recognized kernel_ids.
+    // -------------------------------------------------------------------------
+    {
+        // Duplicate kernel IDs (6x "lean4lean") rejected.
+        let mut dup_ev = serial.refinement_evidence.clone();
+        dup_ev.attestation.kernel_ids = vec!["lean4lean".into(); 6];
+        assert_eq!(
+            dup_ev.encode(&limits),
+            Err(EvidenceError::NonCanonicalOrder("attestation.kernel_ids"))
+        );
+
+        // Unsorted canonical kernel IDs rejected.
+        let mut unsorted_ev = serial.refinement_evidence.clone();
+        unsorted_ev.attestation.kernel_ids.reverse();
+        assert_eq!(
+            unsorted_ev.encode(&limits),
+            Err(EvidenceError::NonCanonicalOrder("attestation.kernel_ids"))
+        );
+
+        // Empty kernel_ids (both 0/0 and 6/6) and empty string inside kernel_ids rejected.
+        let mut empty0 = serial.refinement_evidence.clone();
+        empty0.attestation.kernels_ok = 0;
+        empty0.attestation.kernels_total = 0;
+        empty0.attestation.kernel_ids = vec![];
+        assert!(matches!(
+            empty0.encode(&limits),
+            Err(EvidenceError::InvalidRecord(_))
+        ));
+
+        let mut empty6 = serial.refinement_evidence.clone();
+        empty6.attestation.kernel_ids = vec![];
+        assert!(matches!(
+            empty6.encode(&limits),
+            Err(EvidenceError::InvalidRecord(_))
+        ));
+
+        let mut empty_str = serial.refinement_evidence.clone();
+        empty_str.attestation.kernels_ok = 1;
+        empty_str.attestation.kernels_total = 1;
+        empty_str.attestation.kernel_ids = vec![String::new()];
+        assert!(matches!(
+            empty_str.encode(&limits),
+            Err(EvidenceError::InvalidRecord(_))
+        ));
+
+        // Unrecognized kernel ID rejected (even if sorted and len 6).
+        let mut unknown_k = serial.refinement_evidence.clone();
+        unknown_k.attestation.kernel_ids = vec![
+            "Lean default".into(),
+            "Lean paranoid".into(),
+            "bogus-kernel".into(),
+            "con-leche".into(),
+            "con-ron".into(),
+            "lean4lean".into(),
+        ];
+        assert!(matches!(
+            unknown_k.encode(&limits),
+            Err(EvidenceError::InvalidRecord(_))
+        ));
+
+        // Count mismatch (5 IDs with kernels_total=6, and 6 IDs with kernels_total=5) rejected.
+        let mut mismatch_low = serial.refinement_evidence.clone();
+        mismatch_low.attestation.kernel_ids.pop();
+        assert!(matches!(
+            mismatch_low.encode(&limits),
+            Err(EvidenceError::InvalidRecord(_))
+        ));
+
+        let mut mismatch_high = serial.refinement_evidence.clone();
+        mismatch_high.attestation.kernels_ok = 5;
+        mismatch_high.attestation.kernels_total = 5;
+        assert!(matches!(
+            mismatch_high.encode(&limits),
+            Err(EvidenceError::InvalidRecord(_))
+        ));
+
+        // Crafted raw TLV EvidenceRecord with 6x duplicate "lean4lean" MUST fail decode_object too!
+        let valid_ev_bytes = serial.refinement_evidence.encode(&limits).unwrap();
+        let needle = b"Lean default";
+        let pos = valid_ev_bytes
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .expect("encoded evidence must contain canonical kernel id");
+        // Replace "Lean default" (len 12) with "Lean bogus!!" (len 12, stays strictly sorted) to forge an unrecognized kernel ID in raw TLV.
+        let mut forged_unknown = valid_ev_bytes.clone();
+        forged_unknown[pos..pos + needle.len()].copy_from_slice(b"Lean bogus!!");
+        assert!(matches!(
+            decode_object(&forged_unknown, &limits),
+            Err(EvidenceError::InvalidRecord(_))
+        ));
+        // Replace "con-ron" (len 7) with "nanoda!" or replace "con-leche" (len 9) with "lean4lean" (len 9) -> duplicate!
+        let needle_cl = b"con-leche";
+        let pos_cl = valid_ev_bytes
+            .windows(needle_cl.len())
+            .position(|w| w == needle_cl)
+            .expect("encoded evidence must contain con-leche");
+        let mut forged_dup = valid_ev_bytes;
+        forged_dup[pos_cl..pos_cl + needle_cl.len()].copy_from_slice(b"lean4lean");
+        assert_eq!(
+            decode_object(&forged_dup, &limits),
+            Err(EvidenceError::NonCanonicalOrder("attestation.kernel_ids"))
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // EXPLOIT_3: Parent activation chain MUST enforce GraphLimits::max_nodes.
+    // -------------------------------------------------------------------------
+    {
+        let mut s = serial.store.clone();
+        let mut chain_ids = vec![serial.activation_id];
+        let mut prev = serial.activation_id;
+        for seq in 2..=5u64 {
+            let mut next = serial.activation.clone();
+            next.parent_activation_id = Some(prev);
+            next.sequence = seq;
+            next.snapshot_version = seq;
+            let nid = ActivationId(put_obj(&mut s, &EvidenceObject::Activation(next), &limits).0);
+            chain_ids.push(nid);
+            prev = nid;
+        }
+        let head_act = *chain_ids.last().unwrap();
+        // Succeeds under ample limits.
+        assert!(validate_activation(&s, head_act, &limits, &serial.basis).is_ok());
+
+        // With max_depth=100 and max_nodes=3, the 4th activation in the parent walk (chain_ids[1]) MUST fail!
+        let tight_nodes = GraphLimits {
+            max_nodes: 3,
+            max_depth: 100,
+            ..limits
+        };
+        assert_eq!(
+            validate_activation(&s, head_act, &tight_nodes, &serial.basis),
+            Err(EvidenceError::LimitExceeded(
+                LimitKind::NodeCount,
+                3,
+                4,
+                Some(chain_ids[1].0)
+            ))
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // EXPLOIT_4: Oversize target_cone_module name MUST fail encode_object too!
+    // -------------------------------------------------------------------------
+    {
+        let huge_mod = format!("WrelaTargets.{}", "A".repeat(4_100));
+        let mut bad_ev = shared.refinement_evidence.clone();
+        bad_ev.target_cone_modules = vec![huge_mod.clone()];
+        assert!(matches!(
+            bad_ev.encode(&limits),
+            Err(EvidenceError::InvalidRecord(_))
+        ));
+
+        let mut bad_root = shared.root.clone();
+        bad_root.target_cone_modules = vec![huge_mod];
+        assert!(matches!(
+            bad_root.encode(&limits),
+            Err(EvidenceError::InvalidRecord(_))
+        ));
+    }
+
+    // -------------------------------------------------------------------------
+    // EXPLOIT_5: Duplicate tool_artifact_digest in one record & conflicting cross-node bindings.
+    // -------------------------------------------------------------------------
+    {
+        let tool_dig = serial.refinement_evidence.tool_evidence[0].tool_artifact_digest;
+        let tool_ev_1 = serial.refinement_evidence.tool_evidence[0].evidence_id;
+
+        // 5a) Single record duplicate tool_artifact_digest (different ToolKind/evidence_id) rejected by codec.
+        let mut dup_tool_ev = serial.refinement_evidence.clone();
+        dup_tool_ev.tool_evidence = vec![
+            ToolEvidenceRef {
+                tool_kind: ToolKind::CheckerK1,
+                tool_artifact_digest: tool_dig,
+                evidence_id: tool_ev_1,
+            },
+            ToolEvidenceRef {
+                tool_kind: ToolKind::CompilerC,
+                tool_artifact_digest: tool_dig,
+                evidence_id: EvidenceId(d("alt_tool_ev")),
+            },
+        ];
+        assert_eq!(
+            dup_tool_ev.encode(&limits),
+            Err(EvidenceError::NonCanonicalOrder("tool_evidence"))
+        );
+
+        // 5b) Cross-node conflicting tool_artifact_digest -> evidence_id rejected by validator;
+        //     same tool_artifact_digest -> same evidence_id across nodes succeeds!
+        let mut s = serial.store.clone();
+        let EvidenceObject::Evidence(mut alt_tool_rec) =
+            decode_object(&s[&tool_ev_1.0], &limits).unwrap()
+        else {
+            unreachable!()
+        };
+        alt_tool_rec.lean_export_digest = d("lean:alt_tool_derivation_v2");
+        let tool_ev_2 =
+            EvidenceId(put_obj(&mut s, &EvidenceObject::Evidence(alt_tool_rec), &limits).0);
+        assert_ne!(tool_ev_1, tool_ev_2);
+
+        let src_eid = serial.refinement_evidence.premises[0].evidence_id;
+        let EvidenceObject::Evidence(src_base) = decode_object(&s[&src_eid.0], &limits).unwrap()
+        else {
+            unreachable!()
+        };
+
+        // Positive: premise and consumer bind tool_dig -> SAME tool_ev_1.
+        let mut src_same = src_base.clone();
+        src_same.tool_evidence = vec![ToolEvidenceRef {
+            tool_kind: ToolKind::CheckerK1,
+            tool_artifact_digest: tool_dig,
+            evidence_id: tool_ev_1,
+        }];
+        let src_same_id =
+            EvidenceId(put_obj(&mut s, &EvidenceObject::Evidence(src_same), &limits).0);
+        let mut consumer_same = serial.refinement_evidence.clone();
+        consumer_same.premises[0].evidence_id = src_same_id;
+        let consumer_same_id =
+            EvidenceId(put_obj(&mut s, &EvidenceObject::Evidence(consumer_same), &limits).0);
+        let ok_closure = validate_evidence_node(&s, consumer_same_id, &limits, &serial.basis)
+            .expect("matching cross-node tool binding should succeed");
+        assert_eq!(ok_closure.tool_artifacts.get(&tool_dig), Some(&tool_ev_1));
+
+        // Negative (EXPLOIT_5): premise binds tool_dig -> tool_ev_2 while consumer binds tool_dig -> tool_ev_1!
+        let mut src_conflict = src_base;
+        src_conflict.tool_evidence = vec![ToolEvidenceRef {
+            tool_kind: ToolKind::CheckerK1,
+            tool_artifact_digest: tool_dig,
+            evidence_id: tool_ev_2,
+        }];
+        let src_conflict_id =
+            EvidenceId(put_obj(&mut s, &EvidenceObject::Evidence(src_conflict), &limits).0);
+        let mut consumer_conflict = serial.refinement_evidence.clone();
+        consumer_conflict.premises[0].evidence_id = src_conflict_id;
+        let consumer_conflict_id = EvidenceId(
+            put_obj(
+                &mut s,
+                &EvidenceObject::Evidence(consumer_conflict),
+                &limits,
+            )
+            .0,
+        );
+        assert!(matches!(
+            validate_evidence_node(&s, consumer_conflict_id, &limits, &serial.basis),
+            Err(EvidenceError::InvalidRecord(ref msg)) if msg.contains("conflicting tool_evidence")
+        ));
+    }
+
+    // -------------------------------------------------------------------------
+    // EXPLOIT_6: EdgeKind::ProoflibDependency MUST be rejected inside PremiseSlot.
+    // -------------------------------------------------------------------------
+    {
+        for ck_kind in [
+            ClaimKind::Refinement,
+            ClaimKind::Composition,
+            ClaimKind::CostBound,
+            ClaimKind::ToolSoundness,
+        ] {
+            let mut smuggled = serial.refinement_evidence.clone();
+            smuggled.premises[0].edge_kind = EdgeKind::ProoflibDependency;
+            smuggled.premises[0].expected_claim_kind = ck_kind;
+            assert!(
+                matches!(
+                    smuggled.encode(&limits),
+                    Err(EvidenceError::InvalidRecord(_))
+                ),
+                "EdgeKind::ProoflibDependency with {ck_kind:?} in PremiseSlot MUST fail"
+            );
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // EXPLOIT_7A & EXPLOIT_7B: AuthenticatedConeManifest::verify tightening.
+    // -------------------------------------------------------------------------
+    {
+        let key = &serial.basis.hmac_key;
+
+        // EXPLOIT_7A: Properly signed manifest omitting "WrelaCore" MUST fail!
+        let mods_a = vec!["WrelaTargets.Isa.Wasm".into()];
+        let cone_a = TargetConeId(d("cone:wasm_no_core"));
+        let mut oleans_a = BTreeMap::new();
+        oleans_a.insert("WrelaTargets.Isa.Wasm".into(), d("olean:wasm"));
+        let man_no_core =
+            AuthenticatedConeManifest::sign(ck, mods_a.clone(), cone_a, oleans_a, key);
+        assert!(matches!(
+            man_no_core.verify(key),
+            Err(EvidenceError::InvalidOleanManifest(_, _))
+        ));
+        let mut bad_basis_a = shared.basis.clone();
+        let mut oleans_shared_no_core = BTreeMap::new();
+        for m in &shared.root.target_cone_modules {
+            oleans_shared_no_core.insert(m.clone(), d(&format!("olean:{m}:nocore")));
+        }
+        let man_shared_no_core = AuthenticatedConeManifest::sign(
+            ck,
+            shared.root.target_cone_modules.clone(),
+            shared.root.target_cone_id,
+            oleans_shared_no_core,
+            key,
+        );
+        bad_basis_a
+            .target_cones
+            .insert(shared.root.target_cone_modules.clone(), man_shared_no_core);
+        assert!(matches!(
+            validate_admission_root(&shared.store, shared.root_id, &limits, &bad_basis_a),
+            Err(EvidenceError::InvalidOleanManifest(_, _))
+        ));
+
+        // EXPLOIT_7B: Properly signed manifest with undeclared extra "WrelaTargets.Isa.WasmSimd" MUST fail!
+        let mut oleans_b = BTreeMap::new();
+        oleans_b.insert("WrelaCore".into(), d("olean:core"));
+        oleans_b.insert("WrelaTargets.Isa.WasmSimd".into(), d("olean:extra_simd"));
+        let man_extra_target =
+            AuthenticatedConeManifest::sign(ck, vec![], TargetConeId::empty(), oleans_b, key);
+        assert!(matches!(
+            man_extra_target.verify(key),
+            Err(EvidenceError::InvalidOleanManifest(_, _))
+        ));
+        let mut bad_basis_b = serial.basis.clone();
+        bad_basis_b.target_cones.insert(vec![], man_extra_target);
+        assert!(matches!(
+            validate_admission_root(&serial.store, serial.root_id, &limits, &bad_basis_b),
+            Err(EvidenceError::InvalidOleanManifest(_, _))
+        ));
+
+        // Positive control: WrelaCore + WrelaCore.* + declared target module passes!
+        let mut oleans_ok = BTreeMap::new();
+        oleans_ok.insert("WrelaCore".into(), d("olean:core"));
+        oleans_ok.insert("WrelaCore.Isa.Rv64".into(), d("olean:core_rv64"));
+        oleans_ok.insert("WrelaTargets.Isa.Wasm".into(), d("olean:wasm"));
+        let man_ok = AuthenticatedConeManifest::sign(ck, mods_a, cone_a, oleans_ok, key);
+        assert!(man_ok.verify(key).is_ok());
     }
 }

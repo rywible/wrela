@@ -99,16 +99,17 @@ impl AuthenticatedConeManifest {
     }
     pub fn verify(&self, key: &[u8]) -> Res {
         let (ms, o) = (&self.target_cone_modules, &self.olean_digests);
-        let all_ok = ms
-            .iter()
-            .all(|m| validate_target_module_name(m).is_ok() && o.contains_key(m));
         let sorted = !ms.windows(2).any(|w| w[0] >= w[1]);
+        let m_ok = |m: &String| validate_target_module_name(m).is_ok() && o.contains_key(m);
+        let k_ok = |k: &String| {
+            k == "WrelaCore" || k.starts_with("WrelaCore.") || ms.binary_search(k).is_ok()
+        };
+        let keys_ok = sorted && o.contains_key("WrelaCore") && o.keys().all(k_ok);
         let mac = ct_eq_digest(hmac_sha256(key, &self.preimage()), self.hmac_sha256);
         let ok = !key.is_empty()
-            && !o.is_empty()
             && ms.is_empty() == self.target_cone_id.is_empty()
-            && sorted
-            && all_ok
+            && ms.iter().all(m_ok)
+            && keys_ok
             && mac;
         let err = || E::InvalidOleanManifest(ms.clone(), "invalid .olean manifest".into());
         req(ok, err)
@@ -157,27 +158,26 @@ impl<'a, S: EvidenceStore> Validator<'a, S> {
         lim.validate()?;
         let err = || E::InvalidOleanManifest(vec![], "empty key".into());
         req(!basis.hmac_key.is_empty(), err)?;
-        let out = ValidatedClosure {
-            root_id: None,
-            entry_evidence_ids: vec![],
-            contract_id: None,
-            realization_id: None,
-            core_kernel_id: basis.core_kernel_id,
-            target_cone_modules: BTreeSet::new(),
-            target_cone_ids: BTreeSet::new(),
-            topological_evidence_order: vec![],
-            claim_ids: BTreeSet::new(),
-            prooflib_modules: BTreeSet::new(),
-            tool_artifacts: BTreeMap::new(),
-            pinned_snapshots_digest: basis.pinned_snapshots_digest(),
-            metrics: ValidationMetrics::default(),
-        };
         Ok(Self {
             store,
             lim,
             basis,
             v: Visited::default(),
-            out,
+            out: ValidatedClosure {
+                root_id: None,
+                entry_evidence_ids: vec![],
+                contract_id: None,
+                realization_id: None,
+                core_kernel_id: basis.core_kernel_id,
+                target_cone_modules: BTreeSet::new(),
+                target_cone_ids: BTreeSet::new(),
+                topological_evidence_order: vec![],
+                claim_ids: BTreeSet::new(),
+                prooflib_modules: BTreeSet::new(),
+                tool_artifacts: BTreeMap::new(),
+                pinned_snapshots_digest: basis.pinned_snapshots_digest(),
+                metrics: ValidationMetrics::default(),
+            },
         })
     }
     fn lim(&self, k: L, n: usize, id: Digest) -> Res {
@@ -213,10 +213,8 @@ impl<'a, S: EvidenceStore> Validator<'a, S> {
         let exp = if let Some(&c) = self.v.cones.get(ms) {
             c
         } else {
-            let map = &self.basis.target_cones;
-            let m = map
-                .get(ms)
-                .ok_or_else(|| E::UnknownTargetCone(id, ms.to_vec()))?;
+            let err = || E::UnknownTargetCone(id, ms.to_vec());
+            let m = self.basis.target_cones.get(ms).ok_or_else(err)?;
             let (km, cm) = (m.target_cone_modules == ms, m.core_kernel_id == ek);
             req(km, || E::InvalidOleanManifest(ms.to_vec(), "key".into()))?;
             req(cm, || E::CoreKernelMismatch(id, ek, m.core_kernel_id))?;
@@ -245,9 +243,11 @@ impl<'a, S: EvidenceStore> Validator<'a, S> {
         let rv = ev.rule_version;
         let rerr = || E::UnsupportedRuleVersion(d0, rv);
         req(rv == SUPPORTED_RULE_VERSION, rerr)?;
-        let a = ev.attestation;
-        let q =
-            a.sandboxed && a.kernels_total >= MIN_QUORUM_KERNELS && a.kernels_ok == a.kernels_total;
+        let a = &ev.attestation;
+        let q = a.sandboxed
+            && a.kernel_ids.len() >= usize::from(MIN_QUORUM_KERNELS)
+            && a.kernels_ok >= MIN_QUORUM_KERNELS
+            && a.kernels_ok == a.kernels_total;
         let qerr = || E::InsufficientQuorum(d0, a.kernels_ok, a.kernels_total, a.sandboxed);
         req(q, qerr)?;
         let ms = &ev.target_cone_modules;
@@ -268,9 +268,8 @@ impl<'a, S: EvidenceStore> Validator<'a, S> {
         let (pl, tl) = (&mut self.out.prooflib_modules, &mut self.out.tool_artifacts);
         let mut es = Vec::new();
         for p in ev.premises {
-            let k = Some(p.expected_claim_kind);
-            let (cid, s) = (p.expected_claim_id, p.expected_subject);
-            es.push((p.evidence_id, p.slot_name, k, cid, s));
+            let (k, cid) = (Some(p.expected_claim_kind), p.expected_claim_id);
+            es.push((p.evidence_id, p.slot_name, k, cid, p.expected_subject));
         }
         for d in ev.prooflib_deps {
             let s = subj("prooflib", SK::ProoflibModule, d.module_digest);
@@ -282,7 +281,10 @@ impl<'a, S: EvidenceStore> Validator<'a, S> {
             let s = subj("tool", SK::ToolArtifact, t.tool_artifact_digest);
             let sl = format!("tool:{:?}", t.tool_kind);
             es.push((t.evidence_id, sl, Some(CK::ToolSoundness), None, s));
-            tl.insert(t.tool_artifact_digest, t.evidence_id);
+            if let Some(prev) = tl.insert(t.tool_artifact_digest, t.evidence_id) {
+                let err = || E::InvalidRecord("conflicting tool_evidence binding".into());
+                req(prev == t.evidence_id, err)?;
+            }
         }
         self.lim(L::Fanout, es.len(), d0)?;
         es.reverse();
@@ -377,31 +379,31 @@ impl<'a, S: EvidenceStore> Validator<'a, S> {
         }
         Ok(rec)
     }
-    fn walk_root(&mut self, rid: AdmissionRootId) -> Res<AdmissionRootRecord> {
+    fn walk_root(&mut self, rid: AdmissionRootId) -> Res<(AdmissionRootRecord, RealizationRecord)> {
         let r = load_as!(self, rid.0, AdmissionRoot);
         let (ck, ms, tc) = (r.core_kernel_id, &r.target_cone_modules, r.target_cone_id);
         self.trust(rid.0, ck, ms, tc)?;
         let c = load_as!(self, r.contract_id.0, Contract);
         if let Some(&pin) = self.basis.pinned_snapshots.get("defaults") {
-            let dd = c.defaults_digest;
-            let err = || E::SnapshotPinMismatch("defaults".into(), pin, dd);
-            req(dd == pin, err)?;
+            let err = || E::SnapshotPinMismatch("defaults".into(), pin, c.defaults_digest);
+            req(c.defaults_digest == pin, err)?;
         }
         let real = self.walk_real(r.realization_id)?;
+        let rbm = |f| E::RootBindingMismatch(rid, f);
         let ok_t = real.target_descriptor_digest == r.target_descriptor_digest;
-        let et = || E::RootBindingMismatch(rid, "target_descriptor_digest");
-        req(ok_t, et)?;
+        req(ok_t, || rbm("target_descriptor_digest"))?;
         let ok_p = real.structural_plan_digest(&self.lim)? == r.structural_plan_digest;
-        let ep = || E::RootBindingMismatch(rid, "structural_plan_digest");
-        req(ok_p, ep)?;
+        req(ok_p, || rbm("structural_plan_digest"))?;
         let slots: BTreeSet<GS> = r.goal_slots.iter().map(|g| g.slot).collect();
         let refut = slots.contains(&GS::Refutation);
         for &g in if refut { &BASE_GOALS[..1] } else { BASE_GOALS } {
             req(slots.contains(&g), || E::MissingGoalSlot(rid, g))?;
         }
-        let need_ps = !refut && real.structural_plan.kind != PlanKind::Serial;
-        let ok_ps = !need_ps || slots.contains(&GS::PlanSoundness);
-        req(ok_ps, || E::MissingGoalSlot(rid, GS::PlanSoundness))?;
+        let m_err = || rbm("mixed_refutation_goals");
+        req(!refut || r.goal_slots.len() == 2, m_err)?;
+        let ser = real.structural_plan.kind == PlanKind::Serial;
+        let ps = refut || ser || slots.contains(&GS::PlanSoundness);
+        req(ps, || E::MissingGoalSlot(rid, GS::PlanSoundness))?;
         let sc = subj("contract", SK::Contract, r.contract_id.0);
         let sr = subj("realization", SK::Realization, r.realization_id.0);
         let ss = subj("source", SK::SourceArtifact, r.source_digest);
@@ -424,13 +426,13 @@ impl<'a, S: EvidenceStore> Validator<'a, S> {
             self.out.entry_evidence_ids.push(ev);
         }
         for m in &self.out.target_cone_modules {
-            let err = || E::UndeclaredTargetModule(rid, m.clone());
-            req(ms.binary_search(m).is_ok(), err)?;
+            let ok = ms.binary_search(m).is_ok();
+            req(ok, || E::UndeclaredTargetModule(rid, m.clone()))?;
         }
         self.out.root_id = Some(rid);
         self.out.contract_id = Some(r.contract_id);
-        self.out.realization_id = Some(r.realization_id);
-        Ok(r)
+        self.out.realization_id = (!refut).then_some(r.realization_id);
+        Ok((r, real))
     }
 }
 
@@ -462,19 +464,26 @@ pub fn validate_activation<S: EvidenceStore>(
     b: &TrustedBasis,
 ) -> Result<ValidatedClosure, E> {
     let mut v = Validator::new(s, *l, b)?;
+    let no_rt = || E::InvalidRecord("missing runtime_id in trusted basis".into());
+    let exp_rt = b.runtime_id.ok_or_else(no_rt)?;
     let act = load_as!(v, id.0, Activation);
-    if let Some(e) = b.runtime_id {
-        let err = || E::RuntimeIdMismatch(e, act.runtime_id);
-        req(act.runtime_id == e, err)?;
-    }
+    let rt_err = || E::RuntimeIdMismatch(exp_rt, act.runtime_id);
+    req(act.runtime_id == exp_rt, rt_err)?;
     let (mut seen, mut cur, mut d) = (BTreeSet::from([id]), act.parent_activation_id, 0usize);
     while let Some(pid) = cur {
         d += 1;
         v.lim(L::Depth, d, pid.0)?;
         req(seen.insert(pid), || E::CycleDetected(pid.0))?;
+        v.lim(L::NodeCount, seen.len(), pid.0)?;
         cur = load_as!(v, pid.0, Activation).parent_activation_id;
     }
-    let root = v.walk_root(act.admission_root_id)?;
+    let (root, real) = v.walk_root(act.admission_root_id)?;
+    let rbm = |f| E::RootBindingMismatch(act.admission_root_id, f);
+    let has_refut = root.goal_slots.iter().any(|g| g.slot == GS::Refutation);
+    req(!has_refut, || rbm("refutation_root"))?;
+    req(act.schema_digest == real.state_schema_digest, || {
+        rbm("schema_digest")
+    })?;
     if let Some(hev) = act.handoff_judgment_id {
         v.out.metrics.edge_checks += 1;
         let cid = v.traverse(hev)?;
@@ -558,6 +567,7 @@ mod cycle_defense_tests {
             attestation: KernelAttestation {
                 kernels_ok: 6,
                 kernels_total: 6,
+                kernel_ids: CANONICAL_KERNEL_IDS.iter().map(|s| (*s).into()).collect(),
                 sandboxed: true,
                 transcript_digest: d(&format!("tx:{tag}")),
             },

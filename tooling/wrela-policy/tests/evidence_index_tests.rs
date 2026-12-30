@@ -10,12 +10,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use wrela_admit::evidence::{
-    AdmissionRootId, AdmissionRootRecord, AuthenticatedConeManifest, ClaimId, ClaimKind,
-    ClaimRecord, ContractId, ContractRecord, CostAxisBound, EdgeKind, EvidenceId, EvidenceObject,
-    EvidenceRecord, GoalBinding, GoalSlot, GraphLimits, KernelAttestation, MemoryMode, PlanKind,
-    PremiseSlot, ProoflibDepRef, RealizationId, RealizationRecord, SUPPORTED_PROPOSITION_VERSION,
-    SUPPORTED_RULE_VERSION, StructuralPlan, SubjectKind, SubjectRef, ToolEvidenceRef, ToolKind,
-    TrustedBasis, encode_object,
+    AdmissionRootId, AdmissionRootRecord, AuthenticatedConeManifest, CANONICAL_KERNEL_IDS, ClaimId,
+    ClaimKind, ClaimRecord, ContractId, ContractRecord, CostAxisBound, EdgeKind, EvidenceError,
+    EvidenceId, EvidenceObject, EvidenceRecord, GoalBinding, GoalSlot, GraphLimits,
+    KernelAttestation, MemoryMode, PlanKind, PremiseSlot, ProoflibDepRef, RealizationId,
+    RealizationRecord, SUPPORTED_PROPOSITION_VERSION, SUPPORTED_RULE_VERSION, StructuralPlan,
+    SubjectKind, SubjectRef, ToolEvidenceRef, ToolKind, TrustedBasis, decode_object, encode_object,
 };
 use wrela_admit::kernel_id::{CoreKernelId, RuntimeId, TargetConeId};
 use wrela_admit::sha256::{BehaviorId, DeployId, Digest, sha256};
@@ -72,6 +72,7 @@ fn quorum(tag: &str) -> KernelAttestation {
     KernelAttestation {
         kernels_ok: 6,
         kernels_total: 6,
+        kernel_ids: CANONICAL_KERNEL_IDS.iter().map(|s| (*s).into()).collect(),
         sandboxed: true,
         transcript_digest: d(&format!("tx:{tag}")),
     }
@@ -665,4 +666,110 @@ fn dropping_or_corrupting_tier2a_reverse_index_never_alters_tier0a_verdicts() {
             );
         }
     }
+}
+
+#[test]
+fn reverse_index_cannot_mask_conflicting_tool_binding_or_smuggled_prooflib_edge() {
+    let limits = GraphLimits::default();
+    let mut corpus = build_corpus(&limits);
+
+    // Build a root whose Refinement evidence and SourceCorrespondence premise bind the SAME
+    // `tool_artifact_digest` to two DIFFERENT ToolSoundness evidence IDs (EXPLOIT_5).
+    let EvidenceObject::AdmissionRoot(base_root) =
+        decode_object(&corpus.store[&corpus.tool_root.0], &limits).unwrap()
+    else {
+        unreachable!()
+    };
+    let ref_eid = base_root
+        .goal_slots
+        .iter()
+        .find(|g| g.slot == GoalSlot::Refinement)
+        .unwrap()
+        .evidence_id;
+    let EvidenceObject::Evidence(ref_ev) =
+        decode_object(&corpus.store[&ref_eid.0], &limits).unwrap()
+    else {
+        unreachable!()
+    };
+    let tool_ref = ref_ev.tool_evidence[0];
+    let EvidenceObject::Evidence(mut alt_tool) =
+        decode_object(&corpus.store[&tool_ref.evidence_id.0], &limits).unwrap()
+    else {
+        unreachable!()
+    };
+    alt_tool.lean_export_digest = d("lean:conflicting_tool_proof_v2");
+    let alt_tool_eid = EvidenceId(put(
+        &mut corpus.store,
+        &EvidenceObject::Evidence(alt_tool),
+        &limits,
+    ));
+
+    let src_eid = ref_ev.premises[0].evidence_id;
+    let EvidenceObject::Evidence(mut src_ev) =
+        decode_object(&corpus.store[&src_eid.0], &limits).unwrap()
+    else {
+        unreachable!()
+    };
+    src_ev.tool_evidence = vec![ToolEvidenceRef {
+        tool_kind: tool_ref.tool_kind,
+        tool_artifact_digest: tool_ref.tool_artifact_digest,
+        evidence_id: alt_tool_eid,
+    }];
+    let bad_src_eid = EvidenceId(put(
+        &mut corpus.store,
+        &EvidenceObject::Evidence(src_ev),
+        &limits,
+    ));
+
+    let mut bad_ref_ev = ref_ev;
+    bad_ref_ev.premises[0].evidence_id = bad_src_eid;
+    let bad_ref_eid = EvidenceId(put(
+        &mut corpus.store,
+        &EvidenceObject::Evidence(bad_ref_ev),
+        &limits,
+    ));
+
+    let mut bad_root = base_root;
+    for g in &mut bad_root.goal_slots {
+        if g.slot == GoalSlot::SourceCorrespondence {
+            g.evidence_id = bad_src_eid;
+        } else if g.slot == GoalSlot::Refinement {
+            g.evidence_id = bad_ref_eid;
+        }
+    }
+    let bad_root_id = AdmissionRootId(put(
+        &mut corpus.store,
+        &EvidenceObject::AdmissionRoot(bad_root),
+        &limits,
+    ));
+
+    let roots = vec![corpus.tool_root, bad_root_id];
+    let idx = ReverseEvidenceIndex::build(&corpus.store, &roots, &limits).unwrap();
+    let mut cleared = idx.clone();
+    cleared.corrupt_clear();
+
+    // Reverse index still tracks the tool artifact on bad_root_id, and Tier 0A ALWAYS rejects bad_root_id!
+    let impact = idx.invalidated_by(&InvalidationTrigger::ToolArtifactChanged {
+        tool_artifact_digest: corpus.c_bin_digest,
+    });
+    assert!(impact.invalidated_roots.contains(&bad_root_id));
+
+    let v_with_idx =
+        validate_roots_authoritatively(&corpus.store, &roots, &limits, &corpus.basis, Some(&idx));
+    let v_without_idx =
+        validate_roots_authoritatively(&corpus.store, &roots, &limits, &corpus.basis, None);
+    let v_corrupted = validate_roots_authoritatively(
+        &corpus.store,
+        &roots,
+        &limits,
+        &corpus.basis,
+        Some(&cleared),
+    );
+    assert_eq!(v_with_idx, v_without_idx);
+    assert_eq!(v_with_idx, v_corrupted);
+    assert!(v_with_idx[&corpus.tool_root].is_ok());
+    assert!(matches!(
+        v_with_idx[&bad_root_id],
+        Err(EvidenceError::InvalidRecord(ref msg)) if msg.contains("conflicting tool_evidence")
+    ));
 }

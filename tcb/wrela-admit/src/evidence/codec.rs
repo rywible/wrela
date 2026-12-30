@@ -21,16 +21,13 @@ fn ok(c: bool, m: &'static str) -> Res {
     req(c, || E::InvalidRecord(m.into()))
 }
 fn chk_s(s: &str, m: &'static str) -> Res {
-    ok(
-        !s.is_empty() && s.len() <= MAX_STRING_BYTES && !s.contains('\0'),
-        m,
-    )
+    let v = !s.is_empty() && s.len() <= MAX_STRING_BYTES && !s.contains('\0');
+    ok(v, m)
 }
 fn chk_by<'a, T, K: Ord>(xs: &'a [T], mf: usize, f: &'static str, k: impl Fn(&'a T) -> K) -> Res {
     chk_lim(L::Fanout, xs.len(), mf, None)?;
-    req(!xs.windows(2).any(|w| k(&w[0]) >= k(&w[1])), || {
-        E::NonCanonicalOrder(f)
-    })
+    let bad = xs.windows(2).any(|w| k(&w[0]) >= k(&w[1]));
+    req(!bad, || E::NonCanonicalOrder(f))
 }
 fn chk_ord<T: Ord>(xs: &[T], mf: usize, f: &'static str) -> Res {
     chk_by(xs, mf, f, |x| x)
@@ -38,6 +35,7 @@ fn chk_ord<T: Ord>(xs: &[T], mf: usize, f: &'static str) -> Res {
 fn chk_mods(ms: &[String], cone: TargetConeId, mf: usize) -> Res {
     chk_ord(ms, mf, "target_cone_modules")?;
     for m in ms {
+        chk_s(m, "target_cone_module")?;
         validate_target_module_name(m).map_err(|e| E::InvalidRecord(e.to_string()))?;
     }
     ok(ms.is_empty() == cone.is_empty(), "cone emptiness mismatch")
@@ -54,10 +52,10 @@ fn validate_plan(p: &StructuralPlan, mf: usize) -> Res {
     chk_ord(&p.components, mf, "structural_plan.components")?;
     let pm = p.memory_mode == MemoryMode::Private;
     match (p.kind, &p.region_contract) {
-        (PlanKind::Serial, None) => ok(
-            pm && p.worker_min == 1 && p.worker_max == 1 && p.components.is_empty(),
-            "serial",
-        ),
+        (PlanKind::Serial, None) => {
+            let s = pm && p.worker_min == 1 && p.worker_max == 1 && p.components.is_empty();
+            ok(s, "serial")
+        }
         (PlanKind::SharedRegions, Some(rc)) if !pm => {
             let v = rc.shared_import == "env.memory"
                 && (1..=MAX_SHARED_REGION_PAGES).contains(&rc.shared_pages)
@@ -96,8 +94,15 @@ fn validate_object(obj: &O, l: &GraphLimits) -> Res {
             chk_ord(&c.assumption_digests, mf, "claim.assumption_digests")
         }
         O::Evidence(e) => {
-            let a = e.attestation;
-            ok(e.rule_version >= 1 && a.kernels_ok <= a.kernels_total, "ev")?;
+            let a = &e.attestation;
+            let k_ok = e.rule_version >= 1
+                && a.kernels_ok <= a.kernels_total
+                && !a.kernel_ids.is_empty()
+                && a.kernel_ids.len() == usize::from(a.kernels_total);
+            ok(k_ok, "ev")?;
+            chk_ord(&a.kernel_ids, 255, "attestation.kernel_ids")?;
+            let id_ok = |k: &String| CANONICAL_KERNEL_IDS.binary_search(&k.as_str()).is_ok();
+            ok(a.kernel_ids.iter().all(id_ok), "kernel_id")?;
             let fan = e.premises.len() + e.prooflib_deps.len() + e.tool_evidence.len();
             chk_lim(L::Fanout, fan, mf, None)?;
             chk_ord(&e.proof_dependency_digests, mf, "proof_dependency_digests")?;
@@ -105,17 +110,18 @@ fn validate_object(obj: &O, l: &GraphLimits) -> Res {
             for p in &e.premises {
                 chk_s(&p.slot_name, "premise.slot")?;
                 chk_s(&p.expected_subject.role, "premise.role")?;
-                let c = p.edge_kind.is_compatible_claim_kind(p.expected_claim_kind);
+                let c = p.edge_kind != EdgeKind::ProoflibDependency
+                    && (p.edge_kind as u8) == (p.expected_claim_kind as u8);
                 ok(c, "edge/claim")?;
             }
-            chk_by(&e.prooflib_deps, mf, "prooflib_deps", |d| {
-                d.module_name.as_str()
-            })?;
-            for d in &e.prooflib_deps {
+            let pl = &e.prooflib_deps;
+            chk_by(pl, mf, "prooflib_deps", |d| d.module_name.as_str())?;
+            for d in pl {
                 chk_s(&d.module_name, "prooflib.name")?;
                 ok(d.module_name.split('.').all(is_ident), "prooflib.ident")?;
             }
-            chk_ord(&e.tool_evidence, mf, "tool_evidence")?;
+            let tl = &e.tool_evidence;
+            chk_by(tl, mf, "tool_evidence", |t| t.tool_artifact_digest)?;
             chk_mods(&e.target_cone_modules, e.target_cone_id, mf)
         }
         O::AdmissionRoot(r) => {
@@ -129,10 +135,8 @@ fn validate_object(obj: &O, l: &GraphLimits) -> Res {
             for a in &r.cost_axes {
                 chk_s(&a.axis, "cost_axis")?;
                 let g1 = a.lin_num != 0 && gcd(a.lin_num, a.lin_den) == 1;
-                ok(
-                    a.lin_den >= 1 && (a.lin_num == 0 && a.lin_den == 1 || g1),
-                    "rational",
-                )?;
+                let r_ok = a.lin_den >= 1 && (a.lin_num == 0 && a.lin_den == 1 || g1);
+                ok(r_ok, "rational")?;
             }
             chk_ord(&r.unresolved_assumptions, mf, "unresolved_assumptions")?;
             chk_mods(&r.target_cone_modules, r.target_cone_id, mf)
@@ -176,7 +180,7 @@ trait Wire: Sized {
 macro_rules! wire_int { ($($t:ty : $n:expr);+) => {$(impl Wire for $t { fn enc(&self, e: &mut Enc) { e.0.extend_from_slice(&self.to_be_bytes()); } fn dec(d: &mut Dec<'_>, _: usize) -> Res<Self> { Ok(Self::from_be_bytes(d.exact($n)?.try_into().unwrap())) } })+}; }
 macro_rules! wire_u8 { ($($t:ty);+) => {$(impl Wire for $t { fn enc(&self, e: &mut Enc) { (*self as u8).enc(e); } fn dec(d: &mut Dec<'_>, mf: usize) -> Res<Self> { Self::from_u8(u8::dec(d, mf)?) } })+}; }
 macro_rules! wire_dig { ($($t:ty);+) => {$(impl Wire for $t { fn enc(&self, e: &mut Enc) { self.0.enc(e); } fn dec(d: &mut Dec<'_>, mf: usize) -> Res<Self> { Ok(Self(Digest::dec(d, mf)?)) } })+}; }
-macro_rules! wire_struct { ($($t:ident { $($f:ident : $ty:ty),+ });+ $(;)?) => {$(impl Wire for $t { fn enc(&self, e: &mut Enc) { $(self.$f.enc(e);)+ } fn dec(d: &mut Dec<'_>, mf: usize) -> Res<Self> { Ok(Self { $($f: <$ty as Wire>::dec(d, mf)?,)+ }) } })+}; }
+macro_rules! wire_struct { ($($t:ident $(@ $cap:literal)? { $($f:ident : $ty:ty),+ });+ $(;)?) => {$(impl Wire for $t { fn enc(&self, e: &mut Enc) { $(self.$f.enc(e);)+ } fn dec(d: &mut Dec<'_>, mf: usize) -> Res<Self> { let lim = [$($cap,)? mf][0]; Ok(Self { $($f: <$ty as Wire>::dec(d, lim)?,)+ }) } })+}; }
 macro_rules! tlv_record { ($($t:ident ($n:expr) { $($tag:expr => $f:ident : $ty:ty),+ });+ $(;)?) => {$(impl $t { fn enc_tlv(&self, e: &mut Enc) { ($n as u16).enc(e); $(e.fld($tag, &self.$f);)+ } fn dec_tlv(d: &mut Dec<'_>, mf: usize) -> Res<Self> { let f = read_tlv_fields(d, $n, mf)?; Ok(Self { $($f: fld::<$ty>(f[$tag - 1], mf)?,)+ }) } })+}; }
 
 wire_int!(u8: 1; u16: 2; u32: 4; u64: 8);
@@ -210,9 +214,10 @@ impl Wire for String {
     fn dec(d: &mut Dec<'_>, mf: usize) -> Res<Self> {
         let n = u32::dec(d, mf)? as usize;
         req(n <= MAX_STRING_BYTES, || {
-            E::MalformedEncoding("string too long".into())
+            E::MalformedEncoding("str len".into())
         })?;
-        std::str::from_utf8(d.exact(n)?)
+        let raw = d.exact(n)?;
+        std::str::from_utf8(raw)
             .map(str::to_owned)
             .map_err(|_| E::MalformedEncoding("UTF-8".into()))
     }
@@ -253,7 +258,7 @@ wire_struct!(
     PremiseSlot { slot_name: String, edge_kind: EdgeKind, evidence_id: EvidenceId, expected_claim_kind: ClaimKind, expected_subject: SubjectRef, expected_claim_id: Option<ClaimId> };
     ProoflibDepRef { module_name: String, module_digest: Digest, evidence_id: EvidenceId };
     ToolEvidenceRef { tool_kind: ToolKind, tool_artifact_digest: Digest, evidence_id: EvidenceId };
-    KernelAttestation { kernels_ok: u8, kernels_total: u8, sandboxed: bool, transcript_digest: Digest };
+    KernelAttestation @ 255 { kernels_ok: u8, kernels_total: u8, kernel_ids: Vec<String>, sandboxed: bool, transcript_digest: Digest };
     GoalBinding { slot: GoalSlot, evidence_id: EvidenceId };
     CostAxisBound { axis: String, lin_num: u64, lin_den: u64, log_mul: u64, quad_mul: u64, const_val: u64 };
 );
@@ -305,11 +310,11 @@ fn read_tlv_fields<'a>(d: &mut Dec<'a>, expected: u16, mf: usize) -> Res<Vec<&'a
         *slot = Some(payload);
     }
     d.finish("record")?;
-    fields
-        .into_iter()
-        .enumerate()
-        .map(|(i, v)| v.ok_or(E::MissingField((i + 1) as u16)))
-        .collect()
+    let mut out = Vec::with_capacity(expected as usize);
+    for (i, v) in fields.into_iter().enumerate() {
+        out.push(v.ok_or(E::MissingField(i as u16 + 1))?);
+    }
+    Ok(out)
 }
 fn fld<T: Wire>(bytes: &[u8], mf: usize) -> Res<T> {
     let mut d = Dec(bytes, 0);
@@ -321,14 +326,10 @@ pub fn decode_object(bytes: &[u8], l: &GraphLimits) -> Result<O, E> {
     l.validate()?;
     chk_lim(L::RecordBytes, bytes.len(), l.max_record_bytes, None)?;
     let (mf, mut d) = (l.max_fanout, Dec(bytes, 0));
-    let magic = d.exact(EVIDENCE_TLV_MAGIC.len())?;
-    req(magic == EVIDENCE_TLV_MAGIC, || {
-        E::MalformedEncoding("bad magic".into())
-    })?;
-    let ver = u16::dec(&mut d, mf)?;
-    req(ver == EVIDENCE_TLV_VERSION, || {
-        E::UnsupportedVersion(EVIDENCE_TLV_VERSION, ver)
-    })?;
+    let m_ok = d.exact(EVIDENCE_TLV_MAGIC.len())? == EVIDENCE_TLV_MAGIC;
+    req(m_ok, || E::MalformedEncoding("bad magic".into()))?;
+    let (ver, ev) = (u16::dec(&mut d, mf)?, EVIDENCE_TLV_VERSION);
+    req(ver == ev, || E::UnsupportedVersion(ev, ver))?;
     let rk = u8::dec(&mut d, mf)?;
     let k = RecordKind::from_u8(rk).map_err(|_| E::UnknownRecordKind(rk))?;
     let dom = String::dec(&mut d, mf)?;
@@ -344,12 +345,7 @@ pub fn decode_object(bytes: &[u8], l: &GraphLimits) -> Result<O, E> {
     validate_object(&obj, l)?;
     Ok(obj)
 }
-pub fn verify_and_decode_object(
-    id: Digest,
-    k: RecordKind,
-    b: &[u8],
-    l: &GraphLimits,
-) -> Result<O, E> {
+pub fn verify_and_decode_object(id: Digest, k: RecordKind, b: &[u8], l: &GraphLimits) -> Res<O> {
     l.validate()?;
     chk_lim(L::RecordBytes, b.len(), l.max_record_bytes, Some(id))?;
     let actual = sha256(b);
