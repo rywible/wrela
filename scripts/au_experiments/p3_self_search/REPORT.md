@@ -4,13 +4,13 @@
 
 ## 1. Execution Context & Pinned Identities
 
-- **Timestamp (UTC):** `2026-12-30T04:03:32Z`
+- **Timestamp (UTC):** `2026-12-30T05:56:20Z`
 - **Host:** `ip-172-31-3-39 (m7i.8xlarge)` (32 vCPUs, 123.8 GiB RAM, `Linux 7.0.0-1021-aws (x86_64)`)
 - **Lean Toolchain:** `leanprover/lean4:v4.37.1`
 - **Core Kernel ID (unchanged):** `b2a485f887539a191dfe739a8f58e0c9b97cf667fc56e08744750fdf20fb0a0a`
 - **Runtime ID (unchanged):** `5039c26360205aa1da94b3effee69203fc0a3b4013a56bc597075ab5098cba5f`
 - **Protocol SHA-256:** `59177d6dfcba4569f59f855d83f9b3948092573f8487c5633e35ece1daadf557` (seed `20260303`)
-- **Dashboard Fragment `payload_sha256`:** `61e2e56f0bd301c5d282088a2136c34c68ce8d3d1325acbb1066da566ab6521e`
+- **Dashboard Fragment `payload_sha256`:** `e304ef2e57123bd397699376c43ea3ced03ab0d710966b8442988826402215dc`
 - **Panels (strictly public, 0 sealed AU-S1 access):** `calibration_dev` (8 tasks), `baseline_qualification` (8 tasks), `held_out_dev` (12 tasks) — 25 unique positive `BehaviorId`s verified live via `wrela check-spec` + 3 live-rejected negative refusal specs.
 
 ## 2. Executive Summary — Three Separated Outcomes
@@ -24,8 +24,8 @@ AU-P3 strictly separates **mechanical succession**, **productive per-task improv
 | `M0_mech` | `dimension_1_mechanical` | `inherited_state` | 1.000 | 218.08 | +8.00 | 140 (0 failed) | -44 | `True` | `True` | `False` | 18 | `1..17` |
 | `M1_inherited` | `dimension_2_algorithmic` | `inherited_state` | 1.000 | 103.25 | +122.83 | 9905 (5 failed) | -8431 | `True` | `True` | `False` | 81 | `1..80` |
 | `M1_cold` | `dimension_2_algorithmic` | `cold_start` | 0.917 | 161.00 | +65.08 | 9905 (5 failed) | -9124 | `False` | `False` | `False` | None | `1..infinity` |
-| `M2_inherited` | `dimension_2_algorithmic` | `inherited_state` | 1.000 | 83.75 | +142.33 | 13835 (9 failed) | -12127 | `True` | `True` | `False` | 98 | `1..97` |
-| `M2_cold` | `dimension_2_algorithmic` | `cold_start` | 1.000 | 88.25 | +137.83 | 13835 (9 failed) | -12181 | `True` | `True` | `False` | 101 | `1..100` |
+| `M2_inherited` | `dimension_2_algorithmic` | `inherited_state` | 1.000 | 83.75 | +142.33 | 13765 (9 failed) | -12057 | `True` | `True` | `False` | 97 | `1..96` |
+| `M2_cold` | `dimension_2_algorithmic` | `cold_start` | 1.000 | 88.25 | +137.83 | 13765 (9 failed) | -12111 | `True` | `True` | `False` | 100 | `1..99` |
 
 ### Honest Conclusion on Net Compounding vs. Horizon
 
@@ -33,7 +33,7 @@ AU-P3 strictly separates **mechanical succession**, **productive per-task improv
 - **Productive Improvement (`Outcome 2`):** `M1_inherited = True` (`103.25` vs `M0` `226.08` units/task at 100% coverage; `M1_cold` honestly blocked at `0.917` coverage because Gen 1 relies on its inherited fixed-point weights to preserve full coverage), while `M2` achieves **100% matched coverage in BOTH modes**: `M2_inherited = True` (`83.75` units/task) and `M2_cold = True` (`88.25` units/task — pure structural AST operators!).
 - **Net Compounding within Measured 12-Task Horizon (`Outcome 3`):** **FAILS HONESTLY (`false`)** for both `M1` and `M2` over `H = 12` held-out tasks once ALL discovery, failed attempts (`5` in Gen 1 + `4` in Gen 2), and qualification costs are charged:
   - `M1_inherited`: cumulative discovery + qualification cost = `9905` units; measured net @ 12 tasks = `-8431` units; **losing range = `1..80` tasks**; **break-even horizon = `81` stationary tasks**.
-  - `M2_inherited`: cumulative lineage cost (`M0->M1` + `M1->M2`) = `13835` units; measured net @ 12 tasks = `-12127` units; **losing range = `1..97` tasks**; **break-even horizon = `98` stationary tasks** (`M2_cold`: break-even `101` tasks).
+  - `M2_inherited`: cumulative lineage cost (`M0->M1` + `M1->M2`) = `13765` units; measured net @ 12 tasks = `-12057` units; **losing range = `1..96` tasks**; **break-even horizon = `97` stationary tasks** (`M2_cold`: break-even `100` tasks).
   - **Operational Policy Recommendation:** For short or non-stationary workloads below break-even, **retain fixed incumbent `M0` or profitable individual verified tools**; recursive self-search pays off only when amortized over stationary workloads exceeding the break-even horizon (projected, never counted as observed).
 
 ## 3. Clean Separation of Mechanical vs. Algorithmic Dimensions
@@ -66,19 +66,19 @@ AU-P3 strictly separates **mechanical succession**, **productive per-task improv
 - **Algorithm family:** `hybrid_pipeline` -> `egraph_rewrite_saturation`
 - **Added combinators:** `['bounded_repeat']`; **Added operators:** `['egraph_rewrite', 'lemma_retrieve']`; **Added predicates:** `['has_seq', 'is_transition']`
 - **AST nodes / depth:** `10` -> `28` nodes; depth `4` -> `8`
-- **Full cost ledger:** `6` proposals evaluated (`4` failed/rejected: `1` non-structural, `1` budget/schema, `2` coverage/worse) -> discovery + failed attempts = `2495` units + independent qualification = `1435` units = **`3930` stage units** (cumulative lineage total = **`13835` units**).
+- **Full cost ledger:** `6` proposals evaluated (`4` failed/rejected: `1` non-structural, `1` budget/schema, `2` coverage/worse) -> discovery + failed attempts = `2495` units + independent qualification = `1365` units = **`3860` stage units** (cumulative lineage total = **`13765` units**).
 
 ## 6. Matched Incumbent Continuation Curve (Observed vs. Projected Stationary Amortization)
 
 | Horizon (Tasks) | Status | `M0` Continuation Cost | `M1_inherited` Total (incl. Discovery) | `M1` Net Savings | `M2_inherited` Total (incl. Cum. Discovery) | `M2` Net Savings |
 |---:|---|---:|---:|---:|---:|---:|
-| 12 | **OBSERVED (measured)** | 2713.0 | 11144.0 | -8431.0 | 14840.0 | -12127.0 |
-| 24 | projected (stationary, non-observed) | 5426.0 | 12383.0 | -6957.0 | 15845.0 | -10419.0 |
-| 48 | projected (stationary, non-observed) | 10852.0 | 14861.0 | -4009.0 | 17855.0 | -7003.0 |
-| 96 | projected (stationary, non-observed) | 21704.0 | 19817.0 | +1887.0 | 21875.0 | -171.0 |
-| 192 | projected (stationary, non-observed) | 43408.0 | 29729.0 | +13679.0 | 29915.0 | +13493.0 |
-| 384 | projected (stationary, non-observed) | 86816.0 | 49553.0 | +37263.0 | 45995.0 | +40821.0 |
-| 768 | projected (stationary, non-observed) | 173632.0 | 89201.0 | +84431.0 | 78155.0 | +95477.0 |
+| 12 | **OBSERVED (measured)** | 2713.0 | 11144.0 | -8431.0 | 14770.0 | -12057.0 |
+| 24 | projected (stationary, non-observed) | 5426.0 | 12383.0 | -6957.0 | 15775.0 | -10349.0 |
+| 48 | projected (stationary, non-observed) | 10852.0 | 14861.0 | -4009.0 | 17785.0 | -6933.0 |
+| 96 | projected (stationary, non-observed) | 21704.0 | 19817.0 | +1887.0 | 21805.0 | -101.0 |
+| 192 | projected (stationary, non-observed) | 43408.0 | 29729.0 | +13679.0 | 29845.0 | +13563.0 |
+| 384 | projected (stationary, non-observed) | 86816.0 | 49553.0 | +37263.0 | 45925.0 | +40891.0 |
+| 768 | projected (stationary, non-observed) | 173632.0 | 89201.0 | +84431.0 | 78085.0 | +95547.0 |
 
 ## 7. Real 6/6 Sandboxed Admissions on Representative Held-Out Tasks
 
@@ -86,8 +86,8 @@ Every representative verified task below passed live 6/6 sandboxed `wrela admit`
 
 | Task ID | Target | Receipt ID | Quorum | Sandboxed | Admit Wall (s) | Live Oracle Parity |
 |---|---|---|---|---:|---:|---|
-| `ho_01_min_u64_rv64` | `rv64im` | `748b5edee0558875...` | `6/6` | `True` | 15.341 | 3/3 `wrela run` exact |
-| `ho_02_smoke_add_u64_wasm` | `wasm_int` | `96a8463d81a20256...` | `6/6` | `True` | 21.643 | 2/2 `wrela run` exact |
-| `ho_03_search_argmin_rv64` | `rv64im` | `5f3433a1ff8a947d...` | `6/6` | `True` | 17.408 | 6/6 Lean proof + spec checked |
-| `ho_04_funded_ledger_rv64` | `rv64im` | `b56b4ce75618cd42...` | `6/6` | `True` | 22.625 | 6/6 Lean proof + spec checked |
-| `ho_05_finite_dist_rv64` | `rv64im` | `544dc47e9edbc91f...` | `6/6` | `True` | 15.171 | 6/6 Lean proof + spec checked |
+| `ho_01_min_u64_rv64` | `rv64im` | `748b5edee0558875...` | `6/6` | `True` | 74.402 | 3/3 `wrela run` exact |
+| `ho_02_smoke_add_u64_wasm` | `wasm_int` | `96a8463d81a20256...` | `6/6` | `True` | 47.246 | 2/2 `wrela run` exact |
+| `ho_03_search_argmin_rv64` | `rv64im` | `5f3433a1ff8a947d...` | `6/6` | `True` | 20.403 | 6/6 Lean proof + spec checked |
+| `ho_04_funded_ledger_rv64` | `rv64im` | `b56b4ce75618cd42...` | `6/6` | `True` | 26.197 | 6/6 Lean proof + spec checked |
+| `ho_05_finite_dist_rv64` | `rv64im` | `544dc47e9edbc91f...` | `6/6` | `True` | 19.194 | 6/6 Lean proof + spec checked |

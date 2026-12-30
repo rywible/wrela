@@ -8,7 +8,7 @@
   "activation_authority": false,
   "composite_score_forbidden": true,
   "blocks_f5": false,
-  "captured_utc": "2026-12-30T04:03:32Z",
+  "captured_utc": "2026-12-30T05:56:20Z",
   "source_provenance": [
     {
       "path": "scripts/au_experiments/p3_self_search/protocol_p3.json",
@@ -17,24 +17,24 @@
     },
     {
       "path": "scripts/au_experiments/p3_self_search/search_program_lib.py",
-      "sha256": "0b3fda4c2981678d95f6ceb074259b740152e4ad79e71fe9e535c529387c66ed",
+      "sha256": "491a4da39a613895fead2501e29e643892ab263c2a4c57dc0bd1204edf285803",
       "role": "au_l1_search_program_library"
     },
     {
       "path": "scripts/au_experiments/p3_self_search/self_search_engine.py",
-      "sha256": "d35c33917c237bc267e0e9922147b36dacaada53ce83fcb890fb5ab9e8e814e3",
+      "sha256": "6726db7d49e89dc0506cf1c50c0f85246e17deee7b24679128dae0a44bf29eb7",
       "role": "self_search_and_continuation_evaluator"
     },
     {
       "path": "scripts/au_experiments/p3_self_search/run_p3.py",
-      "sha256": "ff521d2ab932783120db1b2a1b0b24177a2bc96725794596171ddd86bfe2ce32",
+      "sha256": "2e2d36d27ae2ed8df30f1c1681b4071e93fbb91e88e2943430ad16bd1e884882",
       "role": "experiment_runner_and_self_test"
     }
   ],
   "environment_pin": {
     "producer_id": "au_p3_self_search_lab",
     "producer_version": "1.0.0-g4-diagnostic",
-    "producer_digest": "d35c33917c237bc267e0e9922147b36dacaada53ce83fcb890fb5ab9e8e814e3",
+    "producer_digest": "6726db7d49e89dc0506cf1c50c0f85246e17deee7b24679128dae0a44bf29eb7",
     "tool_digests": {
       "core_kernel_id": "b2a485f887539a191dfe739a8f58e0c9b97cf667fc56e08744750fdf20fb0a0a",
       "runtime_id": "5039c26360205aa1da94b3effee69203fc0a3b4013a56bc597075ab5098cba5f",
@@ -196,13 +196,13 @@
         "coverage_successor": 1.0,
         "mean_units_per_task": 83.75,
         "per_task_savings_units": 142.333333,
-        "cumulative_discovery_and_qual_units": 13835,
+        "cumulative_discovery_and_qual_units": 13765,
         "cumulative_failed_attempts_charged": 9,
-        "net_savings_after_discovery_measured": -12127,
-        "breakeven_tasks": 98,
+        "net_savings_after_discovery_measured": -12057,
+        "breakeven_tasks": 97,
         "losing_range_tasks": [
           1,
-          97
+          96
         ],
         "three_outcomes": {
           "mechanical_succession": true,
@@ -220,13 +220,13 @@
         "coverage_successor": 1.0,
         "mean_units_per_task": 88.25,
         "per_task_savings_units": 137.833333,
-        "cumulative_discovery_and_qual_units": 13835,
+        "cumulative_discovery_and_qual_units": 13765,
         "cumulative_failed_attempts_charged": 9,
-        "net_savings_after_discovery_measured": -12181,
-        "breakeven_tasks": 101,
+        "net_savings_after_discovery_measured": -12111,
+        "breakeven_tasks": 100,
         "losing_range_tasks": [
           1,
-          100
+          99
         ],
         "three_outcomes": {
           "mechanical_succession": true,
@@ -352,7 +352,7 @@
         "generation_transition": "M1->M2",
         "parent_program_id": "0ae5af57b0972e37a529756ad901e8598ba8be7704549142fc22a9829276d629",
         "successor_program_id": "1f29efc8fe0417d9a108c5aec606c38b8fe7c4ba17c4fe8a6a5cc9be17c53c0c",
-        "discovery_cost": 3930,
+        "discovery_cost": 3860,
         "failed_attempts_charged": 4,
         "mechanical_succession_verified": true,
         "algorithmic_change_verified": true,
@@ -445,5 +445,5 @@
       }
     ]
   },
-  "payload_sha256": "61e2e56f0bd301c5d282088a2136c34c68ce8d3d1325acbb1066da566ab6521e"
+  "payload_sha256": "e304ef2e57123bd397699376c43ea3ced03ab0d710966b8442988826402215dc"
 }

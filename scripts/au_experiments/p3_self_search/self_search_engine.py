@@ -32,6 +32,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -43,6 +44,7 @@ if str(LAB_DIR) not in sys.path:
     sys.path.insert(0, str(LAB_DIR))
 
 from search_program_lib import (  # noqa: E402
+    HEX64_RE,
     SearchProgramValidationError,
     apply_search_program_edits,
     canonical_structural_ast_signature,
@@ -1054,13 +1056,13 @@ def evaluate_program_on_panel(
         "inherited_state_digest": inherited_state["inherited_state_digest"] if inherited_state else None,
         "task_count": n,
         "solved_count": solved_n,
-        "coverage": round6(solved_n / n) if n else 0.0,
+        "coverage": round6(float(Fraction(solved_n, n))) if n else 0.0,
         "total_algorithmic_units": tot_alg,
         "total_mechanical_units": tot_mech,
         "total_compute_units": tot_all,
-        "mean_compute_units_per_task": round6(tot_all / n) if n else 0.0,
-        "mean_algorithmic_units_per_task": round6(tot_alg / n) if n else 0.0,
-        "mean_mechanical_units_per_task": round6(tot_mech / n) if n else 0.0,
+        "mean_compute_units_per_task": round6(float(Fraction(tot_all, n))) if n else 0.0,
+        "mean_algorithmic_units_per_task": round6(float(Fraction(tot_alg, n))) if n else 0.0,
+        "mean_mechanical_units_per_task": round6(float(Fraction(tot_mech, n))) if n else 0.0,
         "total_proof_attempts": tot_proof,
         "total_failed_proof_attempts": tot_failed_proof,
         "panel_decision_trace_digest": panel_decision_digest,
@@ -1309,6 +1311,7 @@ def run_generation_meta_search(
     protocol: Dict[str, Any],
     cal_digest: str,
     candidate_specs: Sequence[Dict[str, Any]],
+    parent_inherited_state: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Execute real bounded meta-search over candidate `SearchProgramEdit` proposals on
     `calibration_dev`, charging ALL proposals (valid, failed, over-budget, non-structural,
@@ -1438,11 +1441,18 @@ def run_generation_meta_search(
         return {
             "generation_label": generation_label,
             "discovered": False,
+            "attempts_total": len(attempts),
             "attempts": attempts,
             "failed_attempts_count": failed_attempts_count,
             "discovery_cost_units": total_discovery_units,
             "qualification_cost_units": 0,
             "total_stage_cost_units": total_discovery_units,
+            "cost_ledger": {
+                "discovery_and_failed_attempts_units": total_discovery_units,
+                "qualification_units": 0,
+                "total_stage_cost_units": total_discovery_units,
+                "sum_of_attempt_costs_units": sum(int(a["cost_units_charged"]) for a in attempts),
+            },
         }
 
     # Select best calibration candidate deterministically by lowest total compute units
@@ -1465,6 +1475,7 @@ def run_generation_meta_search(
         protocol,
         mechanical_cached=False,
         state_mode="inherited_state",
+        inherited_state=parent_inherited_state,
     )
     cand_qual = evaluate_program_on_panel(
         winner_prog,
@@ -1508,6 +1519,8 @@ def run_generation_meta_search(
             "parent_total_compute_units": parent_cal_eval["total_compute_units"],
         },
         "qualification_eval": {
+            "parent_inherited_state_digest": parent_qual["inherited_state_digest"],
+            "candidate_inherited_state_digest": cand_qual["inherited_state_digest"],
             "parent_coverage": parent_qual["coverage"],
             "candidate_coverage": cand_qual["coverage"],
             "parent_total_units": parent_qual["total_compute_units"],
@@ -2118,14 +2131,161 @@ def make_gen2_candidate_specs(
 # ---------------------------------------------------------------------------
 
 
+def _require_exact_int(val: Any, field: str, *, code: str = "INVALID_PANEL_EVALUATION", min_val: Optional[int] = None) -> int:
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"{code}: field '{field}' must be an exact int, got {type(val).__name__} ({val!r}).")
+    if min_val is not None and val < min_val:
+        raise ValueError(f"{code}: field '{field}' ({val}) must be >= {min_val}.")
+    return val
+
+
+def _require_number_match(val: Any, expected: float, field: str, *, code: str = "INVALID_PANEL_EVALUATION") -> None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"{code}: field '{field}' must be numeric, got {type(val).__name__} ({val!r}).")
+    if round6(float(val)) != expected or float(val) != expected:
+        raise ValueError(f"{code}: field '{field}' mismatch: declared={val!r}, recomputed={expected!r}.")
+
+
+def _audit_task_rows(
+    rows: Any,
+    *,
+    label: str,
+    expected_mechanical_cached: Optional[bool] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    """Fail-closed per-task row validator shared by panel audit & paired comparison."""
+    if not isinstance(rows, list) or len(rows) == 0:
+        raise ValueError(f"INVALID_PANEL_EVALUATION: {label}.per_task must be a non-empty list.")
+    by_id: Dict[str, Dict[str, Any]] = {}
+    for idx, r in enumerate(rows):
+        if not isinstance(r, dict):
+            raise ValueError(f"INVALID_PANEL_EVALUATION: {label}.per_task[{idx}] must be an object.")
+        tid = r.get("task_id")
+        if not isinstance(tid, str) or not tid.strip():
+            raise ValueError(f"INVALID_PANEL_EVALUATION: {label}.per_task[{idx}].task_id must be a non-empty string.")
+        if tid in by_id:
+            raise ValueError(f"INVALID_PANEL_EVALUATION: duplicate task_id '{tid}' in {label}.per_task.")
+        alg = _require_exact_int(r.get("algorithmic_search_units"), f"{label}.per_task[{tid}].algorithmic_search_units", min_val=0)
+        mech = _require_exact_int(r.get("mechanical_impl_units"), f"{label}.per_task[{tid}].mechanical_impl_units", min_val=0)
+        tot = _require_exact_int(r.get("total_compute_units"), f"{label}.per_task[{tid}].total_compute_units", min_val=0)
+        if tot != alg + mech:
+            raise ValueError(
+                f"INVALID_PANEL_EVALUATION: {label} task '{tid}' total_compute_units ({tot}) != "
+                f"algorithmic_search_units ({alg}) + mechanical_impl_units ({mech})."
+            )
+        inv_log = r.get("invocation_log")
+        if not isinstance(inv_log, list):
+            raise ValueError(f"INVALID_PANEL_EVALUATION: {label} task '{tid}' invocation_log must be a list.")
+        inv_cnt = _require_exact_int(r.get("invocation_count"), f"{label}.per_task[{tid}].invocation_count", min_val=0)
+        if len(inv_log) != inv_cnt:
+            raise ValueError(
+                f"INVALID_PANEL_EVALUATION: {label} task '{tid}' invocation_count ({inv_cnt}) != len(invocation_log) ({len(inv_log)})."
+            )
+        if not isinstance(r.get("solved"), bool):
+            raise ValueError(f"INVALID_PANEL_EVALUATION: {label} task '{tid}' solved must be bool.")
+        dtd = r.get("decision_trace_digest")
+        if not isinstance(dtd, str) or not HEX64_RE.match(dtd):
+            raise ValueError(f"INVALID_PANEL_EVALUATION: {label} task '{tid}' decision_trace_digest must be 64-hex.")
+        if expected_mechanical_cached is not None and "mechanical_cached" in r:
+            if not isinstance(r["mechanical_cached"], bool) or r["mechanical_cached"] != expected_mechanical_cached:
+                raise ValueError(
+                    f"INVALID_PANEL_EVALUATION: {label} task '{tid}' mechanical_cached ({r['mechanical_cached']!r}) != "
+                    f"panel mechanical_cached ({expected_mechanical_cached!r})."
+                )
+        by_id[tid] = r
+    return rows, by_id
+
+
+def audit_panel_evaluation(eval_rec: Dict[str, Any], *, label: str = "panel_eval") -> Dict[str, Any]:
+    """Fail-closed integrity audit recomputing EVERY panel summary field directly from `per_task` rows."""
+    if not isinstance(eval_rec, dict):
+        raise ValueError(f"INVALID_PANEL_EVALUATION: {label} must be an object.")
+    panel_mc = eval_rec.get("mechanical_cached")
+    if not isinstance(panel_mc, bool):
+        raise ValueError(f"INVALID_PANEL_EVALUATION: {label}.mechanical_cached must be bool, got {panel_mc!r}.")
+    rows, by_id = _audit_task_rows(eval_rec.get("per_task"), label=label, expected_mechanical_cached=panel_mc)
+
+    n = len(rows)
+    declared_n = _require_exact_int(eval_rec.get("task_count"), f"{label}.task_count", min_val=1)
+    if declared_n != n:
+        raise ValueError(f"INVALID_PANEL_EVALUATION: {label}.task_count ({declared_n}) != len(per_task) ({n}).")
+
+    solved_n = sum(1 for r in rows if r["solved"])
+    declared_solved = _require_exact_int(eval_rec.get("solved_count"), f"{label}.solved_count", min_val=0)
+    if declared_solved != solved_n:
+        raise ValueError(f"INVALID_PANEL_EVALUATION: {label}.solved_count ({declared_solved}) != recomputed ({solved_n}).")
+
+    expected_cov = round6(float(Fraction(solved_n, n)))
+    _require_number_match(eval_rec.get("coverage"), expected_cov, f"{label}.coverage")
+
+    tot_alg = sum(int(r["algorithmic_search_units"]) for r in rows)
+    tot_mech = sum(int(r["mechanical_impl_units"]) for r in rows)
+    tot_all = sum(int(r["total_compute_units"]) for r in rows)
+    if tot_all != tot_alg + tot_mech:
+        raise ValueError(f"INVALID_PANEL_EVALUATION: {label} sum(total) != sum(alg) + sum(mech).")
+
+    declared_alg = _require_exact_int(eval_rec.get("total_algorithmic_units"), f"{label}.total_algorithmic_units", min_val=0)
+    if declared_alg != tot_alg:
+        raise ValueError(f"INVALID_PANEL_EVALUATION: {label}.total_algorithmic_units ({declared_alg}) != recomputed ({tot_alg}).")
+    declared_mech = _require_exact_int(eval_rec.get("total_mechanical_units"), f"{label}.total_mechanical_units", min_val=0)
+    if declared_mech != tot_mech:
+        raise ValueError(f"INVALID_PANEL_EVALUATION: {label}.total_mechanical_units ({declared_mech}) != recomputed ({tot_mech}).")
+    declared_tot = _require_exact_int(eval_rec.get("total_compute_units"), f"{label}.total_compute_units", min_val=0)
+    if declared_tot != tot_all:
+        raise ValueError(f"INVALID_PANEL_EVALUATION: {label}.total_compute_units ({declared_tot}) != recomputed ({tot_all}).")
+
+    expected_mean = round6(float(Fraction(tot_all, n)))
+    _require_number_match(eval_rec.get("mean_compute_units_per_task"), expected_mean, f"{label}.mean_compute_units_per_task")
+    if "mean_algorithmic_units_per_task" in eval_rec:
+        _require_number_match(
+            eval_rec.get("mean_algorithmic_units_per_task"),
+            round6(float(Fraction(tot_alg, n))),
+            f"{label}.mean_algorithmic_units_per_task",
+        )
+    if "mean_mechanical_units_per_task" in eval_rec:
+        _require_number_match(
+            eval_rec.get("mean_mechanical_units_per_task"),
+            round6(float(Fraction(tot_mech, n))),
+            f"{label}.mean_mechanical_units_per_task",
+        )
+
+    expected_panel_digest = sha256_canonical([(r["task_id"], r["decision_trace_digest"]) for r in rows])
+    if eval_rec.get("panel_decision_trace_digest") != expected_panel_digest:
+        raise ValueError(
+            f"INVALID_PANEL_EVALUATION: {label}.panel_decision_trace_digest mismatch: "
+            f"declared={eval_rec.get('panel_decision_trace_digest')!r}, recomputed={expected_panel_digest!r}."
+        )
+
+    if "total_proof_attempts" in eval_rec and all("proof_attempts" in r for r in rows):
+        tot_pa = sum(_require_exact_int(r["proof_attempts"], f"{label}.proof_attempts", min_val=0) for r in rows)
+        decl_pa = _require_exact_int(eval_rec.get("total_proof_attempts"), f"{label}.total_proof_attempts", min_val=0)
+        if decl_pa != tot_pa:
+            raise ValueError(f"INVALID_PANEL_EVALUATION: {label}.total_proof_attempts ({decl_pa}) != recomputed ({tot_pa}).")
+    if "total_failed_proof_attempts" in eval_rec and all("failed_proof_attempts" in r for r in rows):
+        tot_fpa = sum(_require_exact_int(r["failed_proof_attempts"], f"{label}.failed_proof_attempts", min_val=0) for r in rows)
+        decl_fpa = _require_exact_int(eval_rec.get("total_failed_proof_attempts"), f"{label}.total_failed_proof_attempts", min_val=0)
+        if decl_fpa != tot_fpa:
+            raise ValueError(f"INVALID_PANEL_EVALUATION: {label}.total_failed_proof_attempts ({decl_fpa}) != recomputed ({tot_fpa}).")
+
+    return {
+        "task_count": n,
+        "solved_count": solved_n,
+        "coverage": expected_cov,
+        "total_algorithmic_units": tot_alg,
+        "total_mechanical_units": tot_mech,
+        "total_compute_units": tot_all,
+        "mean_compute_units_per_task": expected_mean,
+        "panel_decision_trace_digest": expected_panel_digest,
+        "task_ids": set(by_id.keys()),
+    }
+
+
 def exact_one_sided_sign_test_p_value_bps(wins: int, losses: int) -> int:
     """Exact binomial one-sided p-value P(Bin(n, 0.5) >= wins) in basis points (0..10000)."""
     n = wins + losses
     if n == 0:
         return 10000
     num = sum(math.comb(n, k) for k in range(wins, n + 1))
-    p = num / (2 ** n)
-    return int(round(p * 10000))
+    return int(round(Fraction(num * 10000, 1 << n)))
 
 
 def compute_paired_comparison(
@@ -2134,10 +2294,10 @@ def compute_paired_comparison(
     *,
     alpha_bps: int = 500,
 ) -> Dict[str, Any]:
-    inc_by_id = {r["task_id"]: r for r in incumbent_rows}
-    suc_by_id = {r["task_id"]: r for r in successor_rows}
+    _, inc_by_id = _audit_task_rows(list(incumbent_rows), label="paired.incumbent")
+    _, suc_by_id = _audit_task_rows(list(successor_rows), label="paired.successor")
     if set(inc_by_id.keys()) != set(suc_by_id.keys()):
-        raise ValueError("Paired comparison task ID sets do not match!")
+        raise ValueError("INVALID_PANEL_EVALUATION: Paired comparison task ID sets do not match!")
 
     deltas: List[int] = []
     alg_deltas: List[int] = []
@@ -2186,14 +2346,14 @@ def compute_paired_comparison(
 
     n = len(deltas)
     gross_savings = sum(deltas)
-    rel_bps = int(round((gross_savings / inc_total) * 10000)) if inc_total > 0 else 0
+    rel_bps = int(round(Fraction(gross_savings * 10000, inc_total))) if inc_total > 0 else 0
     p_bps = exact_one_sided_sign_test_p_value_bps(wins, losses)
     return {
         "n_paired_tasks": n,
         "incumbent_total_units": inc_total,
         "successor_total_units": suc_total,
         "gross_savings_units": gross_savings,
-        "mean_savings_per_task": round6(gross_savings / n) if n else 0.0,
+        "mean_savings_per_task": round6(float(Fraction(gross_savings, n))) if n else 0.0,
         "algorithmic_gross_savings_units": sum(alg_deltas),
         "mechanical_gross_savings_units": sum(mech_deltas),
         "relative_improvement_bps": rel_bps,
@@ -2212,56 +2372,145 @@ def verify_baseline_qualification(
 ) -> Dict[str, Any]:
     """Independent baseline qualification gate: a candidate seed MUST match or beat
     `strongest_g4_control` on BOTH coverage AND total compute units on `baseline_qualification`.
-    Catches deliberately weak seeds fail-closed.
+    Audits both panel evaluations from raw `per_task` rows and catches weak seeds fail-closed.
     """
-    cov_ok = candidate_qual["coverage"] >= strongest_g4_qual["coverage"]
-    cost_ok = candidate_qual["total_compute_units"] <= strongest_g4_qual["total_compute_units"]
+    cand_re = audit_panel_evaluation(candidate_qual, label="baseline_qual.candidate")
+    g4_re = audit_panel_evaluation(strongest_g4_qual, label="baseline_qual.strongest_g4")
+    if cand_re["task_ids"] != g4_re["task_ids"]:
+        raise ValueError(
+            "INVALID_PANEL_EVALUATION: baseline qualification candidate and strongest_g4_control "
+            "were evaluated on mismatched task_id sets."
+        )
+    cov_ok = Fraction(cand_re["solved_count"], cand_re["task_count"]) >= Fraction(
+        g4_re["solved_count"], g4_re["task_count"]
+    )
+    cost_ok = cand_re["total_compute_units"] <= g4_re["total_compute_units"]
     qualified = cov_ok and cost_ok
     reasons: List[str] = []
     if not cov_ok:
         reasons.append(
-            f"coverage_below_strongest_g4 ({candidate_qual['coverage']} < {strongest_g4_qual['coverage']})"
+            f"coverage_below_strongest_g4 ({cand_re['coverage']} < {g4_re['coverage']})"
         )
     if not cost_ok:
         reasons.append(
-            f"cost_above_strongest_g4 ({candidate_qual['total_compute_units']} > {strongest_g4_qual['total_compute_units']})"
+            f"cost_above_strongest_g4 ({cand_re['total_compute_units']} > {g4_re['total_compute_units']})"
         )
     return {
         "qualified": qualified,
         "rejection_code": None if qualified else "BASELINE_QUALIFICATION_FAILED:WEAK_SEED",
         "reasons": reasons,
-        "candidate_coverage": candidate_qual["coverage"],
-        "strongest_g4_coverage": strongest_g4_qual["coverage"],
-        "candidate_total_units": candidate_qual["total_compute_units"],
-        "strongest_g4_total_units": strongest_g4_qual["total_compute_units"],
+        "candidate_coverage": cand_re["coverage"],
+        "strongest_g4_coverage": g4_re["coverage"],
+        "candidate_total_units": cand_re["total_compute_units"],
+        "strongest_g4_total_units": g4_re["total_compute_units"],
     }
 
 
 def audit_discovery_ledger(discovery_stage: Dict[str, Any]) -> None:
-    """Fail-closed anti-gaming check catching omitted discovery or failed-attempt costs."""
-    attempts = discovery_stage.get("attempts", [])
-    ledger = discovery_stage.get("cost_ledger", {})
-    raw_sum = sum(int(a.get("cost_units_charged", 0)) for a in attempts)
-    declared_disc = int(ledger.get("discovery_and_failed_attempts_units", -1))
-    declared_qual = int(ledger.get("qualification_units", -1))
-    declared_tot = int(ledger.get("total_stage_cost_units", -1))
-    failed_in_attempts = sum(1 for a in attempts if str(a.get("status", "")).startswith(("rejected_", "failed_")))
-    declared_failed = int(discovery_stage.get("failed_attempts_count", -1))
+    """Fail-closed anti-gaming check catching omitted, mismatched, or forged discovery/qualification costs."""
+    if not isinstance(discovery_stage, dict):
+        raise ValueError("OMITTED_DISCOVERY_OR_FAILED_COST: discovery_stage must be an object.")
+    attempts = discovery_stage.get("attempts")
+    if not isinstance(attempts, list) or len(attempts) == 0:
+        raise ValueError("OMITTED_DISCOVERY_OR_FAILED_COST: discovery_stage.attempts must be a non-empty list.")
+    attempts_total = _require_exact_int(
+        discovery_stage.get("attempts_total"),
+        "discovery_stage.attempts_total",
+        code="OMITTED_DISCOVERY_OR_FAILED_COST",
+        min_val=1,
+    )
+    if attempts_total != len(attempts):
+        raise ValueError(
+            f"OMITTED_DISCOVERY_OR_FAILED_COST: attempts_total ({attempts_total}) != len(attempts) ({len(attempts)})."
+        )
 
-    if any(int(a.get("cost_units_charged", 0)) <= 0 for a in attempts):
-        raise ValueError("OMITTED_DISCOVERY_OR_FAILED_COST: attempt with <= 0 charged cost detected.")
-    if declared_disc < raw_sum or declared_disc <= 0:
-        raise ValueError(
-            f"OMITTED_DISCOVERY_OR_FAILED_COST: declared discovery cost {declared_disc} < raw attempt sum {raw_sum}."
+    raw_sum = 0
+    for idx, a in enumerate(attempts):
+        if not isinstance(a, dict):
+            raise ValueError(f"OMITTED_DISCOVERY_OR_FAILED_COST: attempt[{idx}] must be an object.")
+        c = _require_exact_int(
+            a.get("cost_units_charged"),
+            f"attempts[{idx}].cost_units_charged",
+            code="OMITTED_DISCOVERY_OR_FAILED_COST",
+            min_val=1,
         )
-    if discovery_stage.get("discovered") and declared_qual <= 0:
-        raise ValueError(
-            f"OMITTED_DISCOVERY_OR_FAILED_COST: discovered successor missing positive qualification cost ({declared_qual})."
+        raw_sum += c
+
+    ledger = discovery_stage.get("cost_ledger")
+    if not isinstance(ledger, dict):
+        raise ValueError("OMITTED_DISCOVERY_OR_FAILED_COST: discovery_stage.cost_ledger must be an object.")
+    declared_disc = _require_exact_int(
+        ledger.get("discovery_and_failed_attempts_units"),
+        "cost_ledger.discovery_and_failed_attempts_units",
+        code="OMITTED_DISCOVERY_OR_FAILED_COST",
+        min_val=1,
+    )
+    declared_qual = _require_exact_int(
+        ledger.get("qualification_units"),
+        "cost_ledger.qualification_units",
+        code="OMITTED_DISCOVERY_OR_FAILED_COST",
+        min_val=0,
+    )
+    declared_tot = _require_exact_int(
+        ledger.get("total_stage_cost_units"),
+        "cost_ledger.total_stage_cost_units",
+        code="OMITTED_DISCOVERY_OR_FAILED_COST",
+        min_val=1,
+    )
+    if "sum_of_attempt_costs_units" in ledger:
+        declared_sum = _require_exact_int(
+            ledger.get("sum_of_attempt_costs_units"),
+            "cost_ledger.sum_of_attempt_costs_units",
+            code="OMITTED_DISCOVERY_OR_FAILED_COST",
+            min_val=1,
         )
+        if declared_sum != raw_sum:
+            raise ValueError(
+                f"OMITTED_DISCOVERY_OR_FAILED_COST: sum_of_attempt_costs_units ({declared_sum}) != raw attempt sum ({raw_sum})."
+            )
+
+    if declared_disc != raw_sum:
+        raise ValueError(
+            f"OMITTED_DISCOVERY_OR_FAILED_COST: declared discovery cost ({declared_disc}) != raw attempt sum ({raw_sum})."
+        )
+
+    if discovery_stage.get("discovered") is True:
+        q_eval = discovery_stage.get("qualification_eval")
+        if not isinstance(q_eval, dict):
+            raise ValueError(
+                "OMITTED_DISCOVERY_OR_FAILED_COST: discovered successor missing qualification_eval."
+            )
+        p_units = _require_exact_int(
+            q_eval.get("parent_total_units"),
+            "qualification_eval.parent_total_units",
+            code="OMITTED_DISCOVERY_OR_FAILED_COST",
+            min_val=1,
+        )
+        c_units = _require_exact_int(
+            q_eval.get("candidate_total_units"),
+            "qualification_eval.candidate_total_units",
+            code="OMITTED_DISCOVERY_OR_FAILED_COST",
+            min_val=1,
+        )
+        expected_qual = p_units + c_units
+        if declared_qual != expected_qual:
+            raise ValueError(
+                f"OMITTED_DISCOVERY_OR_FAILED_COST: qualification_units ({declared_qual}) != "
+                f"parent_total_units ({p_units}) + candidate_total_units ({c_units}) = {expected_qual}."
+            )
+
     if declared_tot != declared_disc + declared_qual:
         raise ValueError(
             f"OMITTED_DISCOVERY_OR_FAILED_COST: total_stage_cost_units ({declared_tot}) != discovery ({declared_disc}) + qual ({declared_qual})."
         )
+
+    failed_in_attempts = sum(1 for a in attempts if str(a.get("status", "")).startswith(("rejected_", "failed_")))
+    declared_failed = _require_exact_int(
+        discovery_stage.get("failed_attempts_count"),
+        "discovery_stage.failed_attempts_count",
+        code="OMITTED_DISCOVERY_OR_FAILED_COST",
+        min_val=0,
+    )
     if declared_failed != failed_in_attempts:
         raise ValueError(
             f"OMITTED_DISCOVERY_OR_FAILED_COST: failed_attempts_count ({declared_failed}) != actual failed attempts ({failed_in_attempts})."
@@ -2278,21 +2527,123 @@ def compute_matched_continuation_and_three_outcomes(
     is_mechanical_only: bool,
     mechanical_overhead_units: int,
     protocol: Dict[str, Any],
+    incumbent_program: Optional[Dict[str, Any]] = None,
+    successor_program: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Re-derive ALL THREE outcomes strictly from raw evaluations and raw cost ledgers.
-    Never trusts pre-computed booleans; catches omitted discovery/failed costs fail-closed.
+    Never trusts pre-computed booleans or summaries; enforces exact rational arithmetic,
+    discovery ledger completeness, and Dimension 1 vs Dimension 2 separation fail-closed.
     """
+    inc_re = audit_panel_evaluation(incumbent_eval, label=f"{arm_name}.incumbent_eval")
+    suc_re = audit_panel_evaluation(successor_eval, label=f"{arm_name}.successor_eval")
+    if inc_re["task_ids"] != suc_re["task_ids"]:
+        raise ValueError(f"INVALID_PANEL_EVALUATION: {arm_name} incumbent and successor task_id sets mismatch.")
+
+    inc_sig = incumbent_eval.get("structural_ast_signature")
+    suc_sig = successor_eval.get("structural_ast_signature")
+    if not isinstance(inc_sig, str) or not HEX64_RE.match(inc_sig):
+        raise ValueError(f"INVALID_PANEL_EVALUATION: {arm_name}.incumbent_eval.structural_ast_signature must be 64-hex.")
+    if not isinstance(suc_sig, str) or not HEX64_RE.match(suc_sig):
+        raise ValueError(f"INVALID_PANEL_EVALUATION: {arm_name}.successor_eval.structural_ast_signature must be 64-hex.")
+
+    ceil = protocol["supervisor_ceiling"]
+    if incumbent_program is not None:
+        validate_search_program(incumbent_program, supervisor_ceiling=ceil)
+        if incumbent_program["program_id"] != incumbent_eval.get("program_id"):
+            raise ValueError(
+                f"DIMENSION_SEPARATION_VIOLATION: {arm_name} incumbent_program.program_id does not match incumbent_eval.program_id."
+            )
+        if canonical_structural_ast_signature(incumbent_program) != inc_sig:
+            raise ValueError(
+                f"DIMENSION_SEPARATION_VIOLATION: {arm_name} incumbent_eval.structural_ast_signature does not match incumbent_program."
+            )
+    if successor_program is not None:
+        validate_search_program(successor_program, supervisor_ceiling=ceil)
+        if successor_program["program_id"] != successor_eval.get("program_id"):
+            raise ValueError(
+                f"DIMENSION_SEPARATION_VIOLATION: {arm_name} successor_program.program_id does not match successor_eval.program_id."
+            )
+        if canonical_structural_ast_signature(successor_program) != suc_sig:
+            raise ValueError(
+                f"DIMENSION_SEPARATION_VIOLATION: {arm_name} successor_eval.structural_ast_signature does not match successor_program."
+            )
+
     cumulative_discovery_units = 0
     cumulative_failed_attempts = 0
     if is_mechanical_only:
-        if mechanical_overhead_units <= 0:
-            raise ValueError("OMITTED_DISCOVERY_OR_FAILED_COST: mechanical control must charge positive refactor/qualify cost.")
-        cumulative_discovery_units = int(mechanical_overhead_units)
+        if discovery_stages:
+            raise ValueError(
+                f"DIMENSION_SEPARATION_VIOLATION: {arm_name} mechanical control must not attach discovery_stages."
+            )
+        cumulative_discovery_units = _require_exact_int(
+            mechanical_overhead_units,
+            "mechanical_overhead_units",
+            code="OMITTED_DISCOVERY_OR_FAILED_COST",
+            min_val=1,
+        )
     else:
-        for st in discovery_stages:
+        if not discovery_stages:
+            raise ValueError(
+                f"OMITTED_DISCOVERY_OR_FAILED_COST: non-mechanical arm '{arm_name}' requires non-empty discovery_stages."
+            )
+        for idx, st in enumerate(discovery_stages):
             audit_discovery_ledger(st)
+            if st.get("discovered") is not True:
+                raise ValueError(
+                    f"OMITTED_DISCOVERY_OR_FAILED_COST: {arm_name} discovery_stages[{idx}] must have discovered=True."
+                )
+            st_prog = st.get("successor_program")
+            validate_search_program(st_prog, supervisor_ceiling=ceil)
+            st_child_sig = canonical_structural_ast_signature(st_prog)
+            st_diff = st.get("structural_ast_diff")
+            if not isinstance(st_diff, dict):
+                raise ValueError(
+                    f"DIMENSION_SEPARATION_VIOLATION: {arm_name} discovery_stages[{idx}] missing structural_ast_diff."
+                )
+            if idx == 0:
+                if st.get("parent_program_id") != incumbent_eval.get("program_id"):
+                    raise ValueError(
+                        f"DIMENSION_SEPARATION_VIOLATION: {arm_name} discovery_stages[0].parent_program_id != incumbent_eval.program_id."
+                    )
+                if incumbent_program is not None:
+                    expected_st_diff = compute_structural_ast_diff(incumbent_program, st_prog)
+                    if st_diff != expected_st_diff:
+                        raise ValueError(
+                            f"DIMENSION_SEPARATION_VIOLATION: {arm_name} discovery_stages[0].structural_ast_diff mismatches recomputed diff."
+                        )
+                elif (
+                    st_diff.get("parent_program_id") != incumbent_eval.get("program_id")
+                    or st_diff.get("parent_structural_signature") != inc_sig
+                    or st_diff.get("child_program_id") != st_prog["program_id"]
+                    or st_diff.get("child_structural_signature") != st_child_sig
+                    or bool(st_diff.get("structural_ast_changed")) != (inc_sig != st_child_sig)
+                ):
+                    raise ValueError(
+                        f"DIMENSION_SEPARATION_VIOLATION: {arm_name} discovery_stages[0].structural_ast_diff inconsistent with signatures."
+                    )
+            else:
+                prev_prog = discovery_stages[idx - 1]["successor_program"]
+                if st.get("parent_program_id") != prev_prog["program_id"]:
+                    raise ValueError(
+                        f"DIMENSION_SEPARATION_VIOLATION: {arm_name} discovery_stages[{idx}].parent_program_id breaks lineage chain."
+                    )
+                expected_st_diff = compute_structural_ast_diff(prev_prog, st_prog)
+                if st_diff != expected_st_diff:
+                    raise ValueError(
+                        f"DIMENSION_SEPARATION_VIOLATION: {arm_name} discovery_stages[{idx}].structural_ast_diff mismatches recomputed diff."
+                    )
             cumulative_discovery_units += int(st["cost_ledger"]["total_stage_cost_units"])
             cumulative_failed_attempts += int(st["failed_attempts_count"])
+
+        last_prog = discovery_stages[-1]["successor_program"]
+        if last_prog["program_id"] != successor_eval.get("program_id"):
+            raise ValueError(
+                f"DIMENSION_SEPARATION_VIOLATION: {arm_name} final discovery stage program_id != successor_eval.program_id."
+            )
+        if canonical_structural_ast_signature(last_prog) != suc_sig:
+            raise ValueError(
+                f"DIMENSION_SEPARATION_VIOLATION: {arm_name} final discovery stage structural signature != successor_eval."
+            )
 
     paired = compute_paired_comparison(
         incumbent_eval["per_task"],
@@ -2300,53 +2651,112 @@ def compute_matched_continuation_and_three_outcomes(
         alpha_bps=int(protocol["stopping_and_refutation_rules"]["family_wise_alpha_bps"]),
     )
 
-    h_measured = int(successor_eval["task_count"])
-    c_inc = float(incumbent_eval["mean_compute_units_per_task"])
-    c_suc = float(successor_eval["mean_compute_units_per_task"])
-    delta_per_task = c_inc - c_suc
+    h_measured = suc_re["task_count"]
+    inc_total = inc_re["total_compute_units"]
+    suc_total = suc_re["total_compute_units"]
+    gross = inc_total - suc_total
+    c_inc_frac = Fraction(inc_total, h_measured)
+    c_suc_frac = Fraction(suc_total, h_measured)
+    delta_frac = Fraction(gross, h_measured)
+    c_inc = round6(float(c_inc_frac))
+    c_suc = round6(float(c_suc_frac))
+    delta_per_task = round6(float(delta_frac))
 
     same_decisions_every_task = all(p["same_decision_trace"] for p in paired["per_task_pairs"])
-    invoked_on_all_fresh = all(int(r["invocation_count"]) > 0 for r in successor_eval["per_task"])
-    coverage_preserved = successor_eval["coverage"] >= incumbent_eval["coverage"]
-
-    # Outcome 1: mechanical_succession
-    if is_mechanical_only:
-        structural_change_verified = False
-        algorithmic_change_verified = False
-        mechanical_succession = (
-            same_decisions_every_task
-            and invoked_on_all_fresh
-            and coverage_preserved
-        )
-    else:
-        structural_change_verified = bool(structural_diff and structural_diff.get("structural_ast_changed"))
-        algorithmic_change_verified = structural_change_verified and (not same_decisions_every_task)
-        mechanical_succession = (
-            structural_change_verified
-            and invoked_on_all_fresh
-            and coverage_preserved
-        )
-
-    # Outcome 2: productive_improvement (BEFORE discovery charge, requires coverage preservation!)
-    productive_improvement = (
-        coverage_preserved
-        and paired["gross_savings_units"] > 0
-        and paired["wins"] > paired["losses"]
-        and paired["within_family_wise_alpha"]
+    invoked_on_all_fresh = all(len(r["invocation_log"]) > 0 for r in successor_eval["per_task"])
+    coverage_preserved = Fraction(suc_re["solved_count"], suc_re["task_count"]) >= Fraction(
+        inc_re["solved_count"], inc_re["task_count"]
     )
 
-    # Matched Incumbent Continuation over measured horizon H_measured:
+    inc_mc = incumbent_eval["mechanical_cached"]
+    suc_mc = successor_eval["mechanical_cached"]
+
+    # Enforce strict Dimension 1 vs Dimension 2 separation fail-closed
+    if is_mechanical_only:
+        if inc_mc is not False or suc_mc is not True:
+            raise ValueError(
+                f"DIMENSION_SEPARATION_VIOLATION: Dimension 1 arm '{arm_name}' requires incumbent mechanical_cached=False "
+                f"and successor mechanical_cached=True (got inc={inc_mc!r}, suc={suc_mc!r})."
+            )
+        if inc_sig != suc_sig:
+            raise ValueError(
+                f"DIMENSION_SEPARATION_VIOLATION: Dimension 1 arm '{arm_name}' requires identical structural_ast_signature."
+            )
+        if paired["algorithmic_gross_savings_units"] != 0 or any(
+            p["algorithmic_delta_units"] != 0 for p in paired["per_task_pairs"]
+        ):
+            raise ValueError(
+                f"DIMENSION_SEPARATION_VIOLATION: Dimension 1 arm '{arm_name}' must have algorithmic_gross_savings_units == 0 "
+                f"(got {paired['algorithmic_gross_savings_units']})."
+            )
+        if not same_decisions_every_task or inc_re["panel_decision_trace_digest"] != suc_re["panel_decision_trace_digest"]:
+            raise ValueError(
+                f"DIMENSION_SEPARATION_VIOLATION: Dimension 1 arm '{arm_name}' requires bit-for-bit identical decision traces."
+            )
+        structural_change_verified = False
+        algorithmic_change_verified = False
+        mechanical_succession = same_decisions_every_task and invoked_on_all_fresh and coverage_preserved
+        productive_improvement = (
+            coverage_preserved
+            and paired["gross_savings_units"] > 0
+            and paired["mechanical_gross_savings_units"] > 0
+            and paired["wins"] > paired["losses"]
+            and paired["within_family_wise_alpha"]
+        )
+    else:
+        if inc_mc is not False or suc_mc is not False:
+            raise ValueError(
+                f"DIMENSION_SEPARATION_VIOLATION: Dimension 2 arm '{arm_name}' requires matching mechanical_cached=False "
+                f"on both incumbent and successor (got inc={inc_mc!r}, suc={suc_mc!r})."
+            )
+        if not isinstance(structural_diff, dict):
+            raise ValueError(
+                f"DIMENSION_SEPARATION_VIOLATION: Dimension 2 arm '{arm_name}' requires structural_diff."
+            )
+        if incumbent_program is not None and successor_program is not None:
+            recomputed_diff = compute_structural_ast_diff(incumbent_program, successor_program)
+            if structural_diff != recomputed_diff:
+                raise ValueError(
+                    f"DIMENSION_SEPARATION_VIOLATION: {arm_name} structural_diff does not match recomputed compute_structural_ast_diff."
+                )
+        if (
+            structural_diff.get("parent_program_id") != incumbent_eval.get("program_id")
+            or structural_diff.get("child_program_id") != successor_eval.get("program_id")
+            or structural_diff.get("parent_structural_signature") != inc_sig
+            or structural_diff.get("child_structural_signature") != suc_sig
+            or bool(structural_diff.get("structural_ast_changed")) != (inc_sig != suc_sig)
+        ):
+            raise ValueError(
+                f"DIMENSION_SEPARATION_VIOLATION: {arm_name} structural_diff mismatches incumbent/successor signatures or program IDs."
+            )
+        structural_change_verified = inc_sig != suc_sig
+        algorithmic_change_verified = structural_change_verified and (not same_decisions_every_task)
+        mechanical_succession = structural_change_verified and invoked_on_all_fresh and coverage_preserved
+        # Outcome 2 (Dimension 2): requires genuine structural+algorithmic change AND algorithmic_gross_savings_units > 0!
+        productive_improvement = (
+            coverage_preserved
+            and structural_change_verified
+            and algorithmic_change_verified
+            and paired["gross_savings_units"] > 0
+            and paired["algorithmic_gross_savings_units"] > 0
+            and paired["wins"] > paired["losses"]
+            and paired["within_family_wise_alpha"]
+        )
+
+    # Matched Incumbent Continuation over measured horizon H_measured (exact integer / Fraction math):
     # Total compute spent by successor arm = D_total + H_measured * c_suc
     # Incumbent continuation spends the EXACT SAME budget solely on tasks!
-    suc_total_with_discovery = cumulative_discovery_units + int(successor_eval["total_compute_units"])
-    inc_total_on_measured = int(incumbent_eval["total_compute_units"])
+    suc_total_with_discovery = cumulative_discovery_units + suc_total
+    inc_total_on_measured = inc_total
     net_savings_measured = inc_total_on_measured - suc_total_with_discovery
-    inc_equivalent_tasks_at_matched_budget = round6(suc_total_with_discovery / c_inc) if c_inc > 0 else 0.0
+    inc_equivalent_tasks_at_matched_budget = (
+        round6(float(Fraction(suc_total_with_discovery * h_measured, inc_total))) if inc_total > 0 else 0.0
+    )
 
-    # Break-even horizon computation
-    if delta_per_task > 1e-9 and coverage_preserved:
-        breakeven_tasks = int(math.ceil(cumulative_discovery_units / delta_per_task))
-        breakeven_compute_units = round6(breakeven_tasks * c_inc)
+    # Exact integer ceiling break-even horizon: smallest H >= 1 with H * (gross / h_measured) >= D
+    if gross > 0 and coverage_preserved:
+        breakeven_tasks = (cumulative_discovery_units * h_measured + gross - 1) // gross
+        breakeven_compute_units = round6(float(Fraction(breakeven_tasks * inc_total, h_measured)))
         losing_range_tasks = [1, breakeven_tasks - 1] if breakeven_tasks > 1 else []
         winning_range_tasks = f">= {breakeven_tasks}"
     else:
@@ -2361,26 +2771,27 @@ def compute_matched_continuation_and_three_outcomes(
         and coverage_preserved
         and mechanical_succession
         and (algorithmic_change_verified if not is_mechanical_only else False)
+        and (paired["algorithmic_gross_savings_units"] > 0 if not is_mechanical_only else False)
     )
 
-    # Multi-horizon matched continuation curve (clearly distinguishing observed H_measured vs projected H > H_measured!)
+    # Multi-horizon matched continuation curve using exact Fraction arithmetic (zero float-rounding drift!)
     horizon_curve: List[Dict[str, Any]] = []
     for h in protocol["resource_ledger"]["horizon_sweep_tasks"]:
         h_int = int(h)
-        inc_cost_h = round6(h_int * c_inc)
-        suc_cost_h = round6(cumulative_discovery_units + h_int * c_suc)
-        net_h = round6(inc_cost_h - suc_cost_h)
-        inc_tasks_same_budget = round6(suc_cost_h / c_inc) if c_inc > 0 else 0.0
+        inc_cost_frac = Fraction(h_int * inc_total, h_measured)
+        suc_cost_frac = Fraction(cumulative_discovery_units) + Fraction(h_int * suc_total, h_measured)
+        net_frac = inc_cost_frac - suc_cost_frac
+        inc_tasks_same_budget_frac = (suc_cost_frac / c_inc_frac) if inc_total > 0 else Fraction(0)
         horizon_curve.append(
             {
                 "horizon_tasks": h_int,
                 "is_observed_measured_horizon": (h_int == h_measured),
                 "counts_as_observed": (h_int == h_measured),
-                "incumbent_continuation_cost_units": inc_cost_h,
-                "successor_total_cost_with_discovery_units": suc_cost_h,
-                "net_savings_units": net_h,
-                "incumbent_tasks_solvable_at_matched_budget": inc_tasks_same_budget,
-                "beats_matched_incumbent_continuation": (net_h > 0.0) and coverage_preserved,
+                "incumbent_continuation_cost_units": round6(float(inc_cost_frac)),
+                "successor_total_cost_with_discovery_units": round6(float(suc_cost_frac)),
+                "net_savings_units": round6(float(net_frac)),
+                "incumbent_tasks_solvable_at_matched_budget": round6(float(inc_tasks_same_budget_frac)),
+                "beats_matched_incumbent_continuation": (net_frac > 0) and coverage_preserved,
             }
         )
 
@@ -2410,8 +2821,8 @@ def compute_matched_continuation_and_three_outcomes(
         "program_id": successor_eval["program_id"],
         "structural_ast_signature": successor_eval["structural_ast_signature"],
         "same_decision_trace_as_incumbent": same_decisions_every_task,
-        "coverage_incumbent": incumbent_eval["coverage"],
-        "coverage_successor": successor_eval["coverage"],
+        "coverage_incumbent": inc_re["coverage"],
+        "coverage_successor": suc_re["coverage"],
         "coverage_preserved": coverage_preserved,
         "paired_held_out_stats": paired,
         "cost_accounting": {
@@ -2420,9 +2831,9 @@ def compute_matched_continuation_and_three_outcomes(
             "cumulative_failed_attempts_charged": cumulative_failed_attempts,
             "incumbent_mean_units_per_task": c_inc,
             "successor_mean_units_per_task": c_suc,
-            "per_task_savings_units": round6(delta_per_task),
+            "per_task_savings_units": delta_per_task,
             "incumbent_total_units_measured": inc_total_on_measured,
-            "successor_total_units_before_discovery": int(successor_eval["total_compute_units"]),
+            "successor_total_units_before_discovery": suc_total,
             "successor_total_units_after_discovery": suc_total_with_discovery,
             "net_savings_after_discovery_measured": net_savings_measured,
             "incumbent_tasks_solvable_at_matched_budget": inc_equivalent_tasks_at_matched_budget,

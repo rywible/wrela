@@ -273,48 +273,92 @@ def ast_replace_at_path(node: Dict[str, Any], path: Sequence[int], replacement: 
     raise SearchProgramValidationError("INVALID_AST_PATH", f"cannot descend into node_type '{nt}'.")
 
 
-def canonical_structural_ast(node: Dict[str, Any]) -> Dict[str, Any]:
-    """Strip cosmetic `op_id` labels and numeric leaf parameters to isolate pure structural
-    operator/combinator topology. Used to fail-closed reject renames and constant tweaks.
+def _canonical_structural_ast_opt(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Strip cosmetic `op_id` labels, numeric leaf parameters, app-idle `meta_mutate_program`
+    hooks, and algebraic identity wrappers to isolate pure app-pipeline structural equivalence.
+    Returns `None` when a subtree reduces entirely to an app-idle no-op.
     """
     nt = node["node_type"]
     if nt == "leaf_operator":
+        if node["kind"] == "meta_mutate_program":
+            return None
         return {"node_type": "leaf_operator", "kind": node["kind"]}
     if nt == "sequence":
-        # Flatten trivial single-element sequences so wrapping in a 1-step Sequence cannot fake novelty.
+        # Flatten nested sequences and drop app-idle steps so wrapping in Sequence/meta_mutate
+        # cannot fake structural novelty.
         flat_steps: List[Dict[str, Any]] = []
         for s in node["steps"]:
-            cs = canonical_structural_ast(s)
+            cs = _canonical_structural_ast_opt(s)
+            if cs is None:
+                continue
             if cs["node_type"] == "sequence":
                 flat_steps.extend(cs["steps"])
             else:
                 flat_steps.append(cs)
+        if not flat_steps:
+            return None
         if len(flat_steps) == 1:
             return flat_steps[0]
         return {"node_type": "sequence", "steps": flat_steps}
     if nt == "parallel_portfolio":
-        # Canonicalize branch order by structural child digest so mere branch swapping is detected as no-op!
-        canon_branches = [canonical_structural_ast(b["node"]) for b in node["branches"]]
-        canon_branches.sort(key=lambda x: sha256_canonical(x))
+        # Flatten nested portfolios, drop app-idle branches, deduplicate identical branches,
+        # sort canonically by digest, and collapse 1-branch portfolios.
+        flat_branches: List[Dict[str, Any]] = []
+        for b in node["branches"]:
+            cb = _canonical_structural_ast_opt(b["node"])
+            if cb is None:
+                continue
+            if cb["node_type"] == "parallel_portfolio":
+                flat_branches.extend(cb["branches"])
+            else:
+                flat_branches.append(cb)
+        if not flat_branches:
+            return None
+        dedup_by_digest: Dict[str, Dict[str, Any]] = {}
+        for br in flat_branches:
+            dedup_by_digest[sha256_canonical(br)] = br
+        canon_branches = [dedup_by_digest[k] for k in sorted(dedup_by_digest.keys())]
         if len(canon_branches) == 1:
             return canon_branches[0]
         return {"node_type": "parallel_portfolio", "branches": canon_branches}
     if nt == "conditional":
+        ct = _canonical_structural_ast_opt(node["on_true"])
+        cf = _canonical_structural_ast_opt(node["on_false"])
+        # Collapse conditional(pred, T, T) -> canon(T) (including noop == noop -> None).
+        if ct == cf:
+            return ct
         return {
             "node_type": "conditional",
             "predicate": node["predicate"],
-            "on_true": canonical_structural_ast(node["on_true"]),
-            "on_false": canonical_structural_ast(node["on_false"]),
+            "on_true": ct if ct is not None else {"node_type": "app_noop"},
+            "on_false": cf if cf is not None else {"node_type": "app_noop"},
         }
     if nt == "bounded_repeat":
+        cb = _canonical_structural_ast_opt(node["body"])
+        if cb is None:
+            return None
         if int(node.get("max_iters", 1)) == 1:
             # A 1-iteration repeat is structurally equivalent to its body.
-            return canonical_structural_ast(node["body"])
+            return cb
+        if cb["node_type"] == "bounded_repeat":
+            # Collapse nested bounded_repeat(bounded_repeat(B)) -> bounded_repeat(canon(B)).
+            return cb
         return {
             "node_type": "bounded_repeat",
-            "body": canonical_structural_ast(node["body"]),
+            "body": cb,
         }
     raise SearchProgramValidationError("INVALID_AST_NODE", f"Unknown AST node_type '{nt}'.")
+
+
+def canonical_structural_ast(node: Dict[str, Any]) -> Dict[str, Any]:
+    """Strip cosmetic `op_id` labels, numeric leaf parameters, app-idle `meta_mutate_program`
+    hooks, and algebraic identity wrappers to isolate pure app-pipeline structural topology.
+    Used to fail-closed reject renames, constant tweaks, and algebraic identity bypasses.
+    """
+    res = _canonical_structural_ast_opt(node)
+    if res is None:
+        return {"node_type": "app_noop"}
+    return res
 
 
 def canonical_structural_ast_signature(program: Dict[str, Any]) -> str:

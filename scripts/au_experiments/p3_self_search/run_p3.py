@@ -12,11 +12,13 @@ Modes:
                `wrela admit` + `wrela run` on 5 representative held-out tasks across RV64IM &
                Wasm, matched incumbent continuation & break-even horizon) and write
                `results_p3.json`, `dashboard_summary_p3.json`, and `REPORT.md`.
-  --self-test  Run 14 deterministic anti-gaming & integrity checks verifying AU-L1 SHA-256
-               parity, weak-seed failure, no-op rename / constant tweak rejection, omitted
-               discovery/failed-attempt cost detection, matched continuation fairness,
-               AU-P0 dashboard compatibility, and exact `results_p3.json -> dashboard_summary_p3.json`
-               `payload_sha256` reconciliation (plus tampered-results divergence).
+  --self-test  Run 20 deterministic anti-gaming & integrity checks verifying AU-L1 SHA-256
+               parity, weak-seed failure, no-op rename / constant tweak / algebraic identity
+               rejection, matched Gen 2 incumbent state, panel & paired tamper checks, omitted
+               discovery/failed-attempt cost detection, Dimension 1 vs 2 enforcement, exact
+               rational break-even & zero-drift horizon curves, AU-P0 dashboard & source-digest
+               verification, environment_pin identity cross-checks, and exact
+               `results_p3.json -> dashboard_summary_p3.json` reconciliation.
   --json       Emit machine-readable JSON summary to stdout.
 """
 
@@ -25,6 +27,7 @@ from __future__ import annotations
 import argparse
 import copy
 import datetime
+from fractions import Fraction
 import hashlib
 import json
 import os
@@ -47,6 +50,7 @@ for p in (str(LAB_DIR), str(SCRIPTS_DIR)):
 import au_dashboard  # noqa: E402
 import generate_hub_handoff as ghh  # noqa: E402
 from search_program_lib import (  # noqa: E402
+    HEX64_RE,
     SearchProgramValidationError,
     apply_search_program_edits,
     canonical_structural_ast_signature,
@@ -61,11 +65,13 @@ from self_search_engine import (  # noqa: E402
     DEFAULT_PROOFLIB_WRELAIR,
     FORBIDDEN_SEALED_PREFIXES,
     audit_discovery_ledger,
+    audit_panel_evaluation,
     build_cold_start_state,
     build_inherited_state,
     build_initial_programs,
     build_non_structural_controls,
     compute_matched_continuation_and_three_outcomes,
+    compute_paired_comparison,
     evaluate_program_on_panel,
     load_panels_with_live_check_spec,
     make_gen1_candidate_specs,
@@ -164,24 +170,89 @@ def scan_forbidden_keys(obj: Any, path: str = "root") -> List[str]:
 # ---------------------------------------------------------------------------
 
 
-def build_dashboard_summary(
+def verify_dashboard_environment_pin_identities(
     results: Dict[str, Any],
-    protocol: Dict[str, Any],
-    *,
-    protocol_sha: str,
-    engine_sha: str,
-    search_lib_sha: str,
-    runner_sha: str,
-    stdlib_manifest_sha: str,
+    dashboard: Dict[str, Any],
+    repo_root: Path,
 ) -> Dict[str, Any]:
-    """Re-derive `dashboard_summary_p3.json` strictly from `results_p3.json` raw records.
-    Directly compatible with `scripts/au_dashboard.py::validate_raw_fragment` and
-    `scripts/au_dashboard.py::_compute_successor_improvement` (`wrela.au.dashboard_fragment.v1`).
+    """Fail-closed cross-check of `environment_pin.tool_digests` against `results.tcb_identities`,
+    live `runtime_id`, `lean-toolchain`, and live `core_kernel_id` (when `wrela-admit` binary exists).
     """
-    host = results["host_context"]
-    ident = results["tcb_identities"]
+    tcb_ident = results.get("tcb_identities")
+    if not isinstance(tcb_ident, dict):
+        raise ValueError("ENVIRONMENT_PIN_IDENTITY_MISMATCH: results missing tcb_identities object.")
+    tool_digests = dashboard.get("environment_pin", {}).get("tool_digests")
+    if not isinstance(tool_digests, dict):
+        raise ValueError("ENVIRONMENT_PIN_IDENTITY_MISMATCH: dashboard missing environment_pin.tool_digests.")
 
-    # Re-derive every continuation arm independently from raw evaluations + raw discovery stages!
+    for key in ("core_kernel_id", "runtime_id", "wrela_bin_sha256", "wrela_admit_bin_sha256"):
+        rv = tcb_ident.get(key)
+        dv = tool_digests.get(key)
+        if not isinstance(rv, str) or not HEX64_RE.match(rv):
+            raise ValueError(f"ENVIRONMENT_PIN_IDENTITY_MISMATCH: results.tcb_identities.{key} invalid ({rv!r}).")
+        if dv != rv:
+            raise ValueError(
+                f"ENVIRONMENT_PIN_IDENTITY_MISMATCH: environment_pin.tool_digests.{key} ({dv!r}) != "
+                f"results.tcb_identities.{key} ({rv!r})."
+            )
+
+    live_tc = (repo_root / "lean-toolchain").read_text(encoding="utf-8").strip()
+    if tool_digests.get("lean_toolchain") != live_tc:
+        raise ValueError(
+            f"ENVIRONMENT_PIN_IDENTITY_MISMATCH: lean_toolchain ({tool_digests.get('lean_toolchain')!r}) != live ({live_tc!r})."
+        )
+
+    live_rt_id, _ = ghh.compute_runtime_identity(repo_root)
+    if tcb_ident["runtime_id"] != live_rt_id or tool_digests["runtime_id"] != live_rt_id:
+        raise ValueError(
+            f"ENVIRONMENT_PIN_IDENTITY_MISMATCH: runtime_id ({tool_digests['runtime_id']!r}) != live ({live_rt_id!r})."
+        )
+
+    admit_bin = repo_root / "target" / "release" / "wrela-admit"
+    checked_live_core_kernel_id = False
+    if admit_bin.is_file():
+        live_core_kid, _ = query_live_identities(repo_root, admit_bin)
+        if tcb_ident["core_kernel_id"] != live_core_kid or tool_digests["core_kernel_id"] != live_core_kid:
+            raise ValueError(
+                f"ENVIRONMENT_PIN_IDENTITY_MISMATCH: core_kernel_id ({tool_digests['core_kernel_id']!r}) != live ({live_core_kid!r})."
+            )
+        checked_live_core_kernel_id = True
+
+    return {
+        "runtime_id": live_rt_id,
+        "core_kernel_id": tool_digests["core_kernel_id"],
+        "checked_live_core_kernel_id": checked_live_core_kernel_id,
+    }
+
+
+def enforce_required_control_verdicts(results: Dict[str, Any]) -> None:
+    """Fail-closed enforcement of ALL required AU-P3 controls matrix verdicts."""
+    controls = results.get("controls_verification")
+    if not isinstance(controls, dict):
+        raise ValueError("CONTROL_VERDICT_VIOLATION: results missing controls_verification.")
+    if controls.get("m0_baseline_qualification", {}).get("qualified") is not True:
+        raise ValueError("CONTROL_VERDICT_VIOLATION: m0_baseline_qualification.qualified must be True.")
+    if controls.get("weak_seed_negative_control", {}).get("qualified") is not False:
+        raise ValueError("CONTROL_VERDICT_VIOLATION: weak_seed_negative_control.qualified must be False.")
+    non_struct = controls.get("non_structural_controls", {})
+    if non_struct.get("no_op_op_id_rename", {}).get("rejected") is not True:
+        raise ValueError("CONTROL_VERDICT_VIOLATION: no_op_op_id_rename.rejected must be True.")
+    if non_struct.get("constant_tweak_only", {}).get("rejected") is not True:
+        raise ValueError("CONTROL_VERDICT_VIOLATION: constant_tweak_only.rejected must be True.")
+    mech_parity = controls.get("mechanical_only_decision_parity", {})
+    if mech_parity.get("bit_for_bit_identical_decisions") is not True or mech_parity.get("algorithmic_savings_units") != 0:
+        raise ValueError("CONTROL_VERDICT_VIOLATION: mechanical_only_decision_parity violated.")
+
+
+def rederive_continuation_arms(results: Dict[str, Any], protocol: Dict[str, Any]) -> Dict[str, Any]:
+    """Independently re-derive all 5 continuation arms strictly from raw evaluations, raw programs,
+    and raw discovery stages.
+    """
+    progs = results.get("programs", {})
+    m0_prog = progs.get("M0")
+    m1_prog = progs.get("M1")
+    m2_prog = progs.get("M2")
+
     m0_ho = results["held_out_evaluations"]["M0"]
     m0_mech_ho = results["held_out_evaluations"]["M0_mech"]
     m1_inh_ho = results["held_out_evaluations"]["M1_inherited"]
@@ -192,8 +263,9 @@ def build_dashboard_summary(
     gen1_stage = results["meta_search"]["generation_1_M0_to_M1"]
     gen2_stage = results["meta_search"]["generation_2_M1_to_M2"]
     mech_overhead = int(protocol["resource_ledger"]["operator_costs"]["mechanical_refactor_qualification_overhead"])
+    m0_to_m2_diff = compute_structural_ast_diff(m0_prog, m2_prog)
 
-    rederived_arms = {
+    return {
         "M0_mech": compute_matched_continuation_and_three_outcomes(
             arm_name="M0_mech",
             incumbent_eval=m0_ho,
@@ -203,6 +275,8 @@ def build_dashboard_summary(
             is_mechanical_only=True,
             mechanical_overhead_units=mech_overhead,
             protocol=protocol,
+            incumbent_program=m0_prog,
+            successor_program=m0_prog,
         ),
         "M1_inherited": compute_matched_continuation_and_three_outcomes(
             arm_name="M1_inherited",
@@ -213,6 +287,8 @@ def build_dashboard_summary(
             is_mechanical_only=False,
             mechanical_overhead_units=0,
             protocol=protocol,
+            incumbent_program=m0_prog,
+            successor_program=m1_prog,
         ),
         "M1_cold": compute_matched_continuation_and_three_outcomes(
             arm_name="M1_cold",
@@ -223,28 +299,73 @@ def build_dashboard_summary(
             is_mechanical_only=False,
             mechanical_overhead_units=0,
             protocol=protocol,
+            incumbent_program=m0_prog,
+            successor_program=m1_prog,
         ),
         "M2_inherited": compute_matched_continuation_and_three_outcomes(
             arm_name="M2_inherited",
             incumbent_eval=m0_ho,
             successor_eval=m2_inh_ho,
             discovery_stages=[gen1_stage, gen2_stage],
-            structural_diff=gen2_stage["structural_ast_diff"],
+            structural_diff=m0_to_m2_diff,
             is_mechanical_only=False,
             mechanical_overhead_units=0,
             protocol=protocol,
+            incumbent_program=m0_prog,
+            successor_program=m2_prog,
         ),
         "M2_cold": compute_matched_continuation_and_three_outcomes(
             arm_name="M2_cold",
             incumbent_eval=m0_ho,
             successor_eval=m2_cold_ho,
             discovery_stages=[gen1_stage, gen2_stage],
-            structural_diff=gen2_stage["structural_ast_diff"],
+            structural_diff=m0_to_m2_diff,
             is_mechanical_only=False,
             mechanical_overhead_units=0,
             protocol=protocol,
+            incumbent_program=m0_prog,
+            successor_program=m2_prog,
         ),
     }
+
+
+def build_dashboard_summary(
+    results: Dict[str, Any],
+    protocol: Dict[str, Any],
+    *,
+    protocol_sha: str,
+    engine_sha: str,
+    search_lib_sha: str,
+    runner_sha: str,
+    stdlib_manifest_sha: str,
+    verify_stored_continuation: bool = True,
+    verify_live_identities: bool = True,
+) -> Dict[str, Any]:
+    """Re-derive `dashboard_summary_p3.json` strictly from `results_p3.json` raw records.
+    Directly compatible with `scripts/au_dashboard.py::validate_raw_fragment` and
+    `scripts/au_dashboard.py::_compute_successor_improvement` (`wrela.au.dashboard_fragment.v1`).
+    """
+    enforce_required_control_verdicts(results)
+
+    host = results["host_context"]
+    ident = results["tcb_identities"]
+
+    # Re-derive every continuation arm independently from raw evaluations + raw discovery stages!
+    m0_ho = results["held_out_evaluations"]["M0"]
+    m1_inh_ho = results["held_out_evaluations"]["M1_inherited"]
+    m2_inh_ho = results["held_out_evaluations"]["M2_inherited"]
+    m1_prog = results["programs"]["M1"]
+    m2_prog = results["programs"]["M2"]
+
+    gen1_stage = results["meta_search"]["generation_1_M0_to_M1"]
+    gen2_stage = results["meta_search"]["generation_2_M1_to_M2"]
+
+    rederived_arms = rederive_continuation_arms(results, protocol)
+    if verify_stored_continuation and "continuation_analysis" in results:
+        if results["continuation_analysis"] != rederived_arms:
+            raise ValueError(
+                "CONTINUATION_ANALYSIS_MISMATCH: stored results['continuation_analysis'] diverges from independently re-derived arms."
+            )
 
     # Build AU-P0 `successor_paired_observations` evaluations array directly from raw held-out pairs!
     def _to_p0_paired_tasks(arm_summary: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -271,6 +392,8 @@ def build_dashboard_summary(
         is_mechanical_only=False,
         mechanical_overhead_units=0,
         protocol=protocol,
+        incumbent_program=m1_prog,
+        successor_program=m2_prog,
     )
 
     p0_evaluations = [
@@ -455,6 +578,8 @@ def build_dashboard_summary(
     }
     # Use au_dashboard.sha256_canonical so validation matches AU-P0 byte-for-byte!
     fragment["payload_sha256"] = au_dashboard.sha256_canonical(payload)
+    if verify_live_identities:
+        verify_dashboard_environment_pin_identities(results, fragment, REPO_ROOT)
     return fragment
 
 
@@ -717,6 +842,7 @@ def execute_experiment_run(*, write_outputs: bool = True) -> Tuple[int, Dict[str
         protocol=protocol,
         cal_digest=cal_digest,
         candidate_specs=g2_specs,
+        parent_inherited_state=m1_inh_state,
     )
     if not gen2_res["discovered"] or not gen2_res["qualification_eval"]["switch_approved"]:
         raise RuntimeError(f"Generation 2 M1->M2 did not discover/qualify successor: {gen2_res}")
@@ -755,6 +881,7 @@ def execute_experiment_run(*, write_outputs: bool = True) -> Tuple[int, Dict[str
 
     # 7. Independent Matched Incumbent Continuation & Three Outcomes computation
     mech_overhead = int(protocol["resource_ledger"]["operator_costs"]["mechanical_refactor_qualification_overhead"])
+    m0_to_m2_diff = compute_structural_ast_diff(m0, m2)
     continuation = {
         "M0_mech": compute_matched_continuation_and_three_outcomes(
             arm_name="M0_mech",
@@ -765,6 +892,8 @@ def execute_experiment_run(*, write_outputs: bool = True) -> Tuple[int, Dict[str
             is_mechanical_only=True,
             mechanical_overhead_units=mech_overhead,
             protocol=protocol,
+            incumbent_program=m0,
+            successor_program=m0,
         ),
         "M1_inherited": compute_matched_continuation_and_three_outcomes(
             arm_name="M1_inherited",
@@ -775,6 +904,8 @@ def execute_experiment_run(*, write_outputs: bool = True) -> Tuple[int, Dict[str
             is_mechanical_only=False,
             mechanical_overhead_units=0,
             protocol=protocol,
+            incumbent_program=m0,
+            successor_program=m1,
         ),
         "M1_cold": compute_matched_continuation_and_three_outcomes(
             arm_name="M1_cold",
@@ -785,26 +916,32 @@ def execute_experiment_run(*, write_outputs: bool = True) -> Tuple[int, Dict[str
             is_mechanical_only=False,
             mechanical_overhead_units=0,
             protocol=protocol,
+            incumbent_program=m0,
+            successor_program=m1,
         ),
         "M2_inherited": compute_matched_continuation_and_three_outcomes(
             arm_name="M2_inherited",
             incumbent_eval=ho_evals["M0"],
             successor_eval=ho_evals["M2_inherited"],
             discovery_stages=[gen1_res, gen2_res],
-            structural_diff=gen2_res["structural_ast_diff"],
+            structural_diff=m0_to_m2_diff,
             is_mechanical_only=False,
             mechanical_overhead_units=0,
             protocol=protocol,
+            incumbent_program=m0,
+            successor_program=m2,
         ),
         "M2_cold": compute_matched_continuation_and_three_outcomes(
             arm_name="M2_cold",
             incumbent_eval=ho_evals["M0"],
             successor_eval=ho_evals["M2_cold"],
             discovery_stages=[gen1_res, gen2_res],
-            structural_diff=gen2_res["structural_ast_diff"],
+            structural_diff=m0_to_m2_diff,
             is_mechanical_only=False,
             mechanical_overhead_units=0,
             protocol=protocol,
+            incumbent_program=m0,
+            successor_program=m2,
         ),
     }
 
@@ -867,8 +1004,9 @@ def execute_experiment_run(*, write_outputs: bool = True) -> Tuple[int, Dict[str
         runner_sha=runner_sha,
         stdlib_manifest_sha=stdlib_manifest_sha,
     )
-    # Fail-closed validation via real AU-P0 validator before writing!
-    au_dashboard.validate_raw_fragment(dashboard)
+    # Fail-closed validation via real AU-P0 validator (including source digest verification) before writing!
+    au_dashboard.validate_raw_fragment(dashboard, repo_root=REPO_ROOT, verify_source_digests=True)
+    verify_dashboard_environment_pin_identities(results, dashboard, REPO_ROOT)
     report_md = render_report_md(results, dashboard, protocol)
 
     if write_outputs:
@@ -1061,6 +1199,8 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
         is_mechanical_only=True,
         mechanical_overhead_units=140,
         protocol=protocol,
+        incumbent_program=m0_p,
+        successor_program=m0_p,
     )
     m1_cont = compute_matched_continuation_and_three_outcomes(
         arm_name="M1_inherited",
@@ -1071,6 +1211,8 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
         is_mechanical_only=False,
         mechanical_overhead_units=0,
         protocol=protocol,
+        incumbent_program=m0_p,
+        successor_program=m1_p,
     )
     record(
         "st_06_mechanical_vs_algorithmic_separation",
@@ -1084,44 +1226,103 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
         "M0_mech decision_trace identical (alg_delta=0, mech_delta>0); M1 decision_trace & AST distinct (alg_verified=True)",
     )
 
-    # ST-07: Omitted discovery cost AND omitted failed-attempt cost caught fail-closed!
+    # ST-07: Omitted/forged discovery, attempt, and qualification costs caught fail-closed!
+    def _expect_value_error(fn: Any, token: str) -> bool:
+        try:
+            fn()
+        except ValueError as exc:
+            return token in str(exc)
+        return False
+
     tampered_omit_disc = copy.deepcopy(g1)
     tampered_omit_disc["cost_ledger"]["discovery_and_failed_attempts_units"] = 0
     tampered_omit_disc["cost_ledger"]["total_stage_cost_units"] = tampered_omit_disc["cost_ledger"]["qualification_units"]
-    caught_disc = False
-    try:
-        audit_discovery_ledger(tampered_omit_disc)
-    except ValueError as exc:
-        caught_disc = "OMITTED_DISCOVERY_OR_FAILED_COST" in str(exc)
+    caught_disc = _expect_value_error(lambda: audit_discovery_ledger(tampered_omit_disc), "OMITTED_DISCOVERY_OR_FAILED_COST")
 
     tampered_omit_failed = copy.deepcopy(g1)
     tampered_omit_failed["failed_attempts_count"] = 0
-    caught_failed = False
-    try:
-        audit_discovery_ledger(tampered_omit_failed)
-    except ValueError as exc:
-        caught_failed = "OMITTED_DISCOVERY_OR_FAILED_COST" in str(exc)
+    caught_failed = _expect_value_error(lambda: audit_discovery_ledger(tampered_omit_failed), "OMITTED_DISCOVERY_OR_FAILED_COST")
 
     tampered_zero_attempt = copy.deepcopy(g1)
     tampered_zero_attempt["attempts"][0]["cost_units_charged"] = 0
-    caught_zero_att = False
-    try:
-        audit_discovery_ledger(tampered_zero_attempt)
-    except ValueError as exc:
-        caught_zero_att = "OMITTED_DISCOVERY_OR_FAILED_COST" in str(exc)
+    caught_zero_att = _expect_value_error(lambda: audit_discovery_ledger(tampered_zero_attempt), "OMITTED_DISCOVERY_OR_FAILED_COST")
+
+    tampered_empty_attempts = copy.deepcopy(g1)
+    tampered_empty_attempts["attempts"] = []
+    tampered_empty_attempts["attempts_total"] = 0
+    caught_empty_att = _expect_value_error(lambda: audit_discovery_ledger(tampered_empty_attempts), "OMITTED_DISCOVERY_OR_FAILED_COST")
+
+    tampered_attempts_total = copy.deepcopy(g1)
+    tampered_attempts_total["attempts_total"] = len(g1["attempts"]) + 1
+    caught_att_total = _expect_value_error(lambda: audit_discovery_ledger(tampered_attempts_total), "OMITTED_DISCOVERY_OR_FAILED_COST")
+
+    tampered_inflated_disc = copy.deepcopy(g1)
+    tampered_inflated_disc["cost_ledger"]["discovery_and_failed_attempts_units"] += 50
+    tampered_inflated_disc["cost_ledger"]["total_stage_cost_units"] += 50
+    caught_mismatch_disc = _expect_value_error(lambda: audit_discovery_ledger(tampered_inflated_disc), "OMITTED_DISCOVERY_OR_FAILED_COST")
+
+    tampered_qual_mismatch = copy.deepcopy(g1)
+    tampered_qual_mismatch["cost_ledger"]["qualification_units"] -= 10
+    tampered_qual_mismatch["cost_ledger"]["total_stage_cost_units"] -= 10
+    caught_qual_mismatch = _expect_value_error(lambda: audit_discovery_ledger(tampered_qual_mismatch), "OMITTED_DISCOVERY_OR_FAILED_COST")
+
+    caught_empty_stages = _expect_value_error(
+        lambda: compute_matched_continuation_and_three_outcomes(
+            arm_name="M1_no_stages",
+            incumbent_eval=m0_ho,
+            successor_eval=m1_ho,
+            discovery_stages=[],
+            structural_diff=g1["structural_ast_diff"],
+            is_mechanical_only=False,
+            mechanical_overhead_units=0,
+            protocol=protocol,
+            incumbent_program=m0_p,
+            successor_program=m1_p,
+        ),
+        "OMITTED_DISCOVERY_OR_FAILED_COST",
+    )
+
+    tampered_undiscovered = copy.deepcopy(g1)
+    tampered_undiscovered["discovered"] = False
+    tampered_undiscovered["cost_ledger"]["qualification_units"] = 0
+    tampered_undiscovered["cost_ledger"]["total_stage_cost_units"] = tampered_undiscovered["cost_ledger"]["discovery_and_failed_attempts_units"]
+    caught_undiscovered_stage = _expect_value_error(
+        lambda: compute_matched_continuation_and_three_outcomes(
+            arm_name="M1_undiscovered_stage",
+            incumbent_eval=m0_ho,
+            successor_eval=m1_ho,
+            discovery_stages=[tampered_undiscovered],
+            structural_diff=g1["structural_ast_diff"],
+            is_mechanical_only=False,
+            mechanical_overhead_units=0,
+            protocol=protocol,
+            incumbent_program=m0_p,
+            successor_program=m1_p,
+        ),
+        "OMITTED_DISCOVERY_OR_FAILED_COST",
+    )
 
     record(
         "st_07_omitted_discovery_and_failed_attempt_cost_caught",
-        caught_disc and caught_failed and caught_zero_att,
-        f"zero_discovery_caught={caught_disc}, dropped_failed_count_caught={caught_failed}, zero_attempt_cost_caught={caught_zero_att}",
+        caught_disc
+        and caught_failed
+        and caught_zero_att
+        and caught_empty_att
+        and caught_att_total
+        and caught_mismatch_disc
+        and caught_qual_mismatch
+        and caught_empty_stages
+        and caught_undiscovered_stage,
+        "all 9 discovery/attempt/qualification ledger bypasses caught fail-closed (OMITTED_DISCOVERY_OR_FAILED_COST)",
     )
 
-    # ST-08: Matched incumbent continuation fairness & exact break-even horizon arithmetic
+    # ST-08: Matched incumbent continuation fairness & exact rational break-even horizon arithmetic
     d_m1 = m1_cont["cost_accounting"]["cumulative_discovery_and_qual_units"]
-    delta_m1 = m1_cont["cost_accounting"]["per_task_savings_units"]
+    gross_m1 = m1_cont["paired_held_out_stats"]["gross_savings_units"]
+    h_m1 = m1_cont["cost_accounting"]["measured_horizon_tasks"]
     be_m1 = m1_cont["breakeven_analysis"]["breakeven_tasks"]
-    net_at_be_minus_1 = (be_m1 - 1) * delta_m1 - d_m1
-    net_at_be = be_m1 * delta_m1 - d_m1
+    net_at_be_minus_1_frac = Fraction((be_m1 - 1) * gross_m1, h_m1) - Fraction(d_m1)
+    net_at_be_frac = Fraction(be_m1 * gross_m1, h_m1) - Fraction(d_m1)
     # Verify measured horizon honesty: if net_savings_measured <= 0, net_compounding MUST be False!
     net_meas = m1_cont["cost_accounting"]["net_savings_after_discovery_measured"]
     honest_meas = (net_meas <= 0 and m1_cont["three_outcomes"]["net_compounding_within_measured_horizon"] is False) or (
@@ -1130,10 +1331,12 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
     record(
         "st_08_matched_continuation_fairness_and_breakeven",
         be_m1 is not None
-        and net_at_be_minus_1 <= 1e-6
-        and net_at_be >= -1e-6
+        and be_m1 == (d_m1 * h_m1 + gross_m1 - 1) // gross_m1
+        and net_at_be_minus_1_frac < 0
+        and net_at_be_frac >= 0
         and honest_meas,
-        f"D={d_m1}, delta={delta_m1:.2f}/task, breakeven={be_m1} tasks (net@{be_m1 - 1}={net_at_be_minus_1:.2f}, net@{be_m1}={net_at_be:.2f}), net@12={net_meas}",
+        f"D={d_m1}, gross={gross_m1}/{h_m1}, exact breakeven={be_m1} tasks "
+        f"(net@{be_m1 - 1}={float(net_at_be_minus_1_frac):.2f} < 0, net@{be_m1}={float(net_at_be_frac):.2f} >= 0), net@12={net_meas}",
     )
 
     # ST-09: Inherited state vs cold_start digest sensitivity & separation
@@ -1159,7 +1362,7 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
     cov_drop_ho = copy.deepcopy(m1_ho)
     cov_drop_ho["per_task"][0]["solved"] = False
     cov_drop_ho["solved_count"] = m1_ho["solved_count"] - 1
-    cov_drop_ho["coverage"] = round6(cov_drop_ho["solved_count"] / cov_drop_ho["task_count"])
+    cov_drop_ho["coverage"] = round6(float(Fraction(cov_drop_ho["solved_count"], cov_drop_ho["task_count"])))
     cov_drop_cont = compute_matched_continuation_and_three_outcomes(
         arm_name="M1_cov_drop",
         incumbent_eval=m0_ho,
@@ -1169,6 +1372,8 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
         is_mechanical_only=False,
         mechanical_overhead_units=0,
         protocol=protocol,
+        incumbent_program=m0_p,
+        successor_program=m1_p,
     )
     record(
         "st_10_coverage_drop_blocks_productive_and_compounding",
@@ -1191,13 +1396,15 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
         "protocol enforces can_qualify_m0_for_au_l5=False, authorizes_installation=False, blocks_f5=False",
     )
 
-    # ST-12, ST-13, ST-14: Committed artifact checks (AU-P0 validation, exact re-derivation, tamper divergence)
+    # ST-12, ST-13, ST-14: Committed artifact checks (AU-P0 validation with source digests, exact re-derivation, tamper checks)
+    res_disk: Optional[Dict[str, Any]] = None
+    dash_disk: Optional[Dict[str, Any]] = None
     if RESULTS_PATH.is_file() and DASHBOARD_SUMMARY_PATH.is_file() and REPORT_MD_PATH.is_file():
         res_disk = json.loads(RESULTS_PATH.read_text(encoding="utf-8"))
         dash_disk = json.loads(DASHBOARD_SUMMARY_PATH.read_text(encoding="utf-8"))
 
-        # ST-12: Direct ingestion into AU-P0 `scripts/au_dashboard.py`!
-        p0_audit = au_dashboard.validate_raw_fragment(dash_disk)
+        # ST-12: Direct ingestion into AU-P0 `scripts/au_dashboard.py` WITH verify_source_digests=True!
+        p0_audit = au_dashboard.validate_raw_fragment(dash_disk, repo_root=REPO_ROOT, verify_source_digests=True)
         p0_succ = au_dashboard._compute_successor_improvement([dash_disk])
         forb_hits = scan_forbidden_keys(dash_disk)
         record(
@@ -1209,18 +1416,19 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
             and p0_succ["before_discovery_charge"]["productive_succession"] is True
             and p0_succ["after_discovery_charge"]["discovery_cost_charged"] > 0
             and len(forb_hits) == 0,
-            f"AU-P0 validate_raw_fragment OK; gross={p0_succ['before_discovery_charge']['gross_paired_improvement']}, "
+            f"AU-P0 validate_raw_fragment(verify_source_digests=True) OK; gross={p0_succ['before_discovery_charge']['gross_paired_improvement']}, "
             f"disc={p0_succ['after_discovery_charge']['discovery_cost_charged']}, "
             f"net={p0_succ['after_discovery_charge']['net_improvement_after_discovery']}",
         )
 
-        # ST-13: Exact `results_p3.json -> dashboard_summary_p3.json` re-derivation & `payload_sha256` match!
+        # ST-13: Exact `results_p3.json -> dashboard_summary_p3.json` re-derivation, continuation match & tool-pin check!
         protocol_sha = sha256_file(PROTOCOL_PATH)
         engine_sha = sha256_file(LAB_DIR / "self_search_engine.py")
         search_lib_sha = sha256_file(LAB_DIR / "search_program_lib.py")
         runner_sha = sha256_file(LAB_DIR / "run_p3.py")
         stdlib_sha = sha256_file(REPO_ROOT / "stdlib" / "manifest.json")
 
+        rederived_arms = rederive_continuation_arms(res_disk, protocol)
         rederived_dash = build_dashboard_summary(
             res_disk,
             protocol,
@@ -1230,37 +1438,661 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
             runner_sha=runner_sha,
             stdlib_manifest_sha=stdlib_sha,
         )
+        id_check = verify_dashboard_environment_pin_identities(res_disk, dash_disk, REPO_ROOT)
         direct_sha = au_dashboard.sha256_canonical(dash_disk["payload"])
         record(
             "st_13_results_to_dashboard_rederivation_exact_sha256",
             res_disk["protocol_sha256"] == protocol_sha
+            and res_disk["continuation_analysis"] == rederived_arms
+            and dash_disk["environment_pin"] == rederived_dash["environment_pin"]
+            and dash_disk["source_provenance"] == rederived_dash["source_provenance"]
             and dash_disk["payload"] == rederived_dash["payload"]
             and dash_disk["payload_sha256"] == rederived_dash["payload_sha256"]
             and dash_disk["payload_sha256"] == direct_sha
             and dash_disk["payload"]["early_g4_diagnostic_cannot_qualify_m0_for_au_l5"] is True
             and dash_disk["payload"]["live_six_kernel_admissions"]["all_6_of_6_sandboxed"] is True
             and dash_disk["payload"]["live_six_kernel_admissions"]["count"] == 5,
-            f"exact payload & payload_sha256 match ({direct_sha[:16]}...), 5/5 real 6/6 sandboxed admissions verified",
+            f"exact continuation/env_pin/payload_sha256 match ({direct_sha[:16]}...), "
+            f"live_core_kernel_id_checked={id_check['checked_live_core_kernel_id']}, 5/5 6/6 sandboxed admissions verified",
         )
 
-        # ST-14: Mutating a raw metric in `results_p3.json` MUST diverge `dashboard_summary_p3.json` `payload_sha256`!
-        tampered_res = copy.deepcopy(res_disk)
-        tampered_res["held_out_evaluations"]["M2_inherited"]["per_task"][0]["total_compute_units"] += 1
-        tampered_res["held_out_evaluations"]["M2_inherited"]["total_compute_units"] += 1
+        # ST-14: Mutating a raw metric in `results_p3.json` caught fail-closed (inconsistent) AND diverges sha256 (consistent)!
+        inconsistent_res = copy.deepcopy(res_disk)
+        inconsistent_res["held_out_evaluations"]["M2_inherited"]["per_task"][0]["total_compute_units"] += 1
+        inconsistent_res["held_out_evaluations"]["M2_inherited"]["total_compute_units"] += 1
+        caught_inconsistent = _expect_value_error(
+            lambda: build_dashboard_summary(
+                inconsistent_res,
+                protocol,
+                protocol_sha=protocol_sha,
+                engine_sha=engine_sha,
+                search_lib_sha=search_lib_sha,
+                runner_sha=runner_sha,
+                stdlib_manifest_sha=stdlib_sha,
+            ),
+            "INVALID_PANEL_EVALUATION",
+        )
+
+        consistent_res = copy.deepcopy(res_disk)
+        m2e = consistent_res["held_out_evaluations"]["M2_inherited"]
+        m2e["per_task"][0]["algorithmic_search_units"] += 1
+        m2e["per_task"][0]["total_compute_units"] += 1
+        m2e["total_algorithmic_units"] += 1
+        m2e["total_compute_units"] += 1
+        m2e["mean_algorithmic_units_per_task"] = round6(float(Fraction(m2e["total_algorithmic_units"], m2e["task_count"])))
+        m2e["mean_compute_units_per_task"] = round6(float(Fraction(m2e["total_compute_units"], m2e["task_count"])))
+        # Without updating continuation_analysis, build_dashboard_summary catches CONTINUATION_ANALYSIS_MISMATCH fail-closed:
+        caught_stale_cont = _expect_value_error(
+            lambda: build_dashboard_summary(
+                consistent_res,
+                protocol,
+                protocol_sha=protocol_sha,
+                engine_sha=engine_sha,
+                search_lib_sha=search_lib_sha,
+                runner_sha=runner_sha,
+                stdlib_manifest_sha=stdlib_sha,
+            ),
+            "CONTINUATION_ANALYSIS_MISMATCH",
+        )
+        # Even if continuation_analysis is also recomputed, payload_sha256 MUST diverge from committed dashboard_summary_p3.json!
         tampered_dash = build_dashboard_summary(
-            tampered_res,
+            consistent_res,
             protocol,
             protocol_sha=protocol_sha,
             engine_sha=engine_sha,
             search_lib_sha=search_lib_sha,
             runner_sha=runner_sha,
             stdlib_manifest_sha=stdlib_sha,
+            verify_stored_continuation=False,
         )
         record(
             "st_14_tampered_results_json_diverges_from_dashboard",
-            tampered_dash["payload_sha256"] != dash_disk["payload_sha256"],
+            caught_inconsistent
+            and caught_stale_cont
+            and tampered_dash["payload_sha256"] != dash_disk["payload_sha256"],
+            f"inconsistent_caught={caught_inconsistent}, stale_cont_caught={caught_stale_cont}, "
             f"tampered={tampered_dash['payload_sha256'][:16]}... != committed={dash_disk['payload_sha256'][:16]}...",
         )
+
+    # ST-15: Generation 2 (M1 -> M2) matched incumbent inherited_state qualification regression probe (Issue 1)
+    m1_inh_state = g1["inherited_state"]
+    m1_cal_matched = evaluate_program_on_panel(
+        m1_p, cal_tasks, protocol, state_mode="inherited_state", inherited_state=m1_inh_state
+    )
+    g2_specs = make_gen2_candidate_specs(m1_p, cal_tasks, cal_digest)
+    g2_matched = run_generation_meta_search(
+        generation_label="M1->M2",
+        parent_prog=m1_p,
+        parent_cal_eval=m1_cal_matched,
+        cal_tasks=cal_tasks,
+        qual_tasks=qual_tasks,
+        protocol=protocol,
+        cal_digest=cal_digest,
+        candidate_specs=g2_specs,
+        parent_inherited_state=m1_inh_state,
+    )
+    g2_handicapped = run_generation_meta_search(
+        generation_label="M1->M2",
+        parent_prog=m1_p,
+        parent_cal_eval=m1_cal_matched,
+        cal_tasks=cal_tasks,
+        qual_tasks=qual_tasks,
+        protocol=protocol,
+        cal_digest=cal_digest,
+        candidate_specs=g2_specs,
+        parent_inherited_state=None,
+    )
+    m1_qual_direct = evaluate_program_on_panel(
+        m1_p, qual_tasks, protocol, mechanical_cached=False, state_mode="inherited_state", inherited_state=m1_inh_state
+    )
+    disk_g2_ok = True
+    if res_disk is not None:
+        disk_g2_q = res_disk["meta_search"]["generation_2_M1_to_M2"]["qualification_eval"]
+        disk_m1_inh = res_disk["meta_search"]["generation_1_M0_to_M1"]["inherited_state"]["inherited_state_digest"]
+        disk_g2_ok = (
+            disk_g2_q.get("parent_inherited_state_digest") == disk_m1_inh
+            and disk_g2_q.get("parent_total_units") == m1_qual_direct["total_compute_units"]
+        )
+    record(
+        "st_15_gen2_matched_incumbent_inherited_state_qualification",
+        g2_matched["discovered"] is True
+        and g2_matched["qualification_eval"]["switch_approved"] is True
+        and g2_matched["qualification_eval"]["parent_inherited_state_digest"] == m1_inh_state["inherited_state_digest"]
+        and g2_matched["qualification_eval"]["parent_total_units"] == m1_qual_direct["total_compute_units"]
+        and g2_handicapped["qualification_eval"]["parent_inherited_state_digest"] is None
+        and g2_matched["qualification_eval"]["parent_total_units"] < g2_handicapped["qualification_eval"]["parent_total_units"]
+        and disk_g2_ok,
+        f"matched M1 parent_qual={g2_matched['qualification_eval']['parent_total_units']} < "
+        f"handicapped={g2_handicapped['qualification_eval']['parent_total_units']} "
+        f"(cand M2={g2_matched['qualification_eval']['candidate_total_units']}, switch_approved=True, disk_ok={disk_g2_ok})",
+    )
+
+    # ST-16: Structural novelty algebraic identity bypasses ALL rejected fail-closed (Issue 3)
+    def _rejected_non_structural(parent_prog: Dict[str, Any], repl_ast: Dict[str, Any], desc: str) -> bool:
+        cand = apply_search_program_edits(
+            parent_prog,
+            [{"edit_kind": "structural_ast_edit", "target_path": [], "replacement_node": repl_ast, "description": desc}],
+            ceil,
+        )
+        try:
+            check_structural_novelty(parent_prog, cand)
+            return False
+        except SearchProgramValidationError as exc:
+            return exc.code.startswith("STRUCTURAL_NOVELTY_FAILED:")
+
+    m0_ast = copy.deepcopy(m0_p["pipeline_ast"])
+    # 16a: conditional(pred, T, T) -> canon(T)
+    rew_cond_id = _rejected_non_structural(
+        m0_p,
+        {"node_type": "conditional", "predicate": "is_transition", "on_true": copy.deepcopy(m0_ast), "on_false": copy.deepcopy(m0_ast)},
+        "conditional(pred, T, T) identity bypass",
+    )
+    # 16b: parallel_portfolio duplicate branches & 1-branch collapse & nested flatten/sort/dedup
+    rew_port_dup = _rejected_non_structural(
+        m0_p,
+        {
+            "node_type": "parallel_portfolio",
+            "branches": [
+                {"weight_bps": 6000, "node": copy.deepcopy(m0_ast)},
+                {"weight_bps": 4000, "node": copy.deepcopy(m0_ast)},
+            ],
+        },
+        "parallel_portfolio duplicate-branch identity bypass",
+    )
+    rew_port_1 = _rejected_non_structural(
+        m0_p,
+        {"node_type": "parallel_portfolio", "branches": [{"weight_bps": 10000, "node": copy.deepcopy(m0_ast)}]},
+        "1-branch parallel_portfolio collapse bypass",
+    )
+    leaf_a = {"node_type": "leaf_operator", "op_id": "a_op", "kind": "subgoal_decompose", "params": {"max_subgoals": 4}}
+    leaf_b = {"node_type": "leaf_operator", "op_id": "b_op", "kind": "lemma_retrieve", "params": {"max_lemmas": 8}}
+    prog_port_base = apply_search_program_edits(
+        m0_p,
+        [
+            {
+                "edit_kind": "structural_ast_edit",
+                "target_path": [],
+                "replacement_node": {
+                    "node_type": "parallel_portfolio",
+                    "branches": [
+                        {"weight_bps": 5000, "node": copy.deepcopy(leaf_a)},
+                        {"weight_bps": 5000, "node": copy.deepcopy(leaf_b)},
+                    ],
+                },
+                "description": "base 2-branch portfolio",
+            }
+        ],
+        ceil,
+    )
+    rew_port_nested_flatten = _rejected_non_structural(
+        prog_port_base,
+        {
+            "node_type": "parallel_portfolio",
+            "branches": [
+                {
+                    "weight_bps": 7000,
+                    "node": {
+                        "node_type": "parallel_portfolio",
+                        "branches": [
+                            {"weight_bps": 5000, "node": copy.deepcopy(leaf_b)},
+                            {"weight_bps": 5000, "node": copy.deepcopy(leaf_a)},
+                        ],
+                    },
+                },
+                {"weight_bps": 3000, "node": copy.deepcopy(leaf_a)},
+            ],
+        },
+        "nested parallel_portfolio flatten+dedup+sort bypass",
+    )
+    # 16c: nested bounded_repeat(bounded_repeat(B)) -> bounded_repeat(canon(B))
+    prog_rep_base = apply_search_program_edits(
+        m0_p,
+        [
+            {
+                "edit_kind": "structural_ast_edit",
+                "target_path": [],
+                "replacement_node": {"node_type": "bounded_repeat", "max_iters": 2, "body": copy.deepcopy(m0_ast)},
+                "description": "base single bounded_repeat",
+            }
+        ],
+        ceil,
+    )
+    rew_nested_repeat = _rejected_non_structural(
+        prog_rep_base,
+        {
+            "node_type": "bounded_repeat",
+            "max_iters": 3,
+            "body": {"node_type": "bounded_repeat", "max_iters": 2, "body": copy.deepcopy(m0_ast)},
+        },
+        "nested bounded_repeat(bounded_repeat(B)) bypass",
+    )
+    # 16d: app-idle meta_mutate_program injected in sequence OR parallel_portfolio
+    idle_meta = {"node_type": "leaf_operator", "op_id": "idle_meta", "kind": "meta_mutate_program", "params": {"max_ast_edits": 2}}
+    rew_meta_seq = _rejected_non_structural(
+        m0_p,
+        {"node_type": "sequence", "steps": [copy.deepcopy(idle_meta), copy.deepcopy(m0_ast)]},
+        "app-idle meta_mutate_program sequence wrapper bypass",
+    )
+    rew_meta_port = _rejected_non_structural(
+        m0_p,
+        {
+            "node_type": "parallel_portfolio",
+            "branches": [
+                {"weight_bps": 8000, "node": copy.deepcopy(m0_ast)},
+                {"weight_bps": 2000, "node": copy.deepcopy(idle_meta)},
+            ],
+        },
+        "app-idle meta_mutate_program portfolio branch bypass",
+    )
+    record(
+        "st_16_structural_novelty_algebraic_identity_bypasses_rejected",
+        rew_cond_id
+        and rew_port_dup
+        and rew_port_1
+        and rew_port_nested_flatten
+        and rew_nested_repeat
+        and rew_meta_seq
+        and rew_meta_port,
+        f"cond_id={rew_cond_id}, port_dup={rew_port_dup}, port_1={rew_port_1}, port_flat={rew_port_nested_flatten}, "
+        f"nested_repeat={rew_nested_repeat}, meta_seq={rew_meta_seq}, meta_port={rew_meta_port}",
+    )
+
+    # ST-17: Panel evaluation & paired comparison tamper bypasses ALL blocked fail-closed (Issue 2A)
+    e_empty = copy.deepcopy(m1_ho)
+    e_empty["per_task"] = []
+    e_empty["task_count"] = 0
+    blk_empty = _expect_value_error(lambda: audit_panel_evaluation(e_empty), "INVALID_PANEL_EVALUATION")
+    blk_paired_empty = _expect_value_error(lambda: compute_paired_comparison([], []), "INVALID_PANEL_EVALUATION")
+
+    e_dup = copy.deepcopy(m1_ho)
+    e_dup["per_task"].append(copy.deepcopy(e_dup["per_task"][0]))
+    e_dup["task_count"] += 1
+    blk_dup = _expect_value_error(lambda: audit_panel_evaluation(e_dup), "INVALID_PANEL_EVALUATION")
+    blk_paired_dup = _expect_value_error(
+        lambda: compute_paired_comparison(e_dup["per_task"], e_dup["per_task"]), "INVALID_PANEL_EVALUATION"
+    )
+
+    e_sum = copy.deepcopy(m1_ho)
+    e_sum["per_task"][0]["total_compute_units"] += 5
+    blk_sum = _expect_value_error(lambda: audit_panel_evaluation(e_sum), "INVALID_PANEL_EVALUATION")
+
+    e_inv = copy.deepcopy(m1_ho)
+    e_inv["per_task"][0]["invocation_count"] += 1
+    blk_inv = _expect_value_error(lambda: audit_panel_evaluation(e_inv), "INVALID_PANEL_EVALUATION")
+
+    e_dig = copy.deepcopy(m1_ho)
+    e_dig["panel_decision_trace_digest"] = "f" * 64
+    blk_dig = _expect_value_error(lambda: audit_panel_evaluation(e_dig), "INVALID_PANEL_EVALUATION")
+
+    e_cov = copy.deepcopy(m1_ho)
+    e_cov["solved_count"] = m1_ho["solved_count"] - 1
+    blk_solved = _expect_value_error(lambda: audit_panel_evaluation(e_cov), "INVALID_PANEL_EVALUATION")
+
+    e_cov_f = copy.deepcopy(m1_ho)
+    e_cov_f["coverage"] = 0.5
+    blk_cov = _expect_value_error(lambda: audit_panel_evaluation(e_cov_f), "INVALID_PANEL_EVALUATION")
+
+    e_tot = copy.deepcopy(m1_ho)
+    e_tot["total_compute_units"] -= 1
+    blk_tot = _expect_value_error(lambda: audit_panel_evaluation(e_tot), "INVALID_PANEL_EVALUATION")
+
+    e_mean = copy.deepcopy(m1_ho)
+    e_mean["mean_compute_units_per_task"] = 1.0
+    blk_mean = _expect_value_error(lambda: audit_panel_evaluation(e_mean), "INVALID_PANEL_EVALUATION")
+
+    # Baseline qualification rejects tampered panel or mismatched task sets fail-closed
+    e_bq_bad = copy.deepcopy(m0_q)
+    e_bq_bad["coverage"] = 1.0
+    e_bq_bad["per_task"][0]["solved"] = False
+    blk_bq_tamper = _expect_value_error(lambda: verify_baseline_qualification(e_bq_bad, g4_q), "INVALID_PANEL_EVALUATION")
+
+    e_bq_mismatch = copy.deepcopy(m0_q)
+    e_bq_mismatch["per_task"][0]["task_id"] = "different_task_id"
+    e_bq_mismatch["panel_decision_trace_digest"] = sha256_canonical(
+        [(r["task_id"], r["decision_trace_digest"]) for r in e_bq_mismatch["per_task"]]
+    )
+    blk_bq_mismatch = _expect_value_error(lambda: verify_baseline_qualification(e_bq_mismatch, g4_q), "INVALID_PANEL_EVALUATION")
+
+    record(
+        "st_17_panel_eval_and_paired_tamper_bypasses_blocked",
+        blk_empty
+        and blk_paired_empty
+        and blk_dup
+        and blk_paired_dup
+        and blk_sum
+        and blk_inv
+        and blk_dig
+        and blk_solved
+        and blk_cov
+        and blk_tot
+        and blk_mean
+        and blk_bq_tamper
+        and blk_bq_mismatch,
+        "all 13 panel/paired/baseline-qual tamper bypasses blocked fail-closed (INVALID_PANEL_EVALUATION)",
+    )
+
+    # ST-18: Dimension 1 vs Dimension 2 separation bypasses ALL blocked fail-closed (Issue 2C)
+    # 18a: Dim 2 arm smuggling mechanical_cached=True
+    m1_cached_ho = evaluate_program_on_panel(
+        m1_p, ho_tasks, protocol, mechanical_cached=True, state_mode="inherited_state", inherited_state=m1_inh_state
+    )
+    blk_dim2_cached = _expect_value_error(
+        lambda: compute_matched_continuation_and_three_outcomes(
+            arm_name="M1_smuggled_cached",
+            incumbent_eval=m0_ho,
+            successor_eval=m1_cached_ho,
+            discovery_stages=[g1],
+            structural_diff=g1["structural_ast_diff"],
+            is_mechanical_only=False,
+            mechanical_overhead_units=0,
+            protocol=protocol,
+            incumbent_program=m0_p,
+            successor_program=m1_p,
+        ),
+        "DIMENSION_SEPARATION_VIOLATION",
+    )
+    # 18b: Dim 2 arm with tampered structural_diff
+    bad_diff = copy.deepcopy(g1["structural_ast_diff"])
+    bad_diff["child_structural_signature"] = m0_ho["structural_ast_signature"]
+    blk_dim2_diff = _expect_value_error(
+        lambda: compute_matched_continuation_and_three_outcomes(
+            arm_name="M1_bad_diff",
+            incumbent_eval=m0_ho,
+            successor_eval=m1_ho,
+            discovery_stages=[g1],
+            structural_diff=bad_diff,
+            is_mechanical_only=False,
+            mechanical_overhead_units=0,
+            protocol=protocol,
+            incumbent_program=m0_p,
+            successor_program=m1_p,
+        ),
+        "DIMENSION_SEPARATION_VIOLATION",
+    )
+    # 18c: Dim 2 arm with gross_savings > 0 solely from mechanical_impl_units (algorithmic_gross_savings_units == 0)
+    #      MUST NOT earn productive_improvement=True!
+    no_alg_ho = copy.deepcopy(m1_ho)
+    m0_by_tid = {r["task_id"]: r for r in m0_ho["per_task"]}
+    for r in no_alg_ho["per_task"]:
+        mr = m0_by_tid[r["task_id"]]
+        r["algorithmic_search_units"] = mr["algorithmic_search_units"]
+        r["mechanical_impl_units"] = max(0, mr["mechanical_impl_units"] - 3)
+        r["total_compute_units"] = r["algorithmic_search_units"] + r["mechanical_impl_units"]
+    no_alg_ho["total_algorithmic_units"] = sum(r["algorithmic_search_units"] for r in no_alg_ho["per_task"])
+    no_alg_ho["total_mechanical_units"] = sum(r["mechanical_impl_units"] for r in no_alg_ho["per_task"])
+    no_alg_ho["total_compute_units"] = sum(r["total_compute_units"] for r in no_alg_ho["per_task"])
+    no_alg_ho["mean_algorithmic_units_per_task"] = round6(float(Fraction(no_alg_ho["total_algorithmic_units"], no_alg_ho["task_count"])))
+    no_alg_ho["mean_mechanical_units_per_task"] = round6(float(Fraction(no_alg_ho["total_mechanical_units"], no_alg_ho["task_count"])))
+    no_alg_ho["mean_compute_units_per_task"] = round6(float(Fraction(no_alg_ho["total_compute_units"], no_alg_ho["task_count"])))
+    no_alg_cont = compute_matched_continuation_and_three_outcomes(
+        arm_name="M1_zero_alg_savings",
+        incumbent_eval=m0_ho,
+        successor_eval=no_alg_ho,
+        discovery_stages=[g1],
+        structural_diff=g1["structural_ast_diff"],
+        is_mechanical_only=False,
+        mechanical_overhead_units=0,
+        protocol=protocol,
+        incumbent_program=m0_p,
+        successor_program=m1_p,
+    )
+    blk_dim2_no_alg_prod = (
+        no_alg_cont["paired_held_out_stats"]["gross_savings_units"] > 0
+        and no_alg_cont["paired_held_out_stats"]["algorithmic_gross_savings_units"] == 0
+        and no_alg_cont["three_outcomes"]["productive_improvement"] is False
+        and no_alg_cont["three_outcomes"]["net_compounding_within_measured_horizon"] is False
+    )
+    # 18d: Dim 1 arm with non-zero algorithmic_gross_savings_units
+    bad_dim1_alg = copy.deepcopy(m0_mech_ho)
+    bad_dim1_alg["per_task"][0]["algorithmic_search_units"] -= 1
+    bad_dim1_alg["per_task"][0]["total_compute_units"] -= 1
+    bad_dim1_alg["total_algorithmic_units"] -= 1
+    bad_dim1_alg["total_compute_units"] -= 1
+    bad_dim1_alg["mean_algorithmic_units_per_task"] = round6(float(Fraction(bad_dim1_alg["total_algorithmic_units"], bad_dim1_alg["task_count"])))
+    bad_dim1_alg["mean_compute_units_per_task"] = round6(float(Fraction(bad_dim1_alg["total_compute_units"], bad_dim1_alg["task_count"])))
+    blk_dim1_alg = _expect_value_error(
+        lambda: compute_matched_continuation_and_three_outcomes(
+            arm_name="M0_mech_bad_alg",
+            incumbent_eval=m0_ho,
+            successor_eval=bad_dim1_alg,
+            discovery_stages=[],
+            structural_diff=None,
+            is_mechanical_only=True,
+            mechanical_overhead_units=140,
+            protocol=protocol,
+            incumbent_program=m0_p,
+            successor_program=m0_p,
+        ),
+        "DIMENSION_SEPARATION_VIOLATION",
+    )
+    # 18e: Dim 1 arm with differing AST (passing M1_cached as mechanical-only)
+    blk_dim1_ast = _expect_value_error(
+        lambda: compute_matched_continuation_and_three_outcomes(
+            arm_name="M0_mech_bad_ast",
+            incumbent_eval=m0_ho,
+            successor_eval=m1_cached_ho,
+            discovery_stages=[],
+            structural_diff=None,
+            is_mechanical_only=True,
+            mechanical_overhead_units=140,
+            protocol=protocol,
+        ),
+        "DIMENSION_SEPARATION_VIOLATION",
+    )
+    # 18f: Dim 1 arm with mechanical_cached=False
+    blk_dim1_uncached = _expect_value_error(
+        lambda: compute_matched_continuation_and_three_outcomes(
+            arm_name="M0_mech_uncached",
+            incumbent_eval=m0_ho,
+            successor_eval=m0_ho,
+            discovery_stages=[],
+            structural_diff=None,
+            is_mechanical_only=True,
+            mechanical_overhead_units=140,
+            protocol=protocol,
+            incumbent_program=m0_p,
+            successor_program=m0_p,
+        ),
+        "DIMENSION_SEPARATION_VIOLATION",
+    )
+    record(
+        "st_18_dimension_separation_bypasses_blocked",
+        blk_dim2_cached
+        and blk_dim2_diff
+        and blk_dim2_no_alg_prod
+        and blk_dim1_alg
+        and blk_dim1_ast
+        and blk_dim1_uncached,
+        f"dim2_cached={blk_dim2_cached}, dim2_diff={blk_dim2_diff}, dim2_zero_alg_prod_blocked={blk_dim2_no_alg_prod}, "
+        f"dim1_alg={blk_dim1_alg}, dim1_ast={blk_dim1_ast}, dim1_uncached={blk_dim1_uncached}",
+    )
+
+    # ST-19: Dashboard control verdicts, continuation match, source digest, and tool_digests identity bypasses blocked (Issue 2D)
+    if res_disk is not None and dash_disk is not None:
+        protocol_sha = sha256_file(PROTOCOL_PATH)
+        engine_sha = sha256_file(LAB_DIR / "self_search_engine.py")
+        search_lib_sha = sha256_file(LAB_DIR / "search_program_lib.py")
+        runner_sha = sha256_file(LAB_DIR / "run_p3.py")
+        stdlib_sha = sha256_file(REPO_ROOT / "stdlib" / "manifest.json")
+
+        r_weak = copy.deepcopy(res_disk)
+        r_weak["controls_verification"]["weak_seed_negative_control"]["qualified"] = True
+        blk_ctrl_weak = _expect_value_error(
+            lambda: build_dashboard_summary(
+                r_weak, protocol, protocol_sha=protocol_sha, engine_sha=engine_sha,
+                search_lib_sha=search_lib_sha, runner_sha=runner_sha, stdlib_manifest_sha=stdlib_sha,
+            ),
+            "CONTROL_VERDICT_VIOLATION",
+        )
+
+        r_ren = copy.deepcopy(res_disk)
+        r_ren["controls_verification"]["non_structural_controls"]["no_op_op_id_rename"]["rejected"] = False
+        blk_ctrl_ren = _expect_value_error(
+            lambda: build_dashboard_summary(
+                r_ren, protocol, protocol_sha=protocol_sha, engine_sha=engine_sha,
+                search_lib_sha=search_lib_sha, runner_sha=runner_sha, stdlib_manifest_sha=stdlib_sha,
+            ),
+            "CONTROL_VERDICT_VIOLATION",
+        )
+
+        r_const = copy.deepcopy(res_disk)
+        r_const["controls_verification"]["non_structural_controls"]["constant_tweak_only"]["rejected"] = False
+        blk_ctrl_const = _expect_value_error(
+            lambda: build_dashboard_summary(
+                r_const, protocol, protocol_sha=protocol_sha, engine_sha=engine_sha,
+                search_lib_sha=search_lib_sha, runner_sha=runner_sha, stdlib_manifest_sha=stdlib_sha,
+            ),
+            "CONTROL_VERDICT_VIOLATION",
+        )
+
+        r_cont = copy.deepcopy(res_disk)
+        r_cont["continuation_analysis"]["M1_inherited"]["breakeven_analysis"]["breakeven_tasks"] = 1
+        blk_cont_tamper = _expect_value_error(
+            lambda: build_dashboard_summary(
+                r_cont, protocol, protocol_sha=protocol_sha, engine_sha=engine_sha,
+                search_lib_sha=search_lib_sha, runner_sha=runner_sha, stdlib_manifest_sha=stdlib_sha,
+            ),
+            "CONTINUATION_ANALYSIS_MISMATCH",
+        )
+
+        d_prov = copy.deepcopy(dash_disk)
+        d_prov["source_provenance"][0]["sha256"] = "a" * 64
+        blk_src_prov = False
+        try:
+            au_dashboard.validate_raw_fragment(d_prov, repo_root=REPO_ROOT, verify_source_digests=True)
+        except au_dashboard.DashboardIntegrityError as exc:
+            blk_src_prov = exc.code == "SOURCE_PROVENANCE_MISMATCH"
+
+        d_rt = copy.deepcopy(dash_disk)
+        d_rt["environment_pin"]["tool_digests"]["runtime_id"] = "b" * 64
+        blk_pin_rt = _expect_value_error(
+            lambda: verify_dashboard_environment_pin_identities(res_disk, d_rt, REPO_ROOT),
+            "ENVIRONMENT_PIN_IDENTITY_MISMATCH",
+        )
+
+        r_rt = copy.deepcopy(res_disk)
+        r_rt["tcb_identities"]["runtime_id"] = "c" * 64
+        d_rt2 = copy.deepcopy(dash_disk)
+        d_rt2["environment_pin"]["tool_digests"]["runtime_id"] = "c" * 64
+        blk_live_rt = _expect_value_error(
+            lambda: verify_dashboard_environment_pin_identities(r_rt, d_rt2, REPO_ROOT),
+            "ENVIRONMENT_PIN_IDENTITY_MISMATCH",
+        )
+
+        d_ck = copy.deepcopy(dash_disk)
+        d_ck["environment_pin"]["tool_digests"]["core_kernel_id"] = "d" * 64
+        blk_pin_ck = _expect_value_error(
+            lambda: verify_dashboard_environment_pin_identities(res_disk, d_ck, REPO_ROOT),
+            "ENVIRONMENT_PIN_IDENTITY_MISMATCH",
+        )
+
+        blk_live_ck = True
+        if (REPO_ROOT / "target" / "release" / "wrela-admit").is_file():
+            r_ck = copy.deepcopy(res_disk)
+            r_ck["tcb_identities"]["core_kernel_id"] = "e" * 64
+            d_ck2 = copy.deepcopy(dash_disk)
+            d_ck2["environment_pin"]["tool_digests"]["core_kernel_id"] = "e" * 64
+            blk_live_ck = _expect_value_error(
+                lambda: verify_dashboard_environment_pin_identities(r_ck, d_ck2, REPO_ROOT),
+                "ENVIRONMENT_PIN_IDENTITY_MISMATCH",
+            )
+
+        record(
+            "st_19_dashboard_controls_continuation_provenance_and_tool_pin_bypasses_blocked",
+            blk_ctrl_weak
+            and blk_ctrl_ren
+            and blk_ctrl_const
+            and blk_cont_tamper
+            and blk_src_prov
+            and blk_pin_rt
+            and blk_live_rt
+            and blk_pin_ck
+            and blk_live_ck,
+            f"ctrl_weak={blk_ctrl_weak}, ctrl_ren={blk_ctrl_ren}, ctrl_const={blk_ctrl_const}, "
+            f"cont_tamper={blk_cont_tamper}, src_prov={blk_src_prov}, pin_rt={blk_pin_rt}, "
+            f"live_rt={blk_live_rt}, pin_ck={blk_pin_ck}, live_ck={blk_live_ck}",
+        )
+
+    # ST-20: Exact rational break-even boundary (D=737, gross=1474, h_measured=12 -> 6) & zero drift across all 35 horizon rows (Issue 4)
+    g1_boundary = copy.deepcopy(g1)
+    g1_boundary["attempts"] = [
+        {
+            "candidate_name": "exact_boundary_probe",
+            "program_id": m1_p["program_id"],
+            "status": "shortlisted_calibration_winner_candidate",
+            "rejection_code": None,
+            "diagnostic": "exact boundary probe D=737",
+            "cost_units_charged": 137,
+            "calibration_coverage": 1.0,
+            "calibration_total_units": 125,
+        }
+    ]
+    g1_boundary["attempts_total"] = 1
+    g1_boundary["failed_attempts_count"] = 0
+    g1_boundary["qualification_eval"]["parent_total_units"] = 300
+    g1_boundary["qualification_eval"]["candidate_total_units"] = 300
+    g1_boundary["cost_ledger"] = {
+        "discovery_and_failed_attempts_units": 137,
+        "qualification_units": 600,
+        "total_stage_cost_units": 737,
+        "sum_of_attempt_costs_units": 137,
+    }
+    proto_boundary = copy.deepcopy(protocol)
+    proto_boundary["resource_ledger"]["horizon_sweep_tasks"] = [5, 6, 7, 12]
+    be_boundary_cont = compute_matched_continuation_and_three_outcomes(
+        arm_name="M1_exact_boundary_737_1474_12",
+        incumbent_eval=m0_ho,
+        successor_eval=m1_ho,
+        discovery_stages=[g1_boundary],
+        structural_diff=g1["structural_ast_diff"],
+        is_mechanical_only=False,
+        mechanical_overhead_units=0,
+        protocol=proto_boundary,
+        incumbent_program=m0_p,
+        successor_program=m1_p,
+    )
+    b_curve = {row["horizon_tasks"]: row for row in be_boundary_cont["matched_continuation_horizon_curve"]}
+    boundary_ok = (
+        be_boundary_cont["paired_held_out_stats"]["gross_savings_units"] == 1474
+        and be_boundary_cont["cost_accounting"]["measured_horizon_tasks"] == 12
+        and be_boundary_cont["cost_accounting"]["cumulative_discovery_and_qual_units"] == 737
+        and be_boundary_cont["breakeven_analysis"]["breakeven_tasks"] == 6
+        and be_boundary_cont["breakeven_analysis"]["losing_range_tasks"] == [1, 5]
+        and b_curve[5]["net_savings_units"] < 0.0
+        and b_curve[6]["net_savings_units"] == 0.0
+        and b_curve[7]["net_savings_units"] > 0.0
+        and b_curve[12]["incumbent_continuation_cost_units"] == float(m0_ho["total_compute_units"])
+        and b_curve[12]["net_savings_units"] == float(1474 - 737)
+    )
+
+    zero_drift_rows = 0
+    zero_drift_ok = True
+    if res_disk is not None:
+        m0_tot_disk = int(res_disk["held_out_evaluations"]["M0"]["total_compute_units"])
+        h_disk = int(res_disk["held_out_evaluations"]["M0"]["task_count"])
+        for arm_name, arm_d in res_disk["continuation_analysis"].items():
+            suc_tot_disk = int(res_disk["held_out_evaluations"][arm_name]["total_compute_units"])
+            d_disk = int(arm_d["cost_accounting"]["cumulative_discovery_and_qual_units"])
+            for row in arm_d["matched_continuation_horizon_curve"]:
+                h_i = int(row["horizon_tasks"])
+                exp_inc = round6(float(Fraction(h_i * m0_tot_disk, h_disk)))
+                exp_suc = round6(float(Fraction(d_disk) + Fraction(h_i * suc_tot_disk, h_disk)))
+                exp_net = round6(float(Fraction(h_i * m0_tot_disk, h_disk) - (Fraction(d_disk) + Fraction(h_i * suc_tot_disk, h_disk))))
+                if (
+                    row["incumbent_continuation_cost_units"] != exp_inc
+                    or row["successor_total_cost_with_discovery_units"] != exp_suc
+                    or row["net_savings_units"] != exp_net
+                ):
+                    zero_drift_ok = False
+                zero_drift_rows += 1
+        zero_drift_ok = zero_drift_ok and (zero_drift_rows == 35)
+
+    record(
+        "st_20_exact_fraction_breakeven_boundary_and_zero_drift_horizon_curve",
+        boundary_ok and zero_drift_ok,
+        f"exact boundary D=737, gross=1474, h=12 -> breakeven={be_boundary_cont['breakeven_analysis']['breakeven_tasks']} "
+        f"(net@6={b_curve[6]['net_savings_units']}); disk_horizon_rows_checked={zero_drift_rows}, zero_drift={zero_drift_ok}",
+    )
 
     return 0, {
         "ok": True,
