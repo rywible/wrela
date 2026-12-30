@@ -11,4 +11,5 @@ pub mod intent;
 pub mod policy;
 pub mod procgen;
 pub mod scratch;
+pub mod search;
 pub mod zstd_codec;
