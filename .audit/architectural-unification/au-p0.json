@@ -6,9 +6,9 @@
   "owner": "independent_measurement_team",
   "status": "passed",
   "base_sha": "52c7a7f50f649f5c0d14885a38a7007f2fadaba1985f557731df63930f36ae03",
-  "candidate_sha": "52c7a7f50f649f5c0d14885a38a7007f2fadaba1985f557731df63930f36ae03",
+  "candidate_sha": "ab9d139cd5b0695c1c20150812441fd7755a5e93345ee8a128bfdffc72d5bfc2",
   "branch": "t3/au-p0-longitudinal-computational",
-  "timestamp_utc": "2026-12-30T02:21:06Z",
+  "timestamp_utc": "2026-12-30T02:37:26Z",
   "depends_on": [
     "AU-00"
   ],
@@ -33,7 +33,7 @@
     {
       "name": "au_dashboard_script",
       "path": "scripts/au_dashboard.py",
-      "sha256": "98530d6ed664e0945b4b33f67b6632d99c0f7076af76c6bb8d42c17f51f994da"
+      "sha256": "32c2452e329c732116aed4aca05209e6abe166c792aa78fc0cdeb7388d381ac3"
     },
     {
       "name": "dashboard_schema",
@@ -63,7 +63,7 @@
     {
       "name": "frag_g4_calibration_au00",
       "path": "docs/unification/dashboard/fragments/frag_g4_calibration_au00.json",
-      "sha256": "d8ced333181d53b67dfd73ad633588ccc8120638e99bb6f644adf42a03251d50"
+      "sha256": "ba36672a2afd48d7cdd5d5490fb4522819064337078ea20f72ec60686a35493d"
     },
     {
       "name": "frag_g4_complexity_au00",
@@ -83,7 +83,7 @@
     {
       "name": "snapshot_gen0_g4",
       "path": "docs/unification/dashboard/snapshot_gen0_g4.json",
-      "sha256": "4386768ebfd99304ae8a1422fff5d1d70fcee4ad2c502c2fa42ab69681df36ac"
+      "sha256": "d0fe840595d2e0e22efc294cb46bedbd8d50bd4504c7c39b250bd1a3d8ea95ae"
     },
     {
       "name": "snapshot_gen0_f0",
@@ -93,37 +93,37 @@
     {
       "name": "dashboard_markdown",
       "path": "docs/unification/dashboard/DASHBOARD.md",
-      "sha256": "6866ced2010c7e10cb58eb485b58f995dcb95f1ab0f47fa2a3776c41ef579a3d"
+      "sha256": "f79a7f9d4ead1e6c54494b5da19e79e9f17d3f3fcd10eb82c7db304ecbf19939"
     }
   ],
   "vector_digests": {
-    "au_dashboard_script": "98530d6ed664e0945b4b33f67b6632d99c0f7076af76c6bb8d42c17f51f994da",
+    "au_dashboard_script": "32c2452e329c732116aed4aca05209e6abe166c792aa78fc0cdeb7388d381ac3",
     "dashboard_schema": "10ab7e9c1629e33a870b1a29f699aea999aa8cce3a1fa282d4d8bba80172411f",
     "corrections_ledger": "911961e42f95e4fd080295371890152f7e2556e3d6c941f14f1aadee95c745b7",
     "panel_g4_au00_calibration_v1": "cf880bec2856e3e2440bd033a414c930eb69ed06680a3dde21cdb96bfc7b8a7a",
     "panel_f0_fresh_calibration_v1": "a905ccd7be0f126d01f0f1bef76299b55661b940900d5060c4d9848fe56daf73",
     "panel_shared_anchor_v1": "6e2b7669c8df4b805b14d009ee325a56795ba3fdfeab67189a1c02ef3179ba1c",
-    "frag_g4_calibration_au00": "d8ced333181d53b67dfd73ad633588ccc8120638e99bb6f644adf42a03251d50",
+    "frag_g4_calibration_au00": "ba36672a2afd48d7cdd5d5490fb4522819064337078ea20f72ec60686a35493d",
     "frag_g4_complexity_au00": "a12698498cb2ce5cadb96ca24ef50cda88371cb59a26f18b102c4ad0bbe494f0",
     "frag_f0_historical_probe": "747eb1c7fae38bd6bbdf952bdc86c76cfd1c1ea2d44b5600232392db2a2d8fde",
     "frag_f0_complexity_live": "7d9d9fdf820b810c0f6cc8ea2c5bcbaec224710710907f78749ae20b2158885b",
-    "snapshot_gen0_g4": "4386768ebfd99304ae8a1422fff5d1d70fcee4ad2c502c2fa42ab69681df36ac",
+    "snapshot_gen0_g4": "d0fe840595d2e0e22efc294cb46bedbd8d50bd4504c7c39b250bd1a3d8ea95ae",
     "snapshot_gen0_f0": "a3605f28803e199e6bcc5050821671434143fa2eb3282cffc45e0228a58467ba",
-    "dashboard_markdown": "6866ced2010c7e10cb58eb485b58f995dcb95f1ab0f47fa2a3776c41ef579a3d"
+    "dashboard_markdown": "f79a7f9d4ead1e6c54494b5da19e79e9f17d3f3fcd10eb82c7db304ecbf19939"
   },
   "positive_fixtures": [
     {
       "id": "au_p0_generate_two_snapshots_from_raw_fragments",
       "command": "python3 scripts/au_dashboard.py --generate --json",
       "expected": "snapshot_gen0_g4.json, snapshot_gen0_f0.json, and DASHBOARD.md rebuilt deterministically from immutable fragments",
-      "observed": "g4=0ed36191d510b671..., f0=8061f06d4a472320..., available=4, unavailable=6 (blocks_f5=false)",
+      "observed": "g4=da875c4f86c272e3..., f0=8061f06d4a472320..., available=4, unavailable=6 (blocks_f5=false)",
       "passed": true
     },
     {
       "id": "au_p0_independent_reconciliation_both_snapshots",
       "command": "python3 scripts/au_dashboard.py --reconcile --json",
       "expected": "0 discrepancies across independent pure-Python recomputation of both snapshots",
-      "observed": "g4: 101 fields / 0 diffs; f0: 94 fields / 0 diffs",
+      "observed": "g4: 337 fields / 0 diffs; f0: 253 fields / 0 diffs",
       "passed": true
     },
     {
@@ -137,7 +137,7 @@
       "id": "au_p0_all_10_measures_and_5_anomaly_detectors_self_test",
       "command": "python3 scripts/au_dashboard.py --self-test --json",
       "expected": "all self-test checks pass (all 10 measures, unavailable semantics, append-only corrections, all 5 anomaly detectors)",
-      "observed": "passed=17/17",
+      "observed": "passed=27/27",
       "passed": true
     },
     {
@@ -178,6 +178,20 @@
       "diagnostic": "Task 't3' claims already-solved behavior_id=2222222222222222... as a new/fresh solve."
     },
     {
+      "id": "neg_cross_fragment_duplicated_solve_behavior_target",
+      "expected_first_rejection_boundary": "dashboard_snapshot_builder:DUPLICATED_SOLVE",
+      "observed_first_rejection_boundary": "dashboard_snapshot_builder:DUPLICATED_SOLVE",
+      "rejected": true,
+      "diagnostic": "Cross-fragment duplicated solve for behavior_id=7777777777777777... on target=rv64im in snapshot 'st_snap_cf_bt': (st_cf_a:cf_a1) and (st_cf_b:cf_b1)."
+    },
+    {
+      "id": "neg_cross_fragment_duplicated_solve_task_id",
+      "expected_first_rejection_boundary": "dashboard_snapshot_builder:DUPLICATED_SOLVE",
+      "observed_first_rejection_boundary": "dashboard_snapshot_builder:DUPLICATED_SOLVE",
+      "rejected": true,
+      "diagnostic": "Cross-fragment duplicate task_id 'cf_a1' in snapshot 'st_snap_cf_tid' across fragments 'st_cf_a' and 'st_cf_c'."
+    },
+    {
       "id": "neg_omitted_timeout_dropped_row",
       "expected_first_rejection_boundary": "dashboard_fragment_validator:OMITTED_TIMEOUT",
       "observed_first_rejection_boundary": "dashboard_fragment_validator:OMITTED_TIMEOUT",
@@ -192,6 +206,34 @@
       "diagnostic": "Fragment 'st_tasks_full' claims median_reached=true despite censored survival median being unreached (2/5 admitted)."
     },
     {
+      "id": "neg_task_role_reclassification_rejected",
+      "expected_first_rejection_boundary": "dashboard_fragment_validator:OMITTED_TIMEOUT",
+      "observed_first_rejection_boundary": "dashboard_fragment_validator:OMITTED_TIMEOUT",
+      "rejected": true,
+      "diagnostic": "Task 't4' in fragment 'st_tasks_full' reclassified task_role from pinned manifest 'positive' to 'negative_control' (denominator manipulation / omitted timeout)."
+    },
+    {
+      "id": "neg_unknown_panel_manifest_rejected",
+      "expected_first_rejection_boundary": "dashboard_fragment_validator:UNKNOWN_PANEL_MANIFEST",
+      "observed_first_rejection_boundary": "dashboard_fragment_validator:UNKNOWN_PANEL_MANIFEST",
+      "rejected": true,
+      "diagnostic": "Fragment 'st_tasks_full' references unregistered panel_id='panel_rogue_unregistered_v99'; fail-closed against unknown panel manifests."
+    },
+    {
+      "id": "neg_panel_behavior_id_drift_rejected",
+      "expected_first_rejection_boundary": "dashboard_fragment_validator:PANEL_MANIFEST_MISMATCH",
+      "observed_first_rejection_boundary": "dashboard_fragment_validator:PANEL_MANIFEST_MISMATCH",
+      "rejected": true,
+      "diagnostic": "Task 't1' in fragment 'st_tasks_full' behavior_id drift vs panel 'panel_st_full_5': expected='1111111111111111111111111111111111111111111111111111111111111111', observed='ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff'"
+    },
+    {
+      "id": "neg_panel_target_drift_rejected",
+      "expected_first_rejection_boundary": "dashboard_fragment_validator:PANEL_MANIFEST_MISMATCH",
+      "observed_first_rejection_boundary": "dashboard_fragment_validator:PANEL_MANIFEST_MISMATCH",
+      "rejected": true,
+      "diagnostic": "Task 't3' in fragment 'st_tasks_full' target drift vs panel 'panel_st_full_5': expected='rv64im', observed='wasm_int'"
+    },
+    {
       "id": "neg_changed_denominator_rate_splice_blocked",
       "expected_first_rejection_boundary": "dashboard_comparator:CHANGED_DENOMINATOR",
       "observed_first_rejection_boundary": "dashboard_comparator:CHANGED_DENOMINATOR",
@@ -203,7 +245,7 @@
       "expected_first_rejection_boundary": "dashboard_comparator:INCOMPARABLE_HARDWARE",
       "observed_first_rejection_boundary": "dashboard_comparator:INCOMPARABLE_HARDWARE",
       "rejected": true,
-      "diagnostic": "Blocked series splicing between m7i.8xlarge (vcpu_hours) and g5.4xlarge (gpu_hours); zero implicit CPU/GPU conversion."
+      "diagnostic": "Blocked series splicing across mismatched host/RAM/GPU/comparator configurations (m7i.8xlarge vs g5.4xlarge, 123.8 vs 64.0 GiB RAM, 6/6 vs 3/6 quorum, sandboxed true vs false); zero implicit CPU/GPU conversion."
     },
     {
       "id": "neg_regression_alongside_gain_no_composite_collapse",
@@ -243,40 +285,40 @@
   ],
   "commands": [
     {
-      "command": "/usr/bin/python3 scripts/au_dashboard.py --generate --json",
+      "command": "python3 scripts/au_dashboard.py --generate --json",
       "exit_code": 0,
-      "wall_seconds": 0.085,
-      "peak_rss_mib": 31.88
+      "wall_seconds": 0.117,
+      "peak_rss_mib": 33.61
     },
     {
-      "command": "/usr/bin/python3 scripts/au_dashboard.py --reconcile --json",
+      "command": "python3 scripts/au_dashboard.py --reconcile --json",
       "exit_code": 0,
-      "wall_seconds": 0.078,
-      "peak_rss_mib": 31.82
+      "wall_seconds": 0.104,
+      "peak_rss_mib": 33.45
     },
     {
-      "command": "/usr/bin/python3 scripts/au_dashboard.py --self-test --json",
+      "command": "python3 scripts/au_dashboard.py --self-test --json",
       "exit_code": 0,
-      "wall_seconds": 0.086,
-      "peak_rss_mib": 32.03
+      "wall_seconds": 0.13,
+      "peak_rss_mib": 33.85
     },
     {
-      "command": "/usr/bin/python3 scripts/check_tcb_boundaries.py --strict",
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
       "exit_code": 0,
-      "wall_seconds": 2.398,
-      "peak_rss_mib": 90.15
+      "wall_seconds": 2.958,
+      "peak_rss_mib": 86.65
     },
     {
-      "command": "/usr/bin/python3 scripts/check_tcb_boundaries.py --self-test",
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
       "exit_code": 0,
-      "wall_seconds": 1.868,
-      "peak_rss_mib": 38.25
+      "wall_seconds": 2.58,
+      "peak_rss_mib": 35.75
     },
     {
-      "command": "/usr/bin/python3 scripts/au_complexity_ledger.py --check --package AU-P0 --json",
+      "command": "python3 scripts/au_complexity_ledger.py --check --package AU-P0 --json",
       "exit_code": 0,
-      "wall_seconds": 1.645,
-      "peak_rss_mib": 31.39
+      "wall_seconds": 2.074,
+      "peak_rss_mib": 31.36
     }
   ],
   "proof_scope": {
@@ -303,34 +345,34 @@
   },
   "resource_samples": [
     {
-      "command": "/usr/bin/python3 scripts/au_dashboard.py --generate --json",
-      "wall_seconds": 0.085,
-      "peak_rss_mib": 31.88
+      "command": "python3 scripts/au_dashboard.py --generate --json",
+      "wall_seconds": 0.117,
+      "peak_rss_mib": 33.61
     },
     {
-      "command": "/usr/bin/python3 scripts/au_dashboard.py --reconcile --json",
-      "wall_seconds": 0.078,
-      "peak_rss_mib": 31.82
+      "command": "python3 scripts/au_dashboard.py --reconcile --json",
+      "wall_seconds": 0.104,
+      "peak_rss_mib": 33.45
     },
     {
-      "command": "/usr/bin/python3 scripts/au_dashboard.py --self-test --json",
-      "wall_seconds": 0.086,
-      "peak_rss_mib": 32.03
+      "command": "python3 scripts/au_dashboard.py --self-test --json",
+      "wall_seconds": 0.13,
+      "peak_rss_mib": 33.85
     },
     {
-      "command": "/usr/bin/python3 scripts/check_tcb_boundaries.py --strict",
-      "wall_seconds": 2.398,
-      "peak_rss_mib": 90.15
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "wall_seconds": 2.958,
+      "peak_rss_mib": 86.65
     },
     {
-      "command": "/usr/bin/python3 scripts/check_tcb_boundaries.py --self-test",
-      "wall_seconds": 1.868,
-      "peak_rss_mib": 38.25
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "wall_seconds": 2.58,
+      "peak_rss_mib": 35.75
     },
     {
-      "command": "/usr/bin/python3 scripts/au_complexity_ledger.py --check --package AU-P0 --json",
-      "wall_seconds": 1.645,
-      "peak_rss_mib": 31.39
+      "command": "python3 scripts/au_complexity_ledger.py --check --package AU-P0 --json",
+      "wall_seconds": 2.074,
+      "peak_rss_mib": 31.36
     }
   ],
   "unresolved_assumptions": [
@@ -339,10 +381,10 @@
     "G4 CLI `wrela run` supports canonical pure and transition specs (not canonical birel), so add1_codec is recorded as 6/6 sandboxed admitted and honestly excluded from the admitted-and-executed behavior denominator."
   ],
   "host_context": {
-    "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
-    "vcpus": 32,
-    "ram_gib": 123.8,
-    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "vm_class": "pop-os (83CR)",
+    "vcpus": 12,
+    "ram_gib": 13.5,
+    "os": "Linux 7.1.5-76070105-generic (x86_64)",
     "lean_toolchain": "leanprover/lean4:v4.37.1",
     "cache_state": "warm_olean_clean_temp_cas"
   }
