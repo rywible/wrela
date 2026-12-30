@@ -1,0 +1,433 @@
+{
+  "schema_version": "wrela.au.handoff_h1_cuts.v1",
+  "package_id": "AU-H1",
+  "description": "Live cut enumeration for funded booking, idempotent worker, 5-tick lease, secret auction, and adversarial fail-closed rejections.",
+  "secret_canaries_u64": [
+    16045690984503098046,
+    6840335469083344623
+  ],
+  "services": {
+    "funded_booking": {
+      "spec_ref": "specs/machines/funded_ledger.wrela",
+      "policy": {
+        "known_schema_digests": [
+          "0e703d429adda273f5f0f504fc63742ddfc28aaa55bb01eaa8d3467bc0bc4118"
+        ],
+        "required_obligation_kinds": [
+          "pending_outbox",
+          "dedup_cursor"
+        ],
+        "min_owner_epoch": 1,
+        "allow_pending_drain": true,
+        "max_drain_steps": 4,
+        "min_remaining_deadline_ticks": 1
+      },
+      "cuts": [
+        {
+          "id": "booking_quiescent_clean",
+          "expected_status": "eligible",
+          "public_snapshot_note": "bal0=750,bal1=1250,bal2=1000,bal3=1000",
+          "descriptor": {
+            "format": "wrela.handoff.cut.v1",
+            "old_realization": "a88107ad1c987667140ad3ce6cbd1cc96fdb606aae375846f9ed3d9ec0900364",
+            "new_realization": "88798aaf0eac9906fa36f769b160445a2ca8beb19efde5f0c04f37f8e0070bc0",
+            "old_root": "42955b1a8f52835cc8661c6788a056dfe72f7aa0ec2a074836b8cbcdc65f0444",
+            "new_root": "dcef5799fa0c5519a6331a0d64cdbaba233ac27018a326efa49cd942d12f7aaf",
+            "cut_class": "quiescent",
+            "transfer_mode": "canonical",
+            "schema_digest": "0e703d429adda273f5f0f504fc63742ddfc28aaa55bb01eaa8d3467bc0bc4118",
+            "public_snapshot_digest": "7c9c38de2c89f0fc4fd04c751b2679bb0a69ff05d8d34ddf1abf46c3b1d3d4e5",
+            "owner_epoch": 1,
+            "owner_seq": 1,
+            "owner_fenced": true,
+            "pending_calls": 0,
+            "pending_outbox": 0,
+            "obligations_digest": "2804801178e7e75b6a9b1c1bfc46191ad694a5334769360876d36778c847783e",
+            "obligation_kinds": [
+              "dedup_cursor",
+              "pending_outbox"
+            ],
+            "remaining_deadline_ticks": null,
+            "clock_entropy_policy_digest": "00d9928b82576f1625bcaae921eae6c12a2765f994b4c32c9a81e0e9c97419f1",
+            "secret_blob_hash": null
+          }
+        },
+        {
+          "id": "booking_committed_pending_receipt",
+          "expected_status": "drain_required",
+          "expected_max_steps": 1,
+          "equal_public_snapshot_peer": "booking_quiescent_clean",
+          "public_snapshot_note": "bal0=750,bal1=1250,bal2=1000,bal3=1000 (IDENTICAL public snapshot, 1 pending receipt)",
+          "descriptor": {
+            "format": "wrela.handoff.cut.v1",
+            "old_realization": "a88107ad1c987667140ad3ce6cbd1cc96fdb606aae375846f9ed3d9ec0900364",
+            "new_realization": "88798aaf0eac9906fa36f769b160445a2ca8beb19efde5f0c04f37f8e0070bc0",
+            "old_root": "42955b1a8f52835cc8661c6788a056dfe72f7aa0ec2a074836b8cbcdc65f0444",
+            "new_root": "dcef5799fa0c5519a6331a0d64cdbaba233ac27018a326efa49cd942d12f7aaf",
+            "cut_class": "outstanding_effect",
+            "transfer_mode": "canonical",
+            "schema_digest": "0e703d429adda273f5f0f504fc63742ddfc28aaa55bb01eaa8d3467bc0bc4118",
+            "public_snapshot_digest": "7c9c38de2c89f0fc4fd04c751b2679bb0a69ff05d8d34ddf1abf46c3b1d3d4e5",
+            "owner_epoch": 1,
+            "owner_seq": 1,
+            "owner_fenced": true,
+            "pending_calls": 0,
+            "pending_outbox": 1,
+            "obligations_digest": "e7d968f0959f049a201d22c0d2f8f53ff86a40c997f019e1a677f86ebc9da36c",
+            "obligation_kinds": [
+              "dedup_cursor",
+              "pending_outbox"
+            ],
+            "remaining_deadline_ticks": null,
+            "clock_entropy_policy_digest": "00d9928b82576f1625bcaae921eae6c12a2765f994b4c32c9a81e0e9c97419f1",
+            "secret_blob_hash": null
+          }
+        }
+      ]
+    },
+    "idempotent_worker": {
+      "spec_ref": "specs/machines/rmq_pg_worker.wrela",
+      "policy": {
+        "known_schema_digests": [
+          "bb4b1b7e93e8bf82d27d4d2b89b901be02e15218ecbd3818fb48c10a056cba3b"
+        ],
+        "required_obligation_kinds": [
+          "pending_outbox",
+          "dedup_cursor"
+        ],
+        "min_owner_epoch": 1,
+        "allow_pending_drain": true,
+        "max_drain_steps": 2,
+        "min_remaining_deadline_ticks": 1
+      },
+      "cuts": [
+        {
+          "id": "worker_quiescent_clean",
+          "expected_status": "eligible",
+          "public_snapshot_note": "processed_mask=0x3,committed_count=2,has_pending_ack=0",
+          "descriptor": {
+            "format": "wrela.handoff.cut.v1",
+            "old_realization": "d998bae33447fd2f65f41e94dfd4114ff3da0c28166d1f561d11e2766b4f534a",
+            "new_realization": "b99d48877c39de47c40474517b3cea96ce43c92bb736577abb581f6cef9ac589",
+            "old_root": "98a029d8e07161e13dc6501e4c19d1064d1057eb3fd50cbc926c741f0621dbc2",
+            "new_root": "123e859338d93341acdb8081c10c7803694f891361de92fc967c237dedcc385a",
+            "cut_class": "quiescent",
+            "transfer_mode": "canonical",
+            "schema_digest": "bb4b1b7e93e8bf82d27d4d2b89b901be02e15218ecbd3818fb48c10a056cba3b",
+            "public_snapshot_digest": "ded69bec567214ed3e35eac24aabdf27d39fa2c661af73ae253a9cf150cf6971",
+            "owner_epoch": 1,
+            "owner_seq": 2,
+            "owner_fenced": true,
+            "pending_calls": 0,
+            "pending_outbox": 0,
+            "obligations_digest": "e695aadab7645fbb5caaaa82162a1c8c33f5743b99a8ab9ec23f4a6c5cf8f5c4",
+            "obligation_kinds": [
+              "dedup_cursor",
+              "pending_outbox"
+            ],
+            "remaining_deadline_ticks": null,
+            "clock_entropy_policy_digest": "00d9928b82576f1625bcaae921eae6c12a2765f994b4c32c9a81e0e9c97419f1",
+            "secret_blob_hash": null
+          }
+        },
+        {
+          "id": "worker_post_commit_pending_ack",
+          "expected_status": "drain_required",
+          "expected_max_steps": 1,
+          "equal_public_snapshot_peer": "worker_quiescent_clean",
+          "public_snapshot_note": "processed_mask=0x3,committed_count=2 (IDENTICAL committed view, 1 pending rmq_ack)",
+          "descriptor": {
+            "format": "wrela.handoff.cut.v1",
+            "old_realization": "d998bae33447fd2f65f41e94dfd4114ff3da0c28166d1f561d11e2766b4f534a",
+            "new_realization": "b99d48877c39de47c40474517b3cea96ce43c92bb736577abb581f6cef9ac589",
+            "old_root": "98a029d8e07161e13dc6501e4c19d1064d1057eb3fd50cbc926c741f0621dbc2",
+            "new_root": "123e859338d93341acdb8081c10c7803694f891361de92fc967c237dedcc385a",
+            "cut_class": "outstanding_effect",
+            "transfer_mode": "canonical",
+            "schema_digest": "bb4b1b7e93e8bf82d27d4d2b89b901be02e15218ecbd3818fb48c10a056cba3b",
+            "public_snapshot_digest": "ded69bec567214ed3e35eac24aabdf27d39fa2c661af73ae253a9cf150cf6971",
+            "owner_epoch": 1,
+            "owner_seq": 2,
+            "owner_fenced": true,
+            "pending_calls": 0,
+            "pending_outbox": 1,
+            "obligations_digest": "ae89517ac6421f48295b4da4a2ff1c6d16049bcd4f223ce19c40153409764b89",
+            "obligation_kinds": [
+              "dedup_cursor",
+              "pending_outbox"
+            ],
+            "remaining_deadline_ticks": null,
+            "clock_entropy_policy_digest": "00d9928b82576f1625bcaae921eae6c12a2765f994b4c32c9a81e0e9c97419f1",
+            "secret_blob_hash": null
+          }
+        }
+      ]
+    },
+    "lease_5tick": {
+      "spec_ref": "specs/machines/lease_timer.wrela",
+      "policy": {
+        "known_schema_digests": [
+          "91afb751c7c72d03df4eab203ac15d4dc7d41e2493faf2ed9bd99b855e65ca43"
+        ],
+        "required_obligation_kinds": [
+          "lease_deadline"
+        ],
+        "min_owner_epoch": 1,
+        "allow_pending_drain": false,
+        "max_drain_steps": 0,
+        "min_remaining_deadline_ticks": 1
+      },
+      "cuts": [
+        {
+          "id": "lease_tick_4_of_5_one_remaining",
+          "expected_status": "eligible",
+          "public_snapshot_note": "holder=7,lease_epoch=1,lease_expiry=5 (elapsed=4, remaining=1)",
+          "descriptor": {
+            "format": "wrela.handoff.cut.v1",
+            "old_realization": "8c2ad8ca5425597023bb1f775222323d2a8fcf231dadf75a36bc4bedaface89a",
+            "new_realization": "f7aa41247a9c9e9d25bde2d85adceb1bbdf5dbbaa72a6ebcd064bffec1f5d3f1",
+            "old_root": "4f16b0e6a7ab438f38f6b83ac93b61d813a8127997b7f4f58e91a72af6283b72",
+            "new_root": "1301eae268d91307c9f84dd4e312f74e3f37b393c7e238742fa333f4954a2187",
+            "cut_class": "lease_concurrent",
+            "transfer_mode": "canonical",
+            "schema_digest": "91afb751c7c72d03df4eab203ac15d4dc7d41e2493faf2ed9bd99b855e65ca43",
+            "public_snapshot_digest": "b02f5a4c15b31b22bb871ad16fc8c63742f6575910d92c9df6b2bc33b94cb9db",
+            "owner_epoch": 1,
+            "owner_seq": 4,
+            "owner_fenced": true,
+            "pending_calls": 0,
+            "pending_outbox": 0,
+            "obligations_digest": "115f2ae690533c520900454bda1ea9ca24e5ef75593a56ab98634e10aca8162f",
+            "obligation_kinds": [
+              "lease_deadline"
+            ],
+            "remaining_deadline_ticks": 1,
+            "clock_entropy_policy_digest": "00d9928b82576f1625bcaae921eae6c12a2765f994b4c32c9a81e0e9c97419f1",
+            "secret_blob_hash": null
+          }
+        },
+        {
+          "id": "lease_tick_5_of_5_zero_remaining",
+          "expected_status": "refused",
+          "expected_reason_substr": "deadline_exhausted",
+          "equal_public_snapshot_peer": "lease_tick_4_of_5_one_remaining",
+          "public_snapshot_note": "holder=7,lease_epoch=1,lease_expiry=5 (IDENTICAL public snapshot, elapsed=5, remaining=0)",
+          "descriptor": {
+            "format": "wrela.handoff.cut.v1",
+            "old_realization": "8c2ad8ca5425597023bb1f775222323d2a8fcf231dadf75a36bc4bedaface89a",
+            "new_realization": "f7aa41247a9c9e9d25bde2d85adceb1bbdf5dbbaa72a6ebcd064bffec1f5d3f1",
+            "old_root": "4f16b0e6a7ab438f38f6b83ac93b61d813a8127997b7f4f58e91a72af6283b72",
+            "new_root": "1301eae268d91307c9f84dd4e312f74e3f37b393c7e238742fa333f4954a2187",
+            "cut_class": "lease_concurrent",
+            "transfer_mode": "canonical",
+            "schema_digest": "91afb751c7c72d03df4eab203ac15d4dc7d41e2493faf2ed9bd99b855e65ca43",
+            "public_snapshot_digest": "b02f5a4c15b31b22bb871ad16fc8c63742f6575910d92c9df6b2bc33b94cb9db",
+            "owner_epoch": 1,
+            "owner_seq": 5,
+            "owner_fenced": true,
+            "pending_calls": 0,
+            "pending_outbox": 0,
+            "obligations_digest": "a142d886016f224dd41b6dac027a6393aec4bca3439e83f5791e9bbb42ef155a",
+            "obligation_kinds": [
+              "lease_deadline"
+            ],
+            "remaining_deadline_ticks": 0,
+            "clock_entropy_policy_digest": "00d9928b82576f1625bcaae921eae6c12a2765f994b4c32c9a81e0e9c97419f1",
+            "secret_blob_hash": null
+          }
+        }
+      ]
+    },
+    "secret_auction": {
+      "spec_ref": "specs/machines/secret_auction.wrela",
+      "policy": {
+        "known_schema_digests": [
+          "bb785e704042cbafb37521cada63f05ffa8ec39fa92dce1223055b38c3f221bd"
+        ],
+        "required_obligation_kinds": [
+          "secret_blob_hash"
+        ],
+        "min_owner_epoch": 1,
+        "allow_pending_drain": false,
+        "max_drain_steps": 0,
+        "min_remaining_deadline_ticks": 1
+      },
+      "cuts": [
+        {
+          "id": "auction_opaque_secret_hash_only",
+          "expected_status": "eligible",
+          "public_snapshot_note": "status=1,winner_id=0,clearing_price=0,bid_count=2 (opaque secret hash only)",
+          "descriptor": {
+            "format": "wrela.handoff.cut.v1",
+            "old_realization": "8bf53a3eb8a5d0eb07d888712dfbd5cc79e6a2c6334fee25bd8cfe61799ce7f1",
+            "new_realization": "1ad0286eae3343afbcd9993ced3a64024af5487fc0525c83401a41b5cc748edd",
+            "old_root": "6034f21bc8cf9dcdc20deb1b3e1597df53a718bf12d0b86e28883e1acc55768e",
+            "new_root": "ade51162d66d1beb15ca497645173fa57a5cdc4ec272b0b107012550487d3c0b",
+            "cut_class": "probabilistic_secret",
+            "transfer_mode": "canonical",
+            "schema_digest": "bb785e704042cbafb37521cada63f05ffa8ec39fa92dce1223055b38c3f221bd",
+            "public_snapshot_digest": "9f804bfb42683c263c3b37f930f2485dfe6e8857f8ab20ad1f62a99207f34532",
+            "owner_epoch": 1,
+            "owner_seq": 2,
+            "owner_fenced": true,
+            "pending_calls": 0,
+            "pending_outbox": 0,
+            "obligations_digest": "6e29f37644e7fe564aae89900b4aee58eb4c6d9df54197b8765190643baf716a",
+            "obligation_kinds": [
+              "secret_blob_hash"
+            ],
+            "remaining_deadline_ticks": null,
+            "clock_entropy_policy_digest": "f0cc154dffab647c89fb0982aedcab22dd3894b88c3fbba9c107172453a01ea9",
+            "secret_blob_hash": "5b0efbfc0846909793bc4b58bfef4c54945ce006733b07d766b14884c12c8392"
+          }
+        }
+      ]
+    }
+  },
+  "negative_cuts": [
+    {
+      "id": "neg_missing_required_obligation",
+      "service": "funded_booking",
+      "expected_reason_substr": "missing_required_obligation",
+      "descriptor": {
+        "format": "wrela.handoff.cut.v1",
+        "old_realization": "a88107ad1c987667140ad3ce6cbd1cc96fdb606aae375846f9ed3d9ec0900364",
+        "new_realization": "88798aaf0eac9906fa36f769b160445a2ca8beb19efde5f0c04f37f8e0070bc0",
+        "old_root": "42955b1a8f52835cc8661c6788a056dfe72f7aa0ec2a074836b8cbcdc65f0444",
+        "new_root": "dcef5799fa0c5519a6331a0d64cdbaba233ac27018a326efa49cd942d12f7aaf",
+        "cut_class": "quiescent",
+        "transfer_mode": "canonical",
+        "schema_digest": "0e703d429adda273f5f0f504fc63742ddfc28aaa55bb01eaa8d3467bc0bc4118",
+        "public_snapshot_digest": "7c9c38de2c89f0fc4fd04c751b2679bb0a69ff05d8d34ddf1abf46c3b1d3d4e5",
+        "owner_epoch": 1,
+        "owner_seq": 1,
+        "owner_fenced": true,
+        "pending_calls": 0,
+        "pending_outbox": 0,
+        "obligations_digest": "33ec5073ddcee3c651a6a6580877668294674bebd7e5f410127974736942169d",
+        "obligation_kinds": [
+          "dedup_cursor"
+        ],
+        "remaining_deadline_ticks": null,
+        "clock_entropy_policy_digest": "00d9928b82576f1625bcaae921eae6c12a2765f994b4c32c9a81e0e9c97419f1",
+        "secret_blob_hash": null
+      }
+    },
+    {
+      "id": "neg_unknown_unregistered_schema",
+      "service": "funded_booking",
+      "expected_reason_substr": "unknown_schema",
+      "descriptor": {
+        "format": "wrela.handoff.cut.v1",
+        "old_realization": "a88107ad1c987667140ad3ce6cbd1cc96fdb606aae375846f9ed3d9ec0900364",
+        "new_realization": "88798aaf0eac9906fa36f769b160445a2ca8beb19efde5f0c04f37f8e0070bc0",
+        "old_root": "42955b1a8f52835cc8661c6788a056dfe72f7aa0ec2a074836b8cbcdc65f0444",
+        "new_root": "dcef5799fa0c5519a6331a0d64cdbaba233ac27018a326efa49cd942d12f7aaf",
+        "cut_class": "quiescent",
+        "transfer_mode": "canonical",
+        "schema_digest": "4a6a7afcdac54f301f16602a9a824d1fed12df8bf01679679003f1da0f59773a",
+        "public_snapshot_digest": "7c9c38de2c89f0fc4fd04c751b2679bb0a69ff05d8d34ddf1abf46c3b1d3d4e5",
+        "owner_epoch": 1,
+        "owner_seq": 1,
+        "owner_fenced": true,
+        "pending_calls": 0,
+        "pending_outbox": 0,
+        "obligations_digest": "2804801178e7e75b6a9b1c1bfc46191ad694a5334769360876d36778c847783e",
+        "obligation_kinds": [
+          "dedup_cursor",
+          "pending_outbox"
+        ],
+        "remaining_deadline_ticks": null,
+        "clock_entropy_policy_digest": "00d9928b82576f1625bcaae921eae6c12a2765f994b4c32c9a81e0e9c97419f1",
+        "secret_blob_hash": null
+      }
+    },
+    {
+      "id": "neg_distributed_cut_unsupported",
+      "service": "funded_booking",
+      "expected_reason_substr": "unsupported_cut_class",
+      "descriptor": {
+        "format": "wrela.handoff.cut.v1",
+        "old_realization": "a88107ad1c987667140ad3ce6cbd1cc96fdb606aae375846f9ed3d9ec0900364",
+        "new_realization": "88798aaf0eac9906fa36f769b160445a2ca8beb19efde5f0c04f37f8e0070bc0",
+        "old_root": "42955b1a8f52835cc8661c6788a056dfe72f7aa0ec2a074836b8cbcdc65f0444",
+        "new_root": "dcef5799fa0c5519a6331a0d64cdbaba233ac27018a326efa49cd942d12f7aaf",
+        "cut_class": "distributed",
+        "transfer_mode": "canonical",
+        "schema_digest": "0e703d429adda273f5f0f504fc63742ddfc28aaa55bb01eaa8d3467bc0bc4118",
+        "public_snapshot_digest": "7c9c38de2c89f0fc4fd04c751b2679bb0a69ff05d8d34ddf1abf46c3b1d3d4e5",
+        "owner_epoch": 1,
+        "owner_seq": 1,
+        "owner_fenced": true,
+        "pending_calls": 0,
+        "pending_outbox": 0,
+        "obligations_digest": "2804801178e7e75b6a9b1c1bfc46191ad694a5334769360876d36778c847783e",
+        "obligation_kinds": [
+          "dedup_cursor",
+          "pending_outbox"
+        ],
+        "remaining_deadline_ticks": null,
+        "clock_entropy_policy_digest": "00d9928b82576f1625bcaae921eae6c12a2765f994b4c32c9a81e0e9c97419f1",
+        "secret_blob_hash": null
+      }
+    },
+    {
+      "id": "neg_repr_changing_code_only_unsupported",
+      "service": "idempotent_worker",
+      "expected_reason_substr": "unsupported_cut_class",
+      "descriptor": {
+        "format": "wrela.handoff.cut.v1",
+        "old_realization": "d998bae33447fd2f65f41e94dfd4114ff3da0c28166d1f561d11e2766b4f534a",
+        "new_realization": "b99d48877c39de47c40474517b3cea96ce43c92bb736577abb581f6cef9ac589",
+        "old_root": "98a029d8e07161e13dc6501e4c19d1064d1057eb3fd50cbc926c741f0621dbc2",
+        "new_root": "123e859338d93341acdb8081c10c7803694f891361de92fc967c237dedcc385a",
+        "cut_class": "repr_changing",
+        "transfer_mode": "code_only",
+        "schema_digest": "bb4b1b7e93e8bf82d27d4d2b89b901be02e15218ecbd3818fb48c10a056cba3b",
+        "public_snapshot_digest": "ded69bec567214ed3e35eac24aabdf27d39fa2c661af73ae253a9cf150cf6971",
+        "owner_epoch": 1,
+        "owner_seq": 2,
+        "owner_fenced": true,
+        "pending_calls": 0,
+        "pending_outbox": 0,
+        "obligations_digest": "e695aadab7645fbb5caaaa82162a1c8c33f5743b99a8ab9ec23f4a6c5cf8f5c4",
+        "obligation_kinds": [
+          "dedup_cursor",
+          "pending_outbox"
+        ],
+        "remaining_deadline_ticks": null,
+        "clock_entropy_policy_digest": "00d9928b82576f1625bcaae921eae6c12a2765f994b4c32c9a81e0e9c97419f1",
+        "secret_blob_hash": null
+      }
+    },
+    {
+      "id": "neg_unfenced_owner",
+      "service": "funded_booking",
+      "expected_reason_substr": "unfenced_owner",
+      "descriptor": {
+        "format": "wrela.handoff.cut.v1",
+        "old_realization": "a88107ad1c987667140ad3ce6cbd1cc96fdb606aae375846f9ed3d9ec0900364",
+        "new_realization": "88798aaf0eac9906fa36f769b160445a2ca8beb19efde5f0c04f37f8e0070bc0",
+        "old_root": "42955b1a8f52835cc8661c6788a056dfe72f7aa0ec2a074836b8cbcdc65f0444",
+        "new_root": "dcef5799fa0c5519a6331a0d64cdbaba233ac27018a326efa49cd942d12f7aaf",
+        "cut_class": "quiescent",
+        "transfer_mode": "canonical",
+        "schema_digest": "0e703d429adda273f5f0f504fc63742ddfc28aaa55bb01eaa8d3467bc0bc4118",
+        "public_snapshot_digest": "7c9c38de2c89f0fc4fd04c751b2679bb0a69ff05d8d34ddf1abf46c3b1d3d4e5",
+        "owner_epoch": 1,
+        "owner_seq": 1,
+        "owner_fenced": false,
+        "pending_calls": 0,
+        "pending_outbox": 0,
+        "obligations_digest": "2804801178e7e75b6a9b1c1bfc46191ad694a5334769360876d36778c847783e",
+        "obligation_kinds": [
+          "dedup_cursor",
+          "pending_outbox"
+        ],
+        "remaining_deadline_ticks": null,
+        "clock_entropy_policy_digest": "00d9928b82576f1625bcaae921eae6c12a2765f994b4c32c9a81e0e9c97419f1",
+        "secret_blob_hash": null
+      }
+    }
+  ]
+}

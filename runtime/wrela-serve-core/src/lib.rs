@@ -5,6 +5,7 @@
 
 pub mod checkpoint;
 pub mod clock;
+pub mod handoff;
 pub mod outbox;
 pub mod parallel;
 pub mod resident;
