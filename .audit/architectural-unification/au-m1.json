@@ -1,0 +1,268 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-M1",
+  "gate": null,
+  "track": "M",
+  "owner": "mining_supervisor_owner",
+  "status": "passed",
+  "base_sha": "90b5779c13b868622528e6f0667eafa52e37806272531147da1af3b2f0f353d9",
+  "candidate_sha": "bfb3c7dad7099b8b4769217d41a161ccb7e3702b744225128f33ee6de8ca0639",
+  "branch": "t3/au-m1-au-m3-host-compute-supervisor",
+  "timestamp_utc": "2026-12-30T03:05:00Z",
+  "depends_on": [
+    "AU-O1"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    "tooling/wrela-policy/src/lib.rs",
+    "tooling/wrela-policy/src/mining/mod.rs",
+    "tooling/wrela-policy/src/mining/policy.rs",
+    "tooling/wrela-policy/src/mining/host_controls.rs",
+    "tooling/wrela-policy/src/mining/supervisor.rs",
+    "tooling/wrela-policy/tests/mining_supervisor_tests.rs",
+    "docs/unification/vectors/mining_policy_vectors.json",
+    ".audit/architectural-unification/au-m1.json"
+  ],
+  "public_interfaces": [
+    {
+      "name": "wrela_policy::mining",
+      "path": "tooling/wrela-policy/src/mining/mod.rs",
+      "sha256": "7fe3d7b6bb3391eebc5e82182d888436c20f00d7b45a732bbfbdb56742c61c6f"
+    },
+    {
+      "name": "wrela_policy::mining::policy",
+      "path": "tooling/wrela-policy/src/mining/policy.rs",
+      "sha256": "88300f3eb2e6f81b8975bf0876d94f09930fa583309523831d87d6077de1e00d"
+    },
+    {
+      "name": "wrela_policy::mining::host_controls",
+      "path": "tooling/wrela-policy/src/mining/host_controls.rs",
+      "sha256": "10ad8f7e400812808b96cd1943facb56242485bc65cd44ca0f08a5a5c5d088df"
+    },
+    {
+      "name": "wrela_policy::mining::supervisor",
+      "path": "tooling/wrela-policy/src/mining/supervisor.rs",
+      "sha256": "d4e168563083cd21961aff959918943e25814d8bed30788dbc3868684de964f9"
+    },
+    {
+      "name": "mining_policy_vectors",
+      "path": "docs/unification/vectors/mining_policy_vectors.json",
+      "sha256": "fca78ef6143f1a28f9924fc6218f193284a32c04f11b0e6dc7185cf3a07b5434"
+    }
+  ],
+  "vector_digests": {
+    "mining_policy_vectors_file_sha256": "fca78ef6143f1a28f9924fc6218f193284a32c04f11b0e6dc7185cf3a07b5434"
+  },
+  "live_host_qualification_measurements": {
+    "host": "wrela-aws-heavy (m7i.8xlarge, 32 vCPUs, Linux 7.0.0-1021-aws, cgroup v2 delegated user slice/scope)",
+    "cpu_envelope_saturation": {
+      "allocated_service_millicores": 8000,
+      "host_advertised_vcpus": 32,
+      "requested_share_bps": 500,
+      "effective_cpu_quota_us": 40000,
+      "effective_quota_period_us": 100000,
+      "burst_cap_bps": 2000,
+      "declared_enforcement_granularity_us": 50000,
+      "simultaneous_nested_burners": 4,
+      "max_observed_tree_pids": 6,
+      "elapsed_wall_us": 1227060,
+      "aggregate_cgroup_cpu_us": 518094,
+      "proc_tree_cpu_sum_us": 490000,
+      "envelope_upper_bound_us": 628824,
+      "cgroup_nr_throttled": 12,
+      "cgroup_throttled_us": 3957752,
+      "cgroup_burst_us": 0,
+      "pause1_intervention_latency_us": 2319,
+      "pause2_intervention_latency_us": 1192,
+      "resume1_latency_us": 74,
+      "frozen_cpu_drift_150ms_us": 0,
+      "drain1_latency_us": 9317,
+      "drain2_latency_us": 8801,
+      "foreground_samples": 275,
+      "foreground_p50_us": 61,
+      "foreground_p99_us": 75
+    },
+    "memory_oom_containment": {
+      "memory_cap_bytes": 25165824,
+      "attempted_allocation_bytes": 100663296,
+      "observed_peak_memory_bytes": 23207936,
+      "oom_killed": true,
+      "signal": 9,
+      "charged_cpu_us": 20000
+    },
+    "leaked_systemd_slices_after_run": 0
+  },
+  "positive_fixtures": [
+    {
+      "id": "m1_policy_vectors_and_contract_g_dsl_roundtrip",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests mining_policy_vectors_and_contract_g_dsl_roundtrip",
+      "expected": "Disabled, Reserved (5% of 8 allocated vCPUs on 32-vCPU host = 400,000 us/s), IdleOnly (0 reservation, 400,000 us/s ceiling), and Contract G DSL parse/round-trip identically; all negative parse/resolution vectors fail closed",
+      "observed": "PASS (0.004s): all positive vectors, DSL equivalence, and negative vectors verified",
+      "passed": true
+    },
+    {
+      "id": "m1_live_linux_cpu_envelope_foreground_and_nested_children",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests live_linux_host_qualification_cpu_envelope_with_foreground_and_nested_children",
+      "expected": "4 simultaneous nested Python CPU burners inside delegated cgroup v2 slice throttled to <= envelope upper bound with foreground SHA-256 loop uninterrupted, 0us frozen drift, and measured pause/drain latencies",
+      "observed": "PASS (1.490s): agg_cpu_us=518094 <= upper_bound=628824, nr_throttled=12, throttled_us=3957752, max_tree_pids=6, pause=1.19-2.32ms, frozen_drift=0us, drain=8.80-9.32ms, fg_p99=75us",
+      "passed": true
+    },
+    {
+      "id": "m1_live_mid_window_restart_persistent_charges_and_crash_reconciliation",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests live_linux_mid_window_restart_preserves_persistent_charges_and_blocks_refill",
+      "expected": "Real OS child CPU charges persist atomically outside .cas/ across mid-window supervisor restart (no refill); post-restart over-budget job fails closed; dangling active slice after abrupt crash conservatively charged on recovery",
+      "observed": "PASS (0.504s): pre-restart charge preserved identically, post-restart over-budget refused with BudgetExhausted, crash_reconciliations=1 charged 300,000us",
+      "passed": true
+    },
+    {
+      "id": "m1_live_memory_limit_exhaustion_oom_containment",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests live_linux_memory_limit_exhaustion_contained_and_killed",
+      "expected": "96 MiB anonymous dirty-page allocator inside 24 MiB cgroup v2 MemoryMax + MemorySwapMax=0 + memory.oom.group=1 is OOM-killed cleanly, supervisor stays healthy, and failed work is charged to RetryAndFailedWork",
+      "observed": "PASS (0.101s): KilledOom signal=9 peak_mem_bytes=23207936 < cap=25165824, charged to owner and RetryAndFailedWork",
+      "passed": true
+    },
+    {
+      "id": "m1_hierarchical_child_slicing_and_oversized_job_policies",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests hierarchical_child_slice_conservation_and_oversized_job_never_weakens_quorum",
+      "expected": "Child slices strictly conserve parent remaining allowance (never fresh quota); oversized jobs queue, offload to separately budgeted authorized pool (charging transport to owner), or refuse without weakening 6-kernel quorum",
+      "observed": "PASS (0.148s): exact parent/child conservation verified; Queue, OffloadToAuthorizedPool (+25,000us transport), and Refuse dispositions verified",
+      "passed": true
+    },
+    {
+      "id": "m1_live_idle_only_procgroup_fallback_enforcement",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests live_linux_idle_only_procgroup_fallback_enforces_budget_and_signals",
+      "expected": "Opt-in IdleOnly ceiling fallback executes real process group under setsid + prlimit + /proc descendant metering and kills on CPU slice exhaustion",
+      "observed": "PASS (0.172s): KilledBudget at >=120,000us CPU under ProcessGroupMetered backend with 0 CPU reservation",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "neg_m1_unsupported_host_controls_zero_launch",
+      "expected_first_rejection_boundary": "host_capabilities",
+      "observed_first_rejection_boundary": "host_capabilities",
+      "rejected": true,
+      "diagnostic": "Stripped cgroup v2 & systemd user scope controls resolved mining_enabled=false with unavailable_reasons=[cgroup_v2_unavailable, systemd_user_scope_unavailable, ...] and refused launch with HostUnsupported (zero child spawn; sentinel file absent)"
+    },
+    {
+      "id": "neg_m1_reserved_steals_foreground_headroom",
+      "expected_first_rejection_boundary": "envelope_resolution",
+      "observed_first_rejection_boundary": "envelope_resolution",
+      "rejected": true,
+      "diagnostic": "Reserved 5% on 8-vCPU host with 8-vCPU foreground guarantee failed closed with insufficient_host_cpu_headroom_for_reserved_mining and kept mining OFF"
+    },
+    {
+      "id": "neg_m1_quorum_weakening_and_unsandboxed_admission",
+      "expected_first_rejection_boundary": "quorum_policy",
+      "observed_first_rejection_boundary": "quorum_policy",
+      "rejected": true,
+      "diagnostic": "Policy JSON, Contract G DSL, and JobSliceRequest with checker_quorum < 6 or sandboxed=false rejected fail-closed with QuorumWeakeningForbidden"
+    },
+    {
+      "id": "neg_m1_child_slice_exceeds_parent_remaining",
+      "expected_first_rejection_boundary": "slice_conservation",
+      "observed_first_rejection_boundary": "slice_conservation",
+      "rejected": true,
+      "diagnostic": "Child requesting 250,000us from parent with 200,000us remaining rejected fail-closed with InvalidSliceAllocation (never grants fresh quota)"
+    },
+    {
+      "id": "neg_m1_ledger_cas_path_overlap_and_symlink",
+      "expected_first_rejection_boundary": "storage_isolation",
+      "observed_first_rejection_boundary": "storage_isolation",
+      "rejected": true,
+      "diagnostic": "MiningLedgerStore::open rejected direct .cas/, child .cas/mining_sub, and symlink pointing to .cas/ via reject_path_overlapping_cas with CasPathOverlap"
+    },
+    {
+      "id": "neg_m1_mid_window_restart_refill_attempt",
+      "expected_first_rejection_boundary": "persistent_quota",
+      "observed_first_rejection_boundary": "persistent_quota",
+      "rejected": true,
+      "diagnostic": "Restarting MiningSupervisor mid-window preserved prior real CPU charges and rejected fresh over-budget allocation with BudgetExhausted(window_cpu_us)"
+    }
+  ],
+  "commands": [
+    {
+      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-m1m3-impl --cargo-jobs 4 --lean-threads 2 -- cargo fmt --check",
+      "exit_code": 0,
+      "wall_seconds": 1.8,
+      "peak_rss_mib": 93.06
+    },
+    {
+      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-m1m3-impl --cargo-jobs 4 --lean-threads 2 -- bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "exit_code": 0,
+      "wall_seconds": 3.91,
+      "peak_rss_mib": 303.46
+    },
+    {
+      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-m1m3-impl --cargo-jobs 4 --lean-threads 2 -- env CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "exit_code": 0,
+      "wall_seconds": 4.08,
+      "peak_rss_mib": 319.36
+    },
+    {
+      "command": "wrela-gcp-exec --cwd \"$PWD\" --name au-m1m3-impl --cargo-jobs 4 --lean-threads 2 -- python3 scripts/check_tcb_boundaries.py --strict",
+      "exit_code": 0,
+      "wall_seconds": 2.47,
+      "peak_rss_mib": 92.91
+    }
+  ],
+  "proof_scope": {
+    "core_kernel_id": "452899dff4fe04b1eac0931c7181c22272109677d0e5f7624fa904a423e75c60",
+    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+    "core_kernel_id_unchanged": true,
+    "runtime_id_unchanged": true,
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "notes": "AU-M1 modifies strictly Tier 2A wrela-policy mining modules, tests, vectors, and audit evidence (zero Tier 0A, Tier 0B, or Tier 1 edits; zero diff on lean/, tcb/, runtime/, wrela/, .cargo/, Cargo.toml relative to base 90b5779). Note: base 90b5779 already includes merged AU-T1 and AU-A1 Lean additions, so au_complexity_ledger.py compared against the frozen G4 baseline reports those pre-existing +46/+50/+44/+24 Lean counts and core_kernel_id 452899df... while our PR introduces 0 deltas relative to base 90b5779."
+  },
+  "complexity_delta": {
+    "tier_0a_rust_non_test_delta": 0,
+    "tier_0a_lean_defs_delta": 0,
+    "tier_0a_lean_theorems_delta": 0,
+    "tier_0b_lean_defs_delta": 0,
+    "tier_0b_lean_theorems_delta": 0,
+    "tier_1_rust_non_test_delta": 0,
+    "tier_1_recovery_edges_delta": 0,
+    "within_budget": true
+  },
+  "resource_samples": [
+    {
+      "command": "cargo fmt --check",
+      "wall_seconds": 1.8,
+      "peak_rss_mib": 93.06
+    },
+    {
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "wall_seconds": 3.91,
+      "peak_rss_mib": 303.46
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "wall_seconds": 4.08,
+      "peak_rss_mib": 319.36
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "wall_seconds": 2.47,
+      "peak_rss_mib": 92.91
+    }
+  ],
+  "unresolved_assumptions": [
+    "AU-M1 enforces OS-level CPU, memory, PID, freeze, and kill envelopes via Linux cgroup v2 delegated user slices/scopes (plus procfs+prlimit fallback for opt-in IdleOnly); production privacy-scoped profiling (AU-M2), private fleet leases (AU-M4), two-stage conventional mining funnel (AU-M5), and integrated 24-hour soak qualification (AU-M6/AU-Y2) belong to sibling and downstream Track M packages.",
+    "Non-Linux hosts and Linux hosts lacking delegated cgroup v2 cpu/memory/pids controllers fail closed with mining OFF and explicit unavailable_reasons."
+  ],
+  "host_context": {
+    "vm_class": "wrela-aws-heavy (ip-172-31-3-39, m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_base_with_sccache_and_mold",
+    "remote_workspace": "au-m1m3-impl",
+    "cargo_jobs": 4,
+    "lean_threads": 2
+  }
+}
