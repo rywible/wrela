@@ -1,0 +1,343 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-T3",
+  "gate": null,
+  "track": "T",
+  "owner": "targets_bootstrap_owner",
+  "status": "passed",
+  "base_sha": "8b6409bbff8240417462c08705656ff940b801b03455bcdc44af9f05d48eb125",
+  "candidate_sha": "d928d1487ece8b81e388e36c49083910a78046f8dc8f1cc2e9b4c7bf235a1eff",
+  "branch": "t3/au-t3-explicit-bootstrap-provenance-dual",
+  "timestamp_utc": "2026-12-30T03:14:00Z",
+  "depends_on": [
+    "AU-T1"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    "tcb/wrela-admit/src/bootstrap.rs",
+    "tcb/wrela-admit/src/lib.rs",
+    "tcb/wrela-admit/tests/bootstrap_provenance_tests.rs",
+    "cas_seed/stage2/bootstrap_provenance.py",
+    "cas_seed/stage2/bootstrap_chain.json",
+    ".audit/architectural-unification/au-t3.json"
+  ],
+  "public_interfaces": [
+    {
+      "name": "wrela_admit::bootstrap",
+      "path": "tcb/wrela-admit/src/bootstrap.rs",
+      "sha256": "899f85a9651522476b53f7682f3c14b0a37a422f61d1d39c6655c5f3e1bf1768"
+    },
+    {
+      "name": "wrela_admit::lib",
+      "path": "tcb/wrela-admit/src/lib.rs",
+      "sha256": "80a7c274f00e327ea3acd3781356488dbd32c7aad77da98d68b2942a7fb831d1"
+    },
+    {
+      "name": "bootstrap_provenance_tests",
+      "path": "tcb/wrela-admit/tests/bootstrap_provenance_tests.rs",
+      "sha256": "249aa58528af41d24c61a8b76202d3829156f5720d6f7644beea22acc4e0a478"
+    },
+    {
+      "name": "au_t3_bootstrap_provenance_harness",
+      "path": "cas_seed/stage2/bootstrap_provenance.py",
+      "sha256": "47e38a6305bb81a689438303592c657c83018a7c49bd85421bc8fcb0c045ea09"
+    },
+    {
+      "name": "au_t3_bootstrap_chain_manifest",
+      "path": "cas_seed/stage2/bootstrap_chain.json",
+      "sha256": "d48f53a1fe57748d700f7c961d688fcf453f91d08f18ab0995944bf3a5227089"
+    }
+  ],
+  "vector_digests": {
+    "core_kernel_id": "21560f776599acbc1312455674cbd1f875093c77402d379a3a35d3e0eccf79c5",
+    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+    "grammar_epoch_digest": "e8f2bd210b8d5b62344133b3caca67d5a26a8a67d7f4f8d05c45221ed08699f5",
+    "bootstrap_chain_root_digest": "4b6a55d2506b382872197098e49eb8b379423da4e554df50a5ed9a397d4c2e91",
+    "k1_checker_bin_digest": "b6acf0faa733ece2421966dc51f0a443e627057fa1e431dc34fccaa94c16c856",
+    "k1_checker_receipt_id": "0d507ffdb7a9172e6de50e79ab6cf3c539de2481669a7765f83abc87f520a59c",
+    "k1_checker_solution_lean_sha256": "b321620a659f58122a279d119deabb12b35efb3fceccf56d4c4160e2c596c7f0",
+    "smoke_add_u64_wasm_receipt_id": "9b265576a2c0f37b82b8dee350ec99a6767dab759cc2b044f6da4bf0e19939c2",
+    "smoke_add_u64_wasm_target_cone_id": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215",
+    "bootstrap_chain_json": "d48f53a1fe57748d700f7c961d688fcf453f91d08f18ab0995944bf3a5227089"
+  },
+  "positive_fixtures": [
+    {
+      "id": "au_t3_cargo_fmt_and_clippy_zero_warnings",
+      "command": "cargo fmt --check && bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "expected": "exit_code=0 with zero clippy warnings and zero formatting diffs across workspace",
+      "observed": "exit_code=0; clippy finished cleanly across all workspace crates with -D warnings",
+      "passed": true
+    },
+    {
+      "id": "au_t3_wrela_admit_nextest_suite",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-admit",
+      "expected": "All 90 wrela-admit tests PASS, including all 8 bootstrap_provenance_tests and Tier 0A Rust byte-for-byte parity against committed cas_seed/stage2/bootstrap_chain.json",
+      "observed": "90 tests run: 90 passed, 0 failed, 0 skipped in 66.370s (including committed_bootstrap_chain_json_validates_in_tier0a_rust_with_identical_digests reproducing chain_root_digest=4b6a55d2506b382872197098e49eb8b379423da4e554df50a5ed9a397d4c2e91)",
+      "passed": true
+    },
+    {
+      "id": "au_t3_dual_clean_store_k1_bootstrap_reproducible",
+      "command": "bash scripts/run_guarded.sh python3 cas_seed/stage2/bootstrap_provenance.py --run-twice --verify",
+      "expected": "Two completely independent clean-store K1.bin rebuilds + 6/6 sandboxed Lean checker admissions produce identical checker_bin_digest, solution_lean_sha256, executable_words (997), executable_bytes (3988), cost_bound, core_kernel_id, target_cone_id, and receipt_id; Wasm consumer binds cleanly; 5/5 negative rejections pass",
+      "observed": "bootstrap_provenance [PASS] | K1=b6acf0faa733 (997 words, 3988 bytes) | run1=64.066s/473.2MiB | run2=69.324s/473.07MiB | receipt=0d507ffdb7a9 | wasm_cone=ad676458052d | negatives=5/5",
+      "passed": true
+    },
+    {
+      "id": "au_t3_wasm_via_rv64_full_trusted_cone_binding",
+      "command": "bash scripts/run_guarded.sh python3 cas_seed/stage2/bootstrap_provenance.py --run-twice --write-chain --verify --json",
+      "expected": "Live 6/6 sandboxed smoke_add_u64.wasm admission binds to K1.bin checker receipt and reports full merged trusted cone exposing both wasm_int target cone and RV64 bootstrap provenance plus shared Tier 0A core_kernel_id boundary",
+      "observed": "ok=true; wasm_receipt_id=9b265576a2c0f37b82b8dee350ec99a6767dab759cc2b044f6da4bf0e19939c2; merged_target_cones=[2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370, ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215]; rv64_bootstrap_provenance=true; HMAC-verified core & wasm_int .olean manifests",
+      "passed": true
+    },
+    {
+      "id": "au_t3_tcb_boundaries_strict_and_selftest",
+      "command": "python3 scripts/check_tcb_boundaries.py --strict && python3 scripts/check_tcb_boundaries.py --self-test",
+      "expected": "violations=0, zero unsafe Rust, zero third-party crates, zero build.rs, and all synthetic self-test probes PASS",
+      "observed": "check_tcb_boundaries [PASS] total_kernel_id_loc=71603 (lean=41722, rust=29881) violations=0; ALL check_tcb_boundaries.py --self-test CHECKS PASSED",
+      "passed": true
+    },
+    {
+      "id": "au_t3_tier0a_rust_complexity_budget",
+      "command": "python3 -c 'import pathlib, sys; sys.path.insert(0, \"scripts\"); import au_complexity_ledger as acl; print(acl.analyze_rust_file(pathlib.Path(\"tcb/wrela-admit/src/bootstrap.rs\"), pathlib.Path(\".\")))'",
+      "expected": "bootstrap.rs non_test_loc <= 170 and total tier_0a_rust_non_test_loc_delta <= 180 with zero Lean/Tier 1 deltas",
+      "observed": "bootstrap.rs non_test_loc=170 (<= 170), total tier_0a_rust_non_test_loc=28360 (delta=+171 vs F0 28189 <= 180), tier_0a_lean/tier_0b_lean/tier_1 deltas=0",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "au_t3_neg1_missing_intermediate",
+      "expected_first_rejection_boundary": "bootstrap_chain_validation",
+      "observed_first_rejection_boundary": "bootstrap_chain_validation",
+      "rejected": true,
+      "diagnostic": "dangling=(MissingIntermediate: t4_k1_checker_binary->t3_rv64_vm_semantics); spliced=(MissingIntermediate: t4_k1_checker_binary:HelperProoflib); verified in both Tier 0A Rust bootstrap_provenance_tests and live Python harness"
+    },
+    {
+      "id": "au_t3_neg2_altered_deploy_tokens",
+      "expected_first_rejection_boundary": "checker_source_binding",
+      "observed_first_rejection_boundary": "checker_source_binding",
+      "rejected": true,
+      "diagnostic": "live wrela check-spec deploy_id shifted (dc720e5c98bd->953068bd4716) on budget edit (+64 -> +32) and rejected with DeployTokenMismatch in both Rust/Python bindings plus live Tier 0A wrela-admit verify-canonical"
+    },
+    {
+      "id": "au_t3_neg3_checker_self_dependency",
+      "expected_first_rejection_boundary": "bootstrap_acyclic_self_dep_check",
+      "observed_first_rejection_boundary": "bootstrap_acyclic_self_dep_check",
+      "rejected": true,
+      "diagnostic": "direct self-loop, indirect cycle (VM->Checker->VM), checker/ancestor certified_by_receipt == checker_receipt, and consumer_receipt == checker_receipt all rejected with CheckerSelfDependency in both Rust and Python"
+    },
+    {
+      "id": "au_t3_neg4_wrong_grammar_epoch",
+      "expected_first_rejection_boundary": "grammar_epoch_check",
+      "observed_first_rejection_boundary": "grammar_epoch_check",
+      "rejected": true,
+      "diagnostic": "GrammarEpochMismatch on bumped checker_version=2 digest in both Rust and Python validators; live wrela check-spec rejected checker_version 2 with 'canonical parse error: unsupported checker_version 2 (expected 1)'"
+    },
+    {
+      "id": "au_t3_neg5_unauthenticated_target_cache",
+      "expected_first_rejection_boundary": "tcb_olean_cache_auth",
+      "observed_first_rejection_boundary": "tcb_olean_cache_auth",
+      "rejected": true,
+      "diagnostic": "UnauthenticatedTargetCache on missing or tampered consumer/checker .olean manifest digest in both Rust and Python; live wrela-admit sync-oleans refused WRELA_TCB_OLEAN_CACHE_DIR inside .lake/"
+    }
+  ],
+  "commands": [
+    {
+      "command": "cargo fmt --check",
+      "exit_code": 0,
+      "wall_seconds": 0.12,
+      "peak_rss_mib": null
+    },
+    {
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "exit_code": 0,
+      "wall_seconds": 0.12,
+      "peak_rss_mib": null
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-admit",
+      "exit_code": 0,
+      "wall_seconds": 66.37,
+      "peak_rss_mib": null
+    },
+    {
+      "command": "bash scripts/run_guarded.sh python3 cas_seed/stage2/bootstrap_provenance.py --run-twice --write-chain --verify --json",
+      "exit_code": 0,
+      "wall_seconds": 167.48,
+      "peak_rss_mib": 473.27
+    },
+    {
+      "command": "bash scripts/run_guarded.sh python3 cas_seed/stage2/bootstrap_provenance.py --run-twice --verify",
+      "exit_code": 0,
+      "wall_seconds": 163.66,
+      "peak_rss_mib": 473.2
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "exit_code": 0,
+      "wall_seconds": 2.9,
+      "peak_rss_mib": null
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 1.9,
+      "peak_rss_mib": null
+    }
+  ],
+  "proof_scope": {
+    "core_kernel_id": "21560f776599acbc1312455674cbd1f875093c77402d379a3a35d3e0eccf79c5",
+    "core_kernel_id_unchanged": false,
+    "core_kernel_id_base": "47f94c39a575eb0ae52b8f3a20828d3fdc2fa5ac0fac2e074c5b93f78731a2d4",
+    "core_kernel_id_f0": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+    "core_kernel_file_count_new": 53,
+    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+    "runtime_id_unchanged": true,
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "dual_clean_bootstrap_reproducibility": {
+      "checker_artifact": "Stage-2 K1.bin (cas_seed/stage2/gen_k1_checker.py + wrela-admit admit-checker)",
+      "runs_identical": true,
+      "checker_bin_digest": "b6acf0faa733ece2421966dc51f0a443e627057fa1e431dc34fccaa94c16c856",
+      "solution_lean_sha256": "b321620a659f58122a279d119deabb12b35efb3fceccf56d4c4160e2c596c7f0",
+      "executable_words": 997,
+      "executable_bytes": 3988,
+      "cost_bound_csv": "0,1,0,0,1024,0,1,0,0,256,0,1,0,0,288,0,1,0,0,128",
+      "checker_receipt_id": "0d507ffdb7a9172e6de50e79ab6cf3c539de2481669a7765f83abc87f520a59c",
+      "install_record_digest": "036e9d08d03fd597d7705f16887ab238a412486c8467a60e1649bd82f3bcaac5",
+      "checker_target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+      "kernels_ok": 6,
+      "sandboxed": true,
+      "write_chain_run_1": {
+        "empty_cas_store": true,
+        "cold_wall_seconds": 64.645,
+        "peak_rss_mib": 473.27
+      },
+      "write_chain_run_2": {
+        "empty_cas_store": true,
+        "cold_wall_seconds": 72.561,
+        "peak_rss_mib": 471.57
+      },
+      "standalone_verify_run_1": {
+        "empty_cas_store": true,
+        "cold_wall_seconds": 64.066,
+        "peak_rss_mib": 473.2
+      },
+      "standalone_verify_run_2": {
+        "empty_cas_store": true,
+        "cold_wall_seconds": 69.324,
+        "peak_rss_mib": 473.07
+      }
+    },
+    "wasm_via_rv64_full_trusted_cone": {
+      "application": "cas_seed/targets/wasm/smoke/smoke_add_u64.wasm",
+      "wasm_receipt_id": "9b265576a2c0f37b82b8dee350ec99a6767dab759cc2b044f6da4bf0e19939c2",
+      "wasm_execution_semantics_cone": {
+        "target": "wasm_int",
+        "target_cone_id": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215",
+        "target_modules": [
+          "WrelaTargets.Isa.Wasm",
+          "WrelaTargets.Isa.WasmTarget"
+        ],
+        "authenticated_olean_manifest_digest": "73280980938d166d26a4bfffd7f13aa9c744de5cd2f1add0ebf984cae295bd93",
+        "hmac_verified": true
+      },
+      "rv64_bootstrap_checker_cone": {
+        "checker_step_id": "t4_k1_checker_binary",
+        "checker_isa": "rv64im",
+        "checker_receipt_id": "0d507ffdb7a9172e6de50e79ab6cf3c539de2481669a7765f83abc87f520a59c",
+        "checker_target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "authenticated_core_olean_manifest_digest": "4fba853e55ede272b21bf8953ba84e4a94f4f3c5404339d65ce723f9e904738d",
+        "hmac_verified": true,
+        "rv64_bootstrap_provenance": true
+      },
+      "shared_tier_0a_core_kernel_hash_boundary": {
+        "core_kernel_id": "21560f776599acbc1312455674cbd1f875093c77402d379a3a35d3e0eccf79c5",
+        "rv64_files_hashed_in_core_kernel_id": [
+          "lean/core/WrelaCore/Isa/Rv64.lean",
+          "lean/core/WrelaCore/TargetMachine.lean",
+          "lean/core/WrelaCore/Constitution/Defaults.lean",
+          "lean/core/WrelaCore/Constitution/Bridge.lean",
+          "tcb/wrela-admit/src/elf.rs"
+        ]
+      },
+      "merged_target_cones": [
+        "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215"
+      ],
+      "topological_step_order": [
+        "t0_initial_trusted_basis",
+        "t1_grammar_epoch",
+        "t2_helper_prooflib",
+        "t3_rv64_vm_semantics",
+        "t4_k1_checker_binary"
+      ]
+    },
+    "notes": "AU-T3 introduces Tier 0A bootstrap provenance & checker-to-source binding validation (tcb/wrela-admit/src/bootstrap.rs, 170 non-test LOC), proves bit-for-bit reproducibility of Stage-2 RV64IM K1.bin across two completely empty .cas/ stores under live 6-kernel sandboxed verification, binds the checker receipt to a live consuming Wasm application (smoke_add_u64.wasm) with honest Wasm-via-RV64 trusted-cone reporting, and enforces all 5 mandatory fail-closed negative rejections in both Tier 0A Rust and the live bootstrap harness."
+  },
+  "complexity_delta": {
+    "tier_0a_rust_non_test_delta": 171,
+    "tier_0a_lean_defs_delta": 0,
+    "tier_0a_lean_theorems_delta": 0,
+    "tier_0b_lean_defs_delta": 0,
+    "tier_0b_lean_theorems_delta": 0,
+    "tier_1_rust_non_test_delta": 0,
+    "tier_1_recovery_edges_delta": 0,
+    "within_budget": true
+  },
+  "resource_samples": [
+    {
+      "label": "k1_clean_bootstrap_write_chain_run1",
+      "command": "bash scripts/run_guarded.sh python3 cas_seed/stage2/bootstrap_provenance.py --run-twice --write-chain --verify --json",
+      "wall_seconds": 64.645,
+      "peak_rss_mib": 473.27
+    },
+    {
+      "label": "k1_clean_bootstrap_write_chain_run2",
+      "command": "bash scripts/run_guarded.sh python3 cas_seed/stage2/bootstrap_provenance.py --run-twice --write-chain --verify --json",
+      "wall_seconds": 72.561,
+      "peak_rss_mib": 471.57
+    },
+    {
+      "label": "k1_clean_bootstrap_standalone_verify_run1",
+      "command": "bash scripts/run_guarded.sh python3 cas_seed/stage2/bootstrap_provenance.py --run-twice --verify",
+      "wall_seconds": 64.066,
+      "peak_rss_mib": 473.2
+    },
+    {
+      "label": "k1_clean_bootstrap_standalone_verify_run2",
+      "command": "bash scripts/run_guarded.sh python3 cas_seed/stage2/bootstrap_provenance.py --run-twice --verify",
+      "wall_seconds": 69.324,
+      "peak_rss_mib": 473.07
+    },
+    {
+      "label": "wasm_consumer_smoke_add_u64_admit",
+      "command": "bash scripts/run_guarded.sh python3 cas_seed/stage2/bootstrap_provenance.py --run-twice --write-chain --verify --json",
+      "wall_seconds": 30.272,
+      "peak_rss_mib": 335.05
+    },
+    {
+      "label": "wrela_admit_nextest_90_tests",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-admit",
+      "wall_seconds": 66.37,
+      "peak_rss_mib": null
+    }
+  ],
+  "unresolved_assumptions": [
+    "Per Design Contract A, WrelaCore/Isa/Rv64.lean, WrelaCore/TargetMachine.lean, and tcb/wrela-admit/src/elf.rs remain hashed inside Tier 0A core_kernel_id; editing RV64 definitions changes core_kernel_id globally and invalidates Wasm receipts even when Wasm execution semantics are unchanged.",
+    "Per AU-T1 audit, WrelaTargets.Isa.WasmTarget still transitively reaches WrelaCore.Isa.Rv64 along 15 Lean import paths via WrelaCore.Core.Canonical and WrelaCore.TargetMachine until AU-T2/AU-X1 cutover.",
+    "Production Wasm application admission runs the 6-kernel Lean quorum directly rather than executing Stage-2 K1.bin on every application receipt; CheckerSourceBinding makes the RV64 bootstrap lineage explicit and cryptographically verifiable for consumers anchored to K1.bin.",
+    "Adding tcb/wrela-admit/src/bootstrap.rs (+170 LOC) and pub mod bootstrap; (+1 LOC) updated core_kernel_id from 47f94c39a575... (AU-T1) to 21560f776599... (53 Tier 0A files); runtime_id remained unchanged (841d6e101b14...). Coordinator wiring of bootstrap.rs into CLI subcommands (tcb/wrela-admit/src/main.rs) is deferred outside AU-T3's exclusive write surface."
+  ],
+  "host_context": {
+    "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "empty_temp_cas_stores_with_authenticated_tcb_olean_cache_au-t3-impl"
+  }
+}
