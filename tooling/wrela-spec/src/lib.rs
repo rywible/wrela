@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+pub mod assumptions;
 pub mod ast;
 pub mod audit;
 pub mod authoring;
