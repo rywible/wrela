@@ -1,0 +1,322 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-P5",
+  "gate": null,
+  "track": "P",
+  "owner": "exp5_interruption_lab",
+  "status": "passed",
+  "base_sha": "da81ca1f1ee74d209beae2611ee3d70cb7516bc8f6f21681e53a1528b3e9629d",
+  "candidate_sha": "fe48833783bf93c1718f3c095d02d0c5f7864980f18ac4ae519caba9a4633d14",
+  "branch": "t3/au-p5-exp-5-replacement-practicality",
+  "timestamp_utc": "2026-12-30T03:32:00Z",
+  "depends_on": [
+    "AU-H1"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    "scripts/au_experiments/p5_replacement_cost/p5_driver/.gitignore",
+    "scripts/au_experiments/p5_replacement_cost/p5_driver/Cargo.toml",
+    "scripts/au_experiments/p5_replacement_cost/p5_driver/src/main.rs",
+    "scripts/au_experiments/p5_replacement_cost/protocol_p5.json",
+    "scripts/au_experiments/p5_replacement_cost/run_p5.py",
+    "scripts/au_experiments/p5_replacement_cost/results_p5_g4.json",
+    "scripts/au_experiments/p5_replacement_cost/dashboard_summary_p5.json",
+    "scripts/au_experiments/p5_replacement_cost/REPORT.md",
+    ".audit/architectural-unification/au-p5.json"
+  ],
+  "public_interfaces": [
+    {
+      "name": "p5_protocol",
+      "path": "scripts/au_experiments/p5_replacement_cost/protocol_p5.json",
+      "sha256": "71602a93f2bc55ed52c2fe2361dd486d086adf36852878fd7232eab83e880b7b"
+    },
+    {
+      "name": "p5_runner",
+      "path": "scripts/au_experiments/p5_replacement_cost/run_p5.py",
+      "sha256": "0eff271278961ba351372b62dedfc85881fef7a66e580e74faab27db5f0e1186"
+    },
+    {
+      "name": "p5_driver_cargo",
+      "path": "scripts/au_experiments/p5_replacement_cost/p5_driver/Cargo.toml",
+      "sha256": "51a1fde2c0f450b33b18f31213d5d22797ed6de1210b9850818c93a0f1af2384"
+    },
+    {
+      "name": "p5_driver_gitignore",
+      "path": "scripts/au_experiments/p5_replacement_cost/p5_driver/.gitignore",
+      "sha256": "aea7ee9b968d1bcb76f04a6a089eceb631b3af6c3d72c001e3ee5fae8052d8d6"
+    },
+    {
+      "name": "p5_driver_src",
+      "path": "scripts/au_experiments/p5_replacement_cost/p5_driver/src/main.rs",
+      "sha256": "c69d60bd25e531eebba5f226a03ab833baeb1d6f59dba70e6e4c1be49a6b940a"
+    },
+    {
+      "name": "p5_results_g4",
+      "path": "scripts/au_experiments/p5_replacement_cost/results_p5_g4.json",
+      "sha256": "9846e921692fb8cbd47d4099d21a5652e062755fd001bbe8d1d4c3cd1a571b0b"
+    },
+    {
+      "name": "p5_dashboard_summary",
+      "path": "scripts/au_experiments/p5_replacement_cost/dashboard_summary_p5.json",
+      "sha256": "61f605c7a2e2d0c29279f526d7196dab744b20bb45d3bb193556bfa2636fdf12"
+    },
+    {
+      "name": "p5_report_md",
+      "path": "scripts/au_experiments/p5_replacement_cost/REPORT.md",
+      "sha256": "403c5b18ecc6769c05954ffbe02ba3fc74dad698451e7d95305d8f2a9ead4bac"
+    }
+  ],
+  "vector_digests": {
+    "p5_protocol": "71602a93f2bc55ed52c2fe2361dd486d086adf36852878fd7232eab83e880b7b",
+    "p5_runner": "0eff271278961ba351372b62dedfc85881fef7a66e580e74faab27db5f0e1186",
+    "p5_driver_cargo": "51a1fde2c0f450b33b18f31213d5d22797ed6de1210b9850818c93a0f1af2384",
+    "p5_driver_gitignore": "aea7ee9b968d1bcb76f04a6a089eceb631b3af6c3d72c001e3ee5fae8052d8d6",
+    "p5_driver_src": "c69d60bd25e531eebba5f226a03ab833baeb1d6f59dba70e6e4c1be49a6b940a",
+    "p5_results_g4": "9846e921692fb8cbd47d4099d21a5652e062755fd001bbe8d1d4c3cd1a571b0b",
+    "p5_dashboard_summary": "61f605c7a2e2d0c29279f526d7196dab744b20bb45d3bb193556bfa2636fdf12",
+    "p5_report_md": "403c5b18ecc6769c05954ffbe02ba3fc74dad698451e7d95305d8f2a9ead4bac"
+  },
+  "positive_fixtures": [
+    {
+      "id": "p5_real_tier1_h1_parity_and_8x4_matrix",
+      "command": "python3 scripts/au_experiments/p5_replacement_cost/run_p5.py --run --self-test --json",
+      "expected": "100% 1-to-1 parity with cas_seed/handoff/h1_cuts.json (7 positive, 5 negative, 3 equal-snapshot divergences) and all 32 (8 CutClass x 4 TransferMode) cells evaluated through compiled wrela_serve_core::handoff",
+      "observed": "parity_ok=true, positive_cuts=7, negative_cuts=5, equal_snapshot_divergences=3, matrix=32 (24 supported / 8 refused)",
+      "passed": true
+    },
+    {
+      "id": "p5_live_sandboxed_rv64_wasm_handoff_and_rollback",
+      "command": "python3 scripts/au_experiments/p5_replacement_cost/run_p5.py --run --self-test --json",
+      "expected": "Live bwrap+seccomp+qemu-riscv64 -> canonical checkpoint -> bwrap+seccomp+wasmtime -> reverse rollback against updated state with 100% 1024-key guest parity",
+      "observed": "rv64_to_wasm_blackout_ms=70.273 (cold sandbox spawn), wasm_to_rv64_blackout_ms=69.351 (cold sandbox spawn), transferred_bytes=33638, wire_bytes_per_delta=93, guest_parity_verified=true, rollback_preserves_updated_state=true",
+      "passed": true
+    },
+    {
+      "id": "p5_3600_seeded_transitions_separate_refusal_accounting",
+      "command": "python3 scripts/au_experiments/p5_replacement_cost/run_p5.py --run --self-test --json",
+      "expected": ">=1000 seeded transitions per witness (3600 total) across stateless_transform (distinct pre/post implementations, uniform per-mode persistence), stateful_collection (real ReplacementMeta for code_only, real decode_canonical_map_delta onto shadow_seat_mask for incremental), and durable_payment_lease (4 distinct mode paths + explicit WAL drain before Quiescent cuts) with 0 false accepts, 0 obligation violations, and 0 secret leaks",
+      "observed": "stateless=960 ok / 240 refused (p99 10.761-11.856 ms uniform across all 4 modes); stateful=935 ok / 265 refused (22 one-way; code_only=291 B, incremental=130 B decoded); durable_payment_lease=705 ok (555 direct + 150 drain) / 495 refused (code_only=291 B, direct=146 B, incremental=898 B, canonical=2143 B; 1200/1200 exact-once outbox; 45 tick-4-of-5 exact 1-tick preserved); false_accepts=0, obligation_violations=0, secret_leaks=0",
+      "passed": true
+    },
+    {
+      "id": "p5_24_deterministic_interruption_boundaries",
+      "command": "python3 scripts/au_experiments/p5_replacement_cost/run_p5.py --run --self-test --json",
+      "expected": "All 8 deterministic interruption boundaries across all 3 witnesses pass with real crash injection mid-rollback (re-writing .swap.journal + .swap.bak.* after partial restoration -> rec2 RolledBackInterruptedSwap -> rec3 Clean), single authoritative owner, 0 missed obligations, 0 duplicate effects, and 0 secret leaks",
+      "observed": "24/24 passed (real SwapCrashPoint, CompactionCrashPoint, OutboxWal partial-drain resume, and genuine mid_rollback re-injected crash recovery verified)",
+      "passed": true
+    },
+    {
+      "id": "p5_certificate_scaling_linear_vs_quadratic",
+      "command": "python3 scripts/au_experiments/p5_replacement_cost/run_p5.py --run --self-test --json",
+      "expected": "Verify O(N) class factorization (2N+1) vs O(N(N-1)) direct pairwise across N=2,4,8,16,32 with honest crossover at N=4",
+      "observed": "N=2: 5 vs 2; N=4: 9 vs 12 (crossover); N=8: 17 vs 56 (3.29x); N=16: 33 vs 240 (7.27x); N=32: 65 vs 992 (15.26x)",
+      "passed": true
+    },
+    {
+      "id": "p5_progress_under_100_replacement_proposals",
+      "command": "python3 scripts/au_experiments/p5_replacement_cost/run_p5.py --run --self-test --json",
+      "expected": "100 consecutive replacement proposals preserve live RepresentationCodec + TemporalMonitor foreground handler invocations within 50.0 ms max service gap",
+      "observed": "250/250 accepted foreground handler invocations completed, 50 authorized cross-repr switches, 50 dwell-deferred, max_service_gap_ms=12.382 <= 50.0, progress_preserved=true",
+      "passed": true
+    },
+    {
+      "id": "p5_self_test_and_f4_extension_hook",
+      "command": "python3 scripts/au_experiments/p5_replacement_cost/run_p5.py --run --self-test --json",
+      "expected": "All 17 deterministic self-tests pass including Probes B/C/D/E2/E3/J/K, re-derived st_11 exact payload_sha256 match against results_p5_g4.json, tampered-results st_17 divergence, secret-canary sanitization, and F4 hook contract",
+      "observed": "17/17 self-tests passed (rederived_payload_sha256_exact=true, dashboard_payload_sha256=40a0a998fa4d4aa0...)",
+      "passed": true
+    },
+    {
+      "id": "p5_driver_clippy_and_tcb_boundaries",
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "expected": "Standalone p5_driver clippy -D warnings clean (0 external crates, #![forbid(unsafe_code)], .gitignore excludes Cargo.lock/target) and check_tcb_boundaries --strict + --self-test pass with 0 violations",
+      "observed": "clippy exit_code=0, check_tcb_boundaries --strict violations=0, --self-test ALL PASSED",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "neg_p5_missed_obligation_blocks_capability",
+      "expected_first_rejection_boundary": "p5_qualification_gate:BLOCKED",
+      "observed_first_rejection_boundary": "p5_qualification_gate:BLOCKED",
+      "rejected": true,
+      "diagnostic": "Synthetic obligation_violations=1, exact_once_outbox_verified=False, and raw dispatched!=committed receipt mismatch tripped gate_verdict=BLOCKED"
+    },
+    {
+      "id": "neg_p5_caller_boolean_and_raw_count_probes_blocked",
+      "expected_first_rejection_boundary": "p5_qualification_gate:BLOCKED",
+      "observed_first_rejection_boundary": "p5_qualification_gate:BLOCKED",
+      "rejected": true,
+      "diagnostic": "Probes B (unexpected_transfer_failures=1 / unexpected_refusals=1), C (passed=True with duplicate_logical_effects=1 or single_authoritative_owner=False), D (progress_preserved=True with completed<accepted), E2/E3 (forged within_pause_bound/incremental_qualified booleans overridden by raw timings/lag), and J/K (w_total<1000 / zero refusals) all tripped fail-closed rejection"
+    },
+    {
+      "id": "neg_p5_tampered_results_json_diverges_from_dashboard",
+      "expected_first_rejection_boundary": "p5_artifact_rederivation_check:SHA256_MISMATCH",
+      "observed_first_rejection_boundary": "p5_artifact_rederivation_check:SHA256_MISMATCH",
+      "rejected": true,
+      "diagnostic": "Mutating raw sweep metric in results_p5_g4.json caused re-derived evaluate_qualification + build_dashboard_summary payload_sha256 (b5cb32689f2f9a3f...) to diverge from committed dashboard_summary_p5.json (40a0a998fa4d4aa0...)"
+    },
+    {
+      "id": "neg_p5_false_accept_and_denominator_tampering_blocked",
+      "expected_first_rejection_boundary": "p5_qualification_gate:BLOCKED",
+      "observed_first_rejection_boundary": "p5_qualification_gate:BLOCKED",
+      "rejected": true,
+      "diagnostic": "Synthetic false_accepts=1 and dropped-refusal denominator tampering (990 != 700 + 300) tripped capability_blocked=true and denominator_integrity_ok=false"
+    },
+    {
+      "id": "neg_p5_live_state_size_pause_bound_disqualifies_high_pause_modes",
+      "expected_first_rejection_boundary": "p5_mode_pause_bound_gate:DISQUALIFIED",
+      "observed_first_rejection_boundary": "p5_mode_pause_bound_gate:DISQUALIFIED",
+      "rejected": true,
+      "diagnostic": "Live EBS nearest-rank ceiling p99 measurements disqualified canonical (59.09-151.21 ms) and incremental d=8 (35.128-39.757 ms) across K=64..65536 and direct at K=65536 (43.681 ms > 35.0 ms bound) while retaining safe lower levels (quiescent, code_only_same_repr across all K, direct up to K=16384)"
+    },
+    {
+      "id": "neg_p5_live_high_dirty_rate_disqualifies_incremental",
+      "expected_first_rejection_boundary": "p5_mode_convergence_gate:DISQUALIFIED",
+      "observed_first_rejection_boundary": "p5_mode_convergence_gate:DISQUALIFIED",
+      "rejected": true,
+      "diagnostic": "Live dirty-rate sweep at K=4096 disqualified incremental at d=8/tick (36.443 ms live_measured) and d=64/tick (286.252 ms live_measured > 35.0 ms) and at d=512/4096/tick (lag failed to converge: 420864 B / 3825664 B remaining, projected_from_measured_per_delta_fsync) while qualifying d=1/tick (4.585 ms live_measured) and retaining quiescent/code_only/direct lower levels"
+    },
+    {
+      "id": "neg_p5_unsupported_8x4_and_stale_cuts_refused_live",
+      "expected_first_rejection_boundary": "wrela_serve_core::handoff::validate_cut_descriptor",
+      "observed_first_rejection_boundary": "wrela_serve_core::handoff::validate_cut_descriptor",
+      "rejected": true,
+      "diagnostic": "All 8 structurally unsupported (CutClass, TransferMode) cells and all 1000/1000 seeded stale/expired/unfenced/omitted-obligation/one-way cuts refused with 0 false accepts"
+    },
+    {
+      "id": "neg_p5_secret_canary_injection_sanitized_zero_leaks",
+      "expected_first_rejection_boundary": "wrela_serve_core::handoff::validate_cut_descriptor",
+      "observed_first_rejection_boundary": "wrela_serve_core::handoff::validate_cut_descriptor",
+      "rejected": true,
+      "diagnostic": "Hex/decimal canary injections refused with sanitized replayable 'confidential_data_forbidden' (roundtrip_ok=true); secret_payload JSON key rejected at parse; 0 canary hits across all emitted artifacts and binary/UTF-8 payloads"
+    },
+    {
+      "id": "neg_p5_f4_hook_without_adapter_fails_closed",
+      "expected_first_rejection_boundary": "p5_arm_f4_hook:F4_SUBSTRATE_NOT_YET_LANDED",
+      "observed_first_rejection_boundary": "p5_arm_f4_hook:F4_SUBSTRATE_NOT_YET_LANDED",
+      "rejected": true,
+      "diagnostic": "--arm f4 without --f4-adapter exits rc=2 with status=F4_SUBSTRATE_NOT_YET_LANDED; pluggable adapter test verified unchanged protocol_sha256"
+    }
+  ],
+  "commands": [
+    {
+      "command": "cargo clippy --manifest-path scripts/au_experiments/p5_replacement_cost/p5_driver/Cargo.toml --all-targets -- -D warnings",
+      "exit_code": 0,
+      "wall_seconds": 0.34,
+      "peak_rss_mib": 155.16
+    },
+    {
+      "command": "python3 scripts/au_experiments/p5_replacement_cost/run_p5.py --run --self-test --json",
+      "exit_code": 0,
+      "wall_seconds": 15.34,
+      "peak_rss_mib": 236.59
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "exit_code": 0,
+      "wall_seconds": 3.01,
+      "peak_rss_mib": 93.24
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 2.72,
+      "peak_rss_mib": 38.37
+    }
+  ],
+  "proof_scope": {
+    "core_kernel_id": "3c2f1cb7884ef75103a1154879ea8914ac6800812657db6dedc9be24615504ee",
+    "core_kernel_id_unchanged": true,
+    "runtime_id": "6577473ce10a57882b80fb3dba1214c04f83d9fa1c1ebeb3f3308feac96285a5",
+    "runtime_id_unchanged": true,
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "notes": "AU-P5 is strictly Tier 2B research measurement tooling (0 files modified in Tier 0A, Tier 0B, Tier 1, or Tier 2A). Both core_kernel_id and runtime_id are bit-for-bit identical to base main commit da81ca1. All cut validations, checkpoints, representation codecs, delta WAL catch-up sweeps, crash/mid-rollback recoveries, and sandboxed RV64IM<->Wasm handoffs executed live through compiled Tier 1 wrela-serve-core on wrela-aws-heavy."
+  },
+  "complexity_delta": {
+    "tier_0a_rust_non_test_delta": 0,
+    "tier_0a_lean_defs_delta": 0,
+    "tier_0a_lean_theorems_delta": 0,
+    "tier_0b_lean_defs_delta": 0,
+    "tier_0b_lean_theorems_delta": 0,
+    "tier_1_rust_non_test_delta": 0,
+    "tier_1_recovery_edges_delta": 0,
+    "within_budget": true,
+    "base_vs_g4_preexisting_cumulative_deltas": {
+      "note": "au_complexity_ledger.py --check compares against the frozen G4 (762bef7) ledger; base commit da81ca1 already carries landed Foundation deltas from AU-A1/T1/R1/I1/H1. AU-P5 introduces strictly 0 net deltas relative to base da81ca1.",
+      "tier_0a_rust_non_test_delta": 0,
+      "tier_0a_lean_defs_delta": 81,
+      "tier_0a_lean_theorems_delta": 100,
+      "tier_0b_lean_defs_delta": 149,
+      "tier_0b_lean_theorems_delta": 75,
+      "tier_1_rust_non_test_delta": 645,
+      "tier_1_recovery_edges_delta": 0
+    }
+  },
+  "experiment_metrics": {
+    "arm": "g4",
+    "f4_extension_hook_ready": true,
+    "preregistered_seed": 20260505,
+    "total_seeded_transitions": 3600,
+    "transitions_per_witness": 1200,
+    "h1_parity_ok": true,
+    "cut_mode_matrix_cells": 32,
+    "cut_mode_supported_cells": 24,
+    "cut_mode_refused_cells": 8,
+    "interruption_boundaries_passed": 24,
+    "interruption_boundaries_total": 24,
+    "self_tests_passed": 17,
+    "gate_verdict": "QUALIFIED_WITH_MODE_BOUNDS",
+    "capability_blocked": false,
+    "disqualified_modes_count": 15,
+    "secret_leaks": 0,
+    "false_accepts": 0,
+    "obligation_violations": 0,
+    "certificate_crossover_n": 4,
+    "certificate_n16_canonical_vs_direct": "33 vs 240 (7.27x)",
+    "live_sandboxed_rv64_to_wasm_blackout_ms": 70.273,
+    "live_sandboxed_wasm_to_rv64_blackout_ms": 69.351,
+    "progress_max_service_gap_ms": 12.382,
+    "dashboard_payload_sha256": "40a0a998fa4d4aa072ea316e7450fa01b85ba667424cc9cffe9b7be76b7bfa3f"
+  },
+  "resource_samples": [
+    {
+      "command": "cargo clippy --manifest-path scripts/au_experiments/p5_replacement_cost/p5_driver/Cargo.toml --all-targets -- -D warnings",
+      "wall_seconds": 0.34,
+      "peak_rss_mib": 155.16
+    },
+    {
+      "command": "python3 scripts/au_experiments/p5_replacement_cost/run_p5.py --run --self-test --json",
+      "wall_seconds": 15.34,
+      "peak_rss_mib": 236.59
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "wall_seconds": 3.01,
+      "peak_rss_mib": 93.24
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "wall_seconds": 2.72,
+      "peak_rss_mib": 38.37
+    }
+  ],
+  "unresolved_assumptions": [
+    "AU-P5 executes G4-supported cuts live against compiled Tier 1 wrela-serve-core; live F4 single-owner fenced activation and paired-run/distributional handoff modes attach via the pre-registered `--arm f4 --f4-adapter` hook in AU-Y2 once AU-H2..H5 and AU-X4 land.",
+    "Distributed consensus cuts remain permanently unsupported and fail-closed refused across all 4 transfer modes in single-owner F4 handoff scope.",
+    "Interactive pause bounds (35.0 ms) reflect real AWS EBS NVMe fsync+dir_fsync durability latency on m7i.8xlarge; cold-spawning a fresh bwrap+seccomp-bpf target sandbox inside the blackout window (~69-70 ms) exceeds 35.0 ms and motivates pre-warming target sandboxes outside the fenced blackout window.",
+    "Unconverged dirty-rate rows (d=512 and d=4096 mutations/tick) exceed the 16 KiB/tick catch-up drain budget and report projected catch-up blackout explicitly tagged `projected_from_measured_per_delta_fsync`."
+  ],
+  "host_context": {
+    "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_wrela_aws_heavy_au_p5_impl"
+  }
+}

@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "wrela-au-p5-driver"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Tier 2B standalone live benchmark & validator driver for AU-P5 (EXP-5 replacement cost & interruption lab)."
+
+[dependencies]
+wrela-admit = { path = "../../../../tcb/wrela-admit" }
+wrela-serve-core = { path = "../../../../runtime/wrela-serve-core" }
+
+[lints.rust]
+unsafe_code = "forbid"
+warnings = "deny"
