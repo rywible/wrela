@@ -1,0 +1,461 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-I3",
+  "gate": null,
+  "track": "I",
+  "owner": "interactions_streams_owner",
+  "status": "passed",
+  "base_sha": "37c40d37dcacbe0b5ad2dcdcc72ee5f14598954a3dbcbf4232e64833796865e1",
+  "candidate_sha": "13486372b195b8b7f7ff1df7fad078bc87f0cf73c976983ee7c10f3710d691a9",
+  "branch": "t3/au-i3-supersedable-frames-best-effort",
+  "timestamp_utc": "2026-12-30T03:25:00Z",
+  "depends_on": [
+    "AU-I1"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    "lean/targets/WrelaTargets/Domains/InteractionStreams.lean",
+    "lean/ci/WrelaCI/AuInteractionStreamsTests.lean",
+    "runtime/wrela-serve-core/src/profiles/mod.rs",
+    "runtime/wrela-serve-core/src/profiles/supersedable.rs",
+    "runtime/wrela-serve-core/src/profiles/best_effort.rs",
+    "runtime/wrela-serve-core/tests/stream_profiles_tests.rs",
+    "tooling/wrela-sidecars/src/lib.rs",
+    "tooling/wrela-sidecars/src/profiles/mod.rs",
+    "tooling/wrela-sidecars/src/profiles/streams.rs",
+    "tooling/wrela-sidecars/tests/stream_sidecars_tests.rs",
+    "cas_seed/interactions/i3/stream_scenarios.json",
+    ".audit/architectural-unification/au-i3.json"
+  ],
+  "public_interfaces": [
+    {
+      "name": "lean_interaction_streams_domain",
+      "path": "lean/targets/WrelaTargets/Domains/InteractionStreams.lean",
+      "sha256": "e891c55a999c78ccfb6f4ed234895c07cd0653593e1702b1b216d1eb6b8e2940"
+    },
+    {
+      "name": "tier1_profiles_mod",
+      "path": "runtime/wrela-serve-core/src/profiles/mod.rs",
+      "sha256": "4d2c8f56d6cf849942ea486188274371f1610f39b75bcf551b9faaf5e8223afc"
+    },
+    {
+      "name": "tier1_supersedable_frame_sink",
+      "path": "runtime/wrela-serve-core/src/profiles/supersedable.rs",
+      "sha256": "4e8b64eaf620e9f38455d53e728d54ad64ef6316875d3434ea59b46b9c9264f9"
+    },
+    {
+      "name": "tier1_best_effort_sample_ring",
+      "path": "runtime/wrela-serve-core/src/profiles/best_effort.rs",
+      "sha256": "6784d5e7c04997c6ea6a6029e9ef234084c96c4d0113f202fed048543f42cce3"
+    },
+    {
+      "name": "tier2a_sidecar_profiles_mod",
+      "path": "tooling/wrela-sidecars/src/profiles/mod.rs",
+      "sha256": "ecf993a16d45da340a64da5a32d42028806646bdda2e7f86f5dacbee788e7420"
+    },
+    {
+      "name": "tier2a_sidecar_stream_consumers",
+      "path": "tooling/wrela-sidecars/src/profiles/streams.rs",
+      "sha256": "b84f67b859b544aabd0a730762a063ccf6294a178d3e2b1c7a71074eb4362dcd"
+    },
+    {
+      "name": "i3_stream_scenarios",
+      "path": "cas_seed/interactions/i3/stream_scenarios.json",
+      "sha256": "dab1a44435d1c423c81e85fa8a2d32b33f27fb4f6fa3583fee0002f15eaf9b39"
+    }
+  ],
+  "vector_digests": {
+    "stream_scenarios_json": "dab1a44435d1c423c81e85fa8a2d32b33f27fb4f6fa3583fee0002f15eaf9b39",
+    "lean_interaction_streams_sha256": "e891c55a999c78ccfb6f4ed234895c07cd0653593e1702b1b216d1eb6b8e2940",
+    "lean_au_interaction_streams_tests_sha256": "98663d38dcbca99096e5236bbea8ab4aab059181fabcf6d1b68adeb8b6fcc453",
+    "tier1_supersedable_rs_sha256": "4e8b64eaf620e9f38455d53e728d54ad64ef6316875d3434ea59b46b9c9264f9",
+    "tier1_best_effort_rs_sha256": "6784d5e7c04997c6ea6a6029e9ef234084c96c4d0113f202fed048543f42cce3",
+    "tier2a_sidecar_streams_rs_sha256": "b84f67b859b544aabd0a730762a063ccf6294a178d3e2b1c7a71074eb4362dcd",
+    "stream_profiles_tests_rs_sha256": "7db8308b4c4868512ca0164140247a702719aba401dc72e3ee8aa47ba567538c",
+    "stream_sidecars_tests_rs_sha256": "a32bfff2058a035b07dd221e29f42d0f179e7bbf1f8e6d6b0b55f4f54c7283ef"
+  },
+  "positive_fixtures": [
+    {
+      "id": "rust_fmt_check",
+      "command": "cargo fmt --all -- --check",
+      "expected": "exit_code=0, zero formatting diffs",
+      "observed": "exit_code=0 (wall=2.66s, rss=93.0MiB)",
+      "passed": true
+    },
+    {
+      "id": "lean_build_interaction_streams_and_ci_tests",
+      "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.InteractionStreams WrelaCI.AuInteractionStreamsTests",
+      "expected": "exit_code=0, zero warnings, zero errors",
+      "observed": "Build completed successfully (26 jobs; wall=0.19s, rss=121.36MiB)",
+      "passed": true
+    },
+    {
+      "id": "lean_dynamic_collect_axioms_and_zero_rv64_imports",
+      "command": "bash scripts/run_guarded.sh lake env lean --stdin (dynamic Lean.collectAxioms + .olean env.header.moduleNames zero-RV64 transitive import check on WrelaTargets.Domains.InteractionStreams)",
+      "expected": "0 transitive RV64 imports and every declaration axiom strictly subset of {propext, Quot.sound, Classical.choice}",
+      "observed": "TRANSITIVE_MODULES_COUNT=2490 WRELA_MODULES=[WrelaCore.Semantics, WrelaCore.Core.DataAndStreams, WrelaCore.Core.RelationsAndOwnership, WrelaCore.Core.RelationalContract, WrelaTargets.Domains.Interactions, WrelaTargets.Domains.InteractionStreams] RV64_IMPORTS=0; COLLECT_AXIOMS_PASS decls=494 theorems=191 axioms_used=[Quot.sound, Classical.choice, propext] forbidden=0",
+      "passed": true
+    },
+    {
+      "id": "lean_axioms_and_g4_parallel_plan_bridge",
+      "command": "bash scripts/run_guarded.sh lake env lean lean/ci/WrelaCI/AuInteractionStreamsTests.lean",
+      "expected": "All 25 printed theorem axiom sets strictly subset of {propext, Quot.sound, Classical.choice} and exact G4 ParallelPlan.splitBalanced bridge verified",
+      "observed": "25/25 theorems depend exclusively on subsets of {propext, Classical.choice, Quot.sound}; parallelPlan_splitBalanced_satisfies_frame_partition verified (wall=0.34s, rss=357.78MiB)",
+      "passed": true
+    },
+    {
+      "id": "rust_clippy_workspace_deny_warnings",
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "expected": "exit_code=0, zero warnings",
+      "observed": "exit_code=0 (wall=0.11s, rss=37.31MiB)",
+      "passed": true
+    },
+    {
+      "id": "rust_stream_profiles_tests",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core --test stream_profiles_tests --no-capture",
+      "expected": "4/4 Tier 1 tests pass covering out-of-order 4-worker parallel joins, supersede, stale filtering, negative rejections, bounded sample ring drops, secret redaction, durable WAL + 0600 secret recovery, and stream_scenarios.json parity",
+      "observed": "4 tests run: 4 passed, 0 skipped (wall=0.59s, rss=33.98MiB)",
+      "passed": true
+    },
+    {
+      "id": "rust_stream_sidecars_live_adversarial_stress_tests",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars --test stream_sidecars_tests --no-capture",
+      "expected": "3/3 Tier 2A live OS-isolated sidecar tests pass under saturated/frozen/terminated consumers, cancelled joins, reordered completions, and secret-bearing durable recovery with 0 partial frames, 0 secret leaks, 0 lost durable txs, explicit drops/supersedes, and measured latency/copy/queue telemetry",
+      "observed": "3 tests run: 3 passed, 0 skipped (wall=1.43s, rss=32.45MiB); durable_txs=64 base_p50_us=15836 base_p99_us=16592 press_p50_us=16145 press_p99_us=24387 press_max_us=24387 frame_published=181 frame_sink_superseded=77 frame_wire_superseded=56 frame_cancelled=2 frame_ooo_slices=380 frame_copy_bytes=1482752 sample_enqueued=1288 sample_ring_dropped=5016 sample_wire_dropped=1114 sample_max_q=16/16 sample_copy_bytes=20608 partial_frames_published=0 leaked_secret_bytes=0 lost_durable_transactions=0",
+      "passed": true
+    },
+    {
+      "id": "rust_serve_core_and_sidecars_nextest_ci",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core -p wrela-sidecars --test-threads 8",
+      "expected": "All wrela-serve-core and wrela-sidecars tests pass with 0 failures",
+      "observed": "120 tests run: 120 passed, 0 skipped (wall=33.48s, rss=498.37MiB)",
+      "passed": true
+    },
+    {
+      "id": "tcb_boundaries_and_self_test",
+      "command": "python3 scripts/check_tcb_boundaries.py --strict && python3 scripts/check_tcb_boundaries.py --self-test",
+      "expected": "violations=0 and all self-tests pass",
+      "observed": "PASS violations=0 (total_kernel_id_loc=73949; wall=3.80s, rss=92.86MiB), self-test PASS (wall=2.80s, rss=38.44MiB)",
+      "passed": true
+    },
+    {
+      "id": "incremental_complexity_budget_au_i3",
+      "command": "incremental diff check vs base 37c40d3 using scripts/au_complexity_ledger.py analyzers",
+      "expected": "Tier 0A=0, Tier 0B defs<=40/thms<=60, Tier 1 LOC<=450, new Tier 1 recovery edges<=2, core_kernel_id unchanged vs base",
+      "observed": "within_budget=true: t0a_rust=0, t0a_lean_defs=0, t0a_lean_thms=0, t0b_lean_defs=+28 (<=40), t0b_lean_thms=+25 (<=60), t1_rust_non_test=+439 (<=450), new_t1_recovery_edges=0 (<=2), core_kernel_id unchanged (3c2f1cb7...)",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "neg_partial_and_missing_slice_join_rejected",
+      "expected_first_rejection_boundary": "supersedable_frame_join",
+      "observed_first_rejection_boundary": "supersedable_frame_join",
+      "rejected": true,
+      "diagnostic": "Lean `joinSupersedableFrame_rejects_invalid_joins` & `neg_partial_cancelled_uninit_overlap_secret_rejected` return `.error (.missingSlice _)`; Rust `try_commit_generation` returns `Err(SupersedableError::MissingSlice)` with zero partial publish"
+    },
+    {
+      "id": "neg_mid_generation_and_worker_cancellation_discards_partial_retains_last_complete",
+      "expected_first_rejection_boundary": "supersedable_frame_join",
+      "observed_first_rejection_boundary": "supersedable_frame_join",
+      "rejected": true,
+      "diagnostic": "Lean `ci_neg_duplicate_extra_stale_expired_and_worker_cancel` returns `.error .cancelled`; Rust `cancel_active_generation` and `submit_slice(cancelled=true)` return `Err(SupersedableError::JoinCancelled)`/`Err(SupersedableError::NoActiveGeneration)`, zeroize partial slices, and retain `last_published`"
+    },
+    {
+      "id": "neg_uninitialized_padding_and_region_mismatch_rejected",
+      "expected_first_rejection_boundary": "supersedable_frame_slice_validation",
+      "observed_first_rejection_boundary": "supersedable_frame_slice_validation",
+      "rejected": true,
+      "diagnostic": "Lean returns `.error (.uninitializedOrPadding _)` and `.error (.regionMismatch _)`; Rust `submit_slice` returns `Err(SupersedableError::UninitializedOrPadding)` and `Err(SupersedableError::RegionMismatch)`"
+    },
+    {
+      "id": "neg_overlapping_and_gap_partitions_rejected",
+      "expected_first_rejection_boundary": "supersedable_frame_partition",
+      "observed_first_rejection_boundary": "supersedable_frame_partition",
+      "rejected": true,
+      "diagnostic": "Lean `regionsCoverFrom_bounds_and_disjoint` & `neg_partial_cancelled_uninit_overlap_secret_rejected` return `.error .invalidPartition`; Rust `begin_generation` returns `Err(SupersedableError::InvalidPartition)` for overlapping and gapped partitions"
+    },
+    {
+      "id": "neg_duplicate_extra_and_stale_generation_slices_handled_safely",
+      "expected_first_rejection_boundary": "supersedable_frame_slice_validation",
+      "observed_first_rejection_boundary": "supersedable_frame_slice_validation",
+      "rejected": true,
+      "diagnostic": "Lean `joinSupersedableFrame_stale_ignored` & `ci_neg_duplicate_extra_stale_expired_and_worker_cancel` reject duplicates/extras (`.duplicateSlice`, `.extraSlice`) and ignore stale gen completions; Rust rejects `DuplicateSlice`/`WorkerOutOfRange` and ignores stale gen slices with `stale_slices_ignored` counter"
+    },
+    {
+      "id": "neg_non_monotonic_generation_regression_and_expired_lifetime_rejected",
+      "expected_first_rejection_boundary": "supersedable_frame_publish_gate",
+      "observed_first_rejection_boundary": "supersedable_frame_publish_gate",
+      "rejected": true,
+      "diagnostic": "Lean `publishSupersedable_monotonic_gen` & `ci_neg_duplicate_extra_stale_expired_and_worker_cancel` reject stale gen regression and expired lifetime (`.lifetimeOrCapInvalid`); Rust returns `Err(SupersedableError::NonMonotonicGeneration)` and `Err(SupersedableError::LifetimeExpired)`"
+    },
+    {
+      "id": "neg_secret_flagged_and_canary_bytes_forbidden_in_frames_and_samples",
+      "expected_first_rejection_boundary": "stream_secret_isolation_gate",
+      "observed_first_rejection_boundary": "stream_secret_isolation_gate",
+      "rejected": true,
+      "diagnostic": "Lean `tryEmitSample_secret_sample_rejected` & `combined_system_secret_noninterference` reject secret-tagged frames/samples; Rust returns `Err(SupersedableError::SecretBytesForbidden)` and `SampleEmitStatus::DroppedSecretViolation` with 0 leaked canary bytes across all 7 scanned surfaces"
+    },
+    {
+      "id": "neg_capability_denied_and_invalid_profile_law_rejected",
+      "expected_first_rejection_boundary": "stream_capability_and_law_gate",
+      "observed_first_rejection_boundary": "stream_capability_and_law_gate",
+      "rejected": true,
+      "diagnostic": "Lean rejects missing capability (`.lifetimeOrCapInvalid`) and invalid law (`.lawInvalid`); Rust returns `Err(SupersedableError::CapabilityDenied)`, `Err(SupersedableError::InvalidLaw)`, `Err(BestEffortError::InvalidLaw)`, `Err(BestEffortError::ZeroCapacity)`, and `SampleEmitStatus::DroppedInvalid`"
+    },
+    {
+      "id": "neg_saturated_paused_and_terminated_consumers_drop_explicitly_without_durable_loss",
+      "expected_first_rejection_boundary": "best_effort_and_sidecar_backpressure_isolation",
+      "observed_first_rejection_boundary": "best_effort_and_sidecar_backpressure_isolation",
+      "rejected": true,
+      "diagnostic": "Lean `tryEmitSample_saturated_or_paused_drops`, `streams_never_interfere_with_durable`, and `presenter_sidecar_separated_from_command_gen_and_durable`; live OS sidecars triggered real kernel `WouldBlock` backpressure (`frame_wire_superseded=56`, `sample_ring_dropped=5016`, `sample_wire_dropped=1114`) and abrupt termination (`disconnected=true`) while committing and recovering all 64/64 durable txs and `0600` secret state"
+    },
+    {
+      "id": "neg_corrupt_truncated_and_tampered_wire_frames_rejected",
+      "expected_first_rejection_boundary": "sidecar_wire_codec_verification",
+      "observed_first_rejection_boundary": "sidecar_wire_codec_verification",
+      "rejected": true,
+      "diagnostic": "Rust `wire_codec_rejects_corrupt_partial_and_tampered_frames_and_catches_leaks` verifies `decode_and_verify_supersedable_wire_line` fails closed on truncated JSON lines and single-byte payload tampering via SHA-256 + `frame_digest`"
+    }
+  ],
+  "commands": [
+    {
+      "command": "cargo fmt --all -- --check",
+      "exit_code": 0,
+      "wall_seconds": 2.66,
+      "peak_rss_mib": 93.0
+    },
+    {
+      "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.InteractionStreams WrelaCI.AuInteractionStreamsTests",
+      "exit_code": 0,
+      "wall_seconds": 0.19,
+      "peak_rss_mib": 121.36
+    },
+    {
+      "command": "bash scripts/run_guarded.sh lake env lean --stdin (dynamic Lean.collectAxioms + .olean env.header.moduleNames zero-RV64 transitive import check on WrelaTargets.Domains.InteractionStreams)",
+      "exit_code": 0,
+      "wall_seconds": 1.16,
+      "peak_rss_mib": 1732.21
+    },
+    {
+      "command": "bash scripts/run_guarded.sh lake env lean lean/ci/WrelaCI/AuInteractionStreamsTests.lean",
+      "exit_code": 0,
+      "wall_seconds": 0.34,
+      "peak_rss_mib": 357.78
+    },
+    {
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "exit_code": 0,
+      "wall_seconds": 0.11,
+      "peak_rss_mib": 37.31
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core --test stream_profiles_tests --no-capture",
+      "exit_code": 0,
+      "wall_seconds": 0.59,
+      "peak_rss_mib": 33.98
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars --test stream_sidecars_tests --no-capture",
+      "exit_code": 0,
+      "wall_seconds": 1.43,
+      "peak_rss_mib": 32.45
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core -p wrela-sidecars --test-threads 8",
+      "exit_code": 0,
+      "wall_seconds": 33.48,
+      "peak_rss_mib": 498.37
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "exit_code": 0,
+      "wall_seconds": 3.8,
+      "peak_rss_mib": 92.86
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 2.8,
+      "peak_rss_mib": 38.44
+    }
+  ],
+  "proof_scope": {
+    "core_kernel_id": "3c2f1cb7884ef75103a1154879ea8914ac6800812657db6dedc9be24615504ee",
+    "core_kernel_id_unchanged": true,
+    "base_core_kernel_id": "3c2f1cb7884ef75103a1154879ea8914ac6800812657db6dedc9be24615504ee",
+    "runtime_id": "6dc6de5e4abe0e494a0c1f6c46a320d5e4ae643fae5e1d90f5b8a2717c96cf93",
+    "base_runtime_id": "5410c51801d6b459f08d73429b009a0893d96decda71c883c5458786b6e4ce8f",
+    "runtime_id_unchanged": false,
+    "target_cone_id": "c6cc2cb3a54617d7bdf37a0deda4ef1146345f1fb8b2e6f107f1937dc74f2a99",
+    "target_cone_modules": [
+      "WrelaTargets.Domains.InteractionStreams",
+      "WrelaTargets.Domains.Interactions"
+    ],
+    "interaction_streams_direct_imports": [
+      "WrelaTargets.Domains.Interactions"
+    ],
+    "interaction_streams_transitive_wrela_modules": [
+      "WrelaCore.Semantics",
+      "WrelaCore.Core.DataAndStreams",
+      "WrelaCore.Core.RelationsAndOwnership",
+      "WrelaCore.Core.RelationalContract",
+      "WrelaTargets.Domains.Interactions",
+      "WrelaTargets.Domains.InteractionStreams"
+    ],
+    "interaction_streams_transitive_rv64_paths": [],
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "dynamic_collect_axioms_summary": "decls=494 theorems=191 axioms_used=[Classical.choice, Quot.sound, propext] forbidden=0 transitive_modules=2490 rv64_imports=0",
+    "incremental_deltas_vs_base": {
+      "tier_0a_rust_non_test_delta": 0,
+      "tier_0a_lean_defs_delta": 0,
+      "tier_0a_lean_theorems_delta": 0,
+      "tier_0b_lean_defs_delta": 28,
+      "tier_0b_lean_theorems_delta": 25,
+      "tier_1_rust_non_test_delta": 439,
+      "new_tier_1_recovery_edges": 0
+    },
+    "axioms_verified_theorems": [
+      "WrelaTargets.Domains.InteractionStreams.regionsCoverFrom_bounds_and_disjoint",
+      "WrelaTargets.Domains.InteractionStreams.joinSupersedableFrame_perm_invariant",
+      "WrelaTargets.Domains.InteractionStreams.joinSupersedableFrame_stale_ignored",
+      "WrelaTargets.Domains.InteractionStreams.joinSupersedableFrame_ok_eligible",
+      "WrelaTargets.Domains.InteractionStreams.joinSupersedableFrame_rejects_invalid_joins",
+      "WrelaTargets.Domains.InteractionStreams.publishSupersedable_rejects_ineligible",
+      "WrelaTargets.Domains.InteractionStreams.publishSupersedable_monotonic_gen",
+      "WrelaTargets.Domains.InteractionStreams.publish_and_present_preserve_invariant",
+      "WrelaTargets.Domains.InteractionStreams.publishSupersedable_supersedes_unpresented",
+      "WrelaTargets.Domains.InteractionStreams.tryEmitSample_bounded_queue",
+      "WrelaTargets.Domains.InteractionStreams.tryEmitSample_drop_monotone_and_conserved",
+      "WrelaTargets.Domains.InteractionStreams.tryEmitSample_saturated_or_paused_drops",
+      "WrelaTargets.Domains.InteractionStreams.tryEmitSample_secret_sample_rejected",
+      "WrelaTargets.Domains.InteractionStreams.tryEmitSample_noninterference_secret_payload",
+      "WrelaTargets.Domains.InteractionStreams.streams_never_interfere_with_durable",
+      "WrelaTargets.Domains.InteractionStreams.presenter_sidecar_separated_from_command_gen_and_durable",
+      "WrelaTargets.Domains.InteractionStreams.combined_system_secret_noninterference",
+      "WrelaTargets.Domains.InteractionStreams.pos_supersedable_reordered_join_and_supersede",
+      "WrelaTargets.Domains.InteractionStreams.neg_partial_cancelled_uninit_overlap_secret_rejected",
+      "WrelaTargets.Domains.InteractionStreams.neg_saturated_paused_and_secret_sample_drops_without_durable_loss",
+      "WrelaCI.AuInteractionStreamsTests.parallelPlan_splitBalanced_satisfies_frame_partition",
+      "WrelaCI.AuInteractionStreamsTests.ci_supersedable_4worker_splitBalanced_out_of_order_and_supersede",
+      "WrelaCI.AuInteractionStreamsTests.ci_neg_duplicate_extra_stale_expired_and_worker_cancel",
+      "WrelaCI.AuInteractionStreamsTests.ci_neg_best_effort_secret_widening_and_overflow_bounds",
+      "WrelaCI.AuInteractionStreamsTests.ci_presenter_pause_and_crash_isolation_concrete"
+    ],
+    "notes": "WrelaTargets.Domains.InteractionStreams imports strictly WrelaTargets.Domains.Interactions (0 direct and 0 transitive imports of WrelaCore.Isa.Rv64 across all 2490 transitive modules in .olean env.header.moduleNames; all 494 declarations / 191 theorems dynamically audited via Lean.collectAxioms with axioms strictly in {propext, Quot.sound, Classical.choice}). WrelaCI.AuInteractionStreamsTests proves the exact G4 ParallelPlan.splitBalanced -> FrameRegion partition reuse theorem without importing RV64 into Tier 0B. core_kernel_id is bit-identical to base_sha 37c40d3 (0 Tier 0A deltas); runtime_id updates solely from adding supersedable.rs and best_effort.rs (+439 Tier 1 non-test LOC <= 450, 0 new recovery edges)."
+  },
+  "complexity_delta": {
+    "measurement_basis": "incremental_vs_base_37c40d3",
+    "tier_0a_rust_non_test_delta": 0,
+    "tier_0a_lean_defs_delta": 0,
+    "tier_0a_lean_theorems_delta": 0,
+    "tier_0b_lean_defs_delta": 28,
+    "tier_0b_lean_theorems_delta": 25,
+    "tier_1_rust_non_test_delta": 439,
+    "tier_1_recovery_edges_delta": 0,
+    "allocated_limits": {
+      "tier_0a_rust_non_test_loc_delta": 0,
+      "tier_0a_lean_non_thm_defs_delta": 0,
+      "tier_0a_lean_theorems_delta": 0,
+      "tier_0b_lean_non_thm_defs_delta": 40,
+      "tier_0b_lean_theorems_delta": 60,
+      "tier_1_rust_non_test_loc_delta": 450,
+      "new_tier_1_recovery_edges": 2
+    },
+    "within_budget": true
+  },
+  "live_stress_metrics": {
+    "scenario_id": "adv_saturated_frozen_stopped_consumers_with_secret_durable_recovery",
+    "durable_tx_count": 64,
+    "lost_durable_transactions": 0,
+    "partial_frames_published": 0,
+    "leaked_secret_bytes": 0,
+    "baseline_tx_latency_p50_us": 15836,
+    "baseline_tx_latency_p99_us": 16592,
+    "pressure_tx_latency_p50_us": 16145,
+    "pressure_tx_latency_p99_us": 24387,
+    "pressure_tx_latency_max_us": 24387,
+    "frame_published_count": 181,
+    "frame_sink_superseded_count": 77,
+    "frame_wire_superseded_count": 56,
+    "frame_cancelled_joins": 2,
+    "frame_out_of_order_slices": 380,
+    "frame_copy_bytes_total": 1482752,
+    "sample_enqueued_count": 1288,
+    "sample_ring_dropped_count": 5016,
+    "sample_wire_dropped_count": 1114,
+    "sample_max_queue_len": 16,
+    "sample_ring_capacity": 16,
+    "sample_copy_bytes_total": 20608
+  },
+  "resource_samples": [
+    {
+      "command": "cargo fmt --all -- --check",
+      "wall_seconds": 2.66,
+      "peak_rss_mib": 93.0
+    },
+    {
+      "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.InteractionStreams WrelaCI.AuInteractionStreamsTests",
+      "wall_seconds": 0.19,
+      "peak_rss_mib": 121.36
+    },
+    {
+      "command": "bash scripts/run_guarded.sh lake env lean --stdin (dynamic Lean.collectAxioms + .olean env.header.moduleNames zero-RV64 transitive import check on WrelaTargets.Domains.InteractionStreams)",
+      "wall_seconds": 1.16,
+      "peak_rss_mib": 1732.21
+    },
+    {
+      "command": "bash scripts/run_guarded.sh lake env lean lean/ci/WrelaCI/AuInteractionStreamsTests.lean",
+      "wall_seconds": 0.34,
+      "peak_rss_mib": 357.78
+    },
+    {
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "wall_seconds": 0.11,
+      "peak_rss_mib": 37.31
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core --test stream_profiles_tests --no-capture",
+      "wall_seconds": 0.59,
+      "peak_rss_mib": 33.98
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars --test stream_sidecars_tests --no-capture",
+      "wall_seconds": 1.43,
+      "peak_rss_mib": 32.45
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core -p wrela-sidecars --test-threads 8",
+      "wall_seconds": 33.48,
+      "peak_rss_mib": 498.37
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "wall_seconds": 3.8,
+      "peak_rss_mib": 92.86
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "wall_seconds": 2.8,
+      "peak_rss_mib": 38.44
+    }
+  ],
+  "unresolved_assumptions": [
+    "AU-I3 delivers the formal Tier 0B stream semantics, Tier 1 bounded supersedable frame sink and nonblocking best-effort sample ring, Tier 2A OS-isolated sidecar consumers, and adversarial live stress suite; shared runner dispatch wiring in runtime/wrela-serve-core/src/lib.rs and verify.sh au-interactions suite registration belong to coordinator integration (AU-X3).",
+    "Expiring leased command profile and isolated loopback receiver remain scoped to sibling package AU-I4.",
+    "The pinned G4 complexity_ledger_g4.json baseline precedes AU-A1/AU-R1/AU-T1/AU-I1 merges on base 37c40d3; AU-I3 incremental deltas vs base 37c40d3 strictly satisfy all AU-I3 per-package ceilings (0 Tier 0A, +28/40 T0B defs, +25/60 T0B thms, +439/450 T1 LOC, 0/2 T1 recovery edges)."
+  ],
+  "host_context": {
+    "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_remote_workspace_au_i3_impl",
+    "remote_workspace": "au-i3-impl"
+  }
+}
