@@ -24,6 +24,7 @@ use wrela_serve_core::profiles::supersedable::{PublishedFrame, SUPERSEDABLE_FRAM
 pub const SUPERSEDABLE_WIRE_SCHEMA_VERSION: u64 = 1;
 pub const BEST_EFFORT_WIRE_SCHEMA_VERSION: u64 = 1;
 pub const MAX_STREAM_WIRE_LINE_BYTES: usize = 512 * 1024;
+pub const MAX_RAW_WIRE_TRANSCRIPT_BYTES: usize = 8 * 1024 * 1024;
 const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const CONSUMER_POLL_SLEEP: Duration = Duration::from_millis(2);
 
@@ -33,7 +34,7 @@ const CONSUMER_POLL_SLEEP: Duration = Duration::from_millis(2);
 
 fn encode_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
     for &b in bytes {
         out.push(HEX[(b >> 4) as usize] as char);
         out.push(HEX[(b & 0x0f) as usize] as char);
@@ -118,7 +119,11 @@ pub fn decode_and_verify_supersedable_wire_line(
         .req_str("frame_digest")?
         .parse()
         .map_err(|e| format!("invalid frame_digest: {e}"))?;
-    let payload = decode_hex(v.req_str("payload_hex")?)?;
+    let payload_hex = v.req_str("payload_hex")?;
+    if payload_len == 0 || payload_hex.len() != payload_len.saturating_mul(2) {
+        return Err("partial or mismatched payload length".into());
+    }
+    let payload = decode_hex(payload_hex)?;
     if payload.len() != payload_len || payload.is_empty() {
         return Err("partial or mismatched payload length".into());
     }
@@ -281,6 +286,7 @@ pub enum FramePublishOutcome {
     SupersededQueued,
     DroppedDisconnected,
     DroppedOversized,
+    DroppedStaleGeneration,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -289,6 +295,7 @@ pub struct SupersedablePublisherStats {
     pub frames_superseded_on_wire: u64,
     pub frames_dropped_disconnected: u64,
     pub frames_dropped_oversized: u64,
+    pub frames_ignored_stale: u64,
     pub would_block_events: u64,
     pub wire_bytes_written: u64,
     pub disconnected: bool,
@@ -304,6 +311,7 @@ pub struct NonBlockingSupersedablePublisher<W: Write + Send> {
     in_flight: Vec<u8>,
     in_flight_offset: usize,
     latest_queued: Option<(u64, Vec<u8>)>,
+    highest_queued_or_sent_gen: u64,
     stats: SupersedablePublisherStats,
 }
 
@@ -314,16 +322,24 @@ impl<W: Write + Send> NonBlockingSupersedablePublisher<W> {
             in_flight: Vec::new(),
             in_flight_offset: 0,
             latest_queued: None,
+            highest_queued_or_sent_gen: 0,
             stats: SupersedablePublisherStats::default(),
         }
     }
 
     fn mark_disconnected(&mut self) {
         self.stats.disconnected = true;
-        self.in_flight.clear();
-        self.in_flight_offset = 0;
-        self.latest_queued = None;
-        self.stats.has_queued_latest = false;
+        if !self.in_flight.is_empty() {
+            self.in_flight.clear();
+            self.in_flight_offset = 0;
+            self.stats.frames_dropped_disconnected =
+                self.stats.frames_dropped_disconnected.saturating_add(1);
+        }
+        if self.latest_queued.take().is_some() {
+            self.stats.has_queued_latest = false;
+            self.stats.frames_dropped_disconnected =
+                self.stats.frames_dropped_disconnected.saturating_add(1);
+        }
     }
 
     fn flush_in_flight(&mut self) -> bool {
@@ -339,7 +355,7 @@ impl<W: Write + Send> NonBlockingSupersedablePublisher<W> {
                         self.stats.wire_bytes_written.saturating_add(n as u64);
                 }
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
-                    self.stats.would_block_events += 1;
+                    self.stats.would_block_events = self.stats.would_block_events.saturating_add(1);
                     return false;
                 }
                 Err(_) => {
@@ -351,7 +367,7 @@ impl<W: Write + Send> NonBlockingSupersedablePublisher<W> {
         if !self.in_flight.is_empty() {
             self.in_flight.clear();
             self.in_flight_offset = 0;
-            self.stats.frames_sent += 1;
+            self.stats.frames_sent = self.stats.frames_sent.saturating_add(1);
         }
         true
     }
@@ -375,38 +391,58 @@ impl<W: Write + Send> NonBlockingSupersedablePublisher<W> {
 
     pub fn try_publish_frame(&mut self, frame: &PublishedFrame) -> FramePublishOutcome {
         if self.stats.disconnected {
-            self.stats.frames_dropped_disconnected += 1;
+            self.stats.frames_dropped_disconnected =
+                self.stats.frames_dropped_disconnected.saturating_add(1);
             return FramePublishOutcome::DroppedDisconnected;
+        }
+        if frame.generation == 0 || frame.generation <= self.highest_queued_or_sent_gen {
+            self.stats.frames_ignored_stale = self.stats.frames_ignored_stale.saturating_add(1);
+            return FramePublishOutcome::DroppedStaleGeneration;
+        }
+        if frame.payload.len() > MAX_STREAM_WIRE_LINE_BYTES / 2 {
+            self.stats.frames_dropped_oversized =
+                self.stats.frames_dropped_oversized.saturating_add(1);
+            return FramePublishOutcome::DroppedOversized;
         }
         let wire = encode_supersedable_wire_line(frame).into_bytes();
         if wire.len() > MAX_STREAM_WIRE_LINE_BYTES {
-            self.stats.frames_dropped_oversized += 1;
+            self.stats.frames_dropped_oversized =
+                self.stats.frames_dropped_oversized.saturating_add(1);
             return FramePublishOutcome::DroppedOversized;
         }
         let _ = self.try_flush();
         if self.stats.disconnected {
-            self.stats.frames_dropped_disconnected += 1;
+            self.stats.frames_dropped_disconnected =
+                self.stats.frames_dropped_disconnected.saturating_add(1);
             return FramePublishOutcome::DroppedDisconnected;
         }
         if self.in_flight.is_empty() {
+            self.highest_queued_or_sent_gen = frame.generation;
             self.in_flight = wire;
             self.in_flight_offset = 0;
             if self.flush_in_flight() {
                 return FramePublishOutcome::SentImmediate;
             }
             if self.stats.disconnected {
-                self.stats.frames_dropped_disconnected += 1;
                 return FramePublishOutcome::DroppedDisconnected;
             }
             return FramePublishOutcome::QueuedLatest;
         }
+        if let Some((existing_gen, _)) = self.latest_queued.as_ref()
+            && frame.generation <= *existing_gen
+        {
+            self.stats.frames_ignored_stale = self.stats.frames_ignored_stale.saturating_add(1);
+            return FramePublishOutcome::DroppedStaleGeneration;
+        }
+        self.highest_queued_or_sent_gen = frame.generation;
         let superseded = self
             .latest_queued
             .replace((frame.generation, wire))
             .is_some();
         self.stats.has_queued_latest = true;
         if superseded {
-            self.stats.frames_superseded_on_wire += 1;
+            self.stats.frames_superseded_on_wire =
+                self.stats.frames_superseded_on_wire.saturating_add(1);
             FramePublishOutcome::SupersededQueued
         } else {
             FramePublishOutcome::QueuedLatest
@@ -464,8 +500,8 @@ pub struct SamplePublisherStats {
 impl SamplePublisherStats {
     pub const fn total_dropped(&self) -> u64 {
         self.samples_dropped_backpressure
-            + self.samples_dropped_disconnected
-            + self.samples_dropped_oversized
+            .saturating_add(self.samples_dropped_disconnected)
+            .saturating_add(self.samples_dropped_oversized)
     }
 }
 
@@ -490,8 +526,12 @@ impl<W: Write + Send> NonBlockingSamplePublisher<W> {
 
     fn mark_disconnected(&mut self) {
         self.stats.disconnected = true;
-        self.in_flight.clear();
-        self.in_flight_offset = 0;
+        if !self.in_flight.is_empty() {
+            self.in_flight.clear();
+            self.in_flight_offset = 0;
+            self.stats.samples_dropped_disconnected =
+                self.stats.samples_dropped_disconnected.saturating_add(1);
+        }
     }
 
     fn flush_in_flight(&mut self) -> bool {
@@ -507,7 +547,7 @@ impl<W: Write + Send> NonBlockingSamplePublisher<W> {
                         self.stats.wire_bytes_written.saturating_add(n as u64);
                 }
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
-                    self.stats.would_block_events += 1;
+                    self.stats.would_block_events = self.stats.would_block_events.saturating_add(1);
                     return false;
                 }
                 Err(_) => {
@@ -519,7 +559,7 @@ impl<W: Write + Send> NonBlockingSamplePublisher<W> {
         if !self.in_flight.is_empty() {
             self.in_flight.clear();
             self.in_flight_offset = 0;
-            self.stats.samples_sent += 1;
+            self.stats.samples_sent = self.stats.samples_sent.saturating_add(1);
         }
         true
     }
@@ -533,27 +573,31 @@ impl<W: Write + Send> NonBlockingSamplePublisher<W> {
 
     pub fn try_publish_sample(&mut self, sample: &PublicSample) -> SamplePublishOutcome {
         if self.stats.disconnected {
-            self.stats.samples_dropped_disconnected += 1;
+            self.stats.samples_dropped_disconnected =
+                self.stats.samples_dropped_disconnected.saturating_add(1);
             return SamplePublishOutcome::DroppedDisconnected;
         }
         if !self.flush_in_flight() {
             if self.stats.disconnected {
-                self.stats.samples_dropped_disconnected += 1;
+                self.stats.samples_dropped_disconnected =
+                    self.stats.samples_dropped_disconnected.saturating_add(1);
                 return SamplePublishOutcome::DroppedDisconnected;
             }
-            self.stats.samples_dropped_backpressure += 1;
+            self.stats.samples_dropped_backpressure =
+                self.stats.samples_dropped_backpressure.saturating_add(1);
             return SamplePublishOutcome::DroppedBackpressure;
         }
         let wire = encode_best_effort_wire_line(sample).into_bytes();
         if wire.len() > MAX_STREAM_WIRE_LINE_BYTES {
-            self.stats.samples_dropped_oversized += 1;
+            self.stats.samples_dropped_oversized =
+                self.stats.samples_dropped_oversized.saturating_add(1);
             return SamplePublishOutcome::DroppedOversized;
         }
         match self.writer.write(&wire) {
             Ok(n) if n == wire.len() => {
                 self.stats.wire_bytes_written =
                     self.stats.wire_bytes_written.saturating_add(n as u64);
-                self.stats.samples_sent += 1;
+                self.stats.samples_sent = self.stats.samples_sent.saturating_add(1);
                 SamplePublishOutcome::SentImmediate
             }
             Ok(n) if n > 0 => {
@@ -565,17 +609,20 @@ impl<W: Write + Send> NonBlockingSamplePublisher<W> {
             }
             Ok(_) => {
                 self.mark_disconnected();
-                self.stats.samples_dropped_disconnected += 1;
+                self.stats.samples_dropped_disconnected =
+                    self.stats.samples_dropped_disconnected.saturating_add(1);
                 SamplePublishOutcome::DroppedDisconnected
             }
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
-                self.stats.would_block_events += 1;
-                self.stats.samples_dropped_backpressure += 1;
+                self.stats.would_block_events = self.stats.would_block_events.saturating_add(1);
+                self.stats.samples_dropped_backpressure =
+                    self.stats.samples_dropped_backpressure.saturating_add(1);
                 SamplePublishOutcome::DroppedBackpressure
             }
             Err(_) => {
                 self.mark_disconnected();
-                self.stats.samples_dropped_disconnected += 1;
+                self.stats.samples_dropped_disconnected =
+                    self.stats.samples_dropped_disconnected.saturating_add(1);
                 SamplePublishOutcome::DroppedDisconnected
             }
         }
@@ -639,28 +686,30 @@ pub struct IsolatedFramePresenter {
     handle: Option<JoinHandle<()>>,
 }
 
-fn process_presenter_lines(buf: &mut Vec<u8>, report: &Arc<Mutex<FramePresenterReport>>) {
-    while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-        let raw_line: Vec<u8> = buf.drain(..=pos).collect();
-        let line_str = String::from_utf8_lossy(&raw_line);
-        let mut guard = report.lock().expect("presenter report lock");
-        if guard.raw_wire_transcript.len() < 8 * 1024 * 1024 {
-            guard.raw_wire_transcript.extend_from_slice(&raw_line);
+fn process_presenter_line(raw_line: &[u8], report: &Arc<Mutex<FramePresenterReport>>) {
+    let line_str = String::from_utf8_lossy(raw_line);
+    let mut guard = report.lock().expect("presenter report lock");
+    if guard
+        .raw_wire_transcript
+        .len()
+        .saturating_add(raw_line.len())
+        <= MAX_RAW_WIRE_TRANSCRIPT_BYTES
+    {
+        guard.raw_wire_transcript.extend_from_slice(raw_line);
+    }
+    guard.total_wire_bytes = guard.total_wire_bytes.saturating_add(raw_line.len() as u64);
+    match decode_and_verify_supersedable_wire_line(&line_str) {
+        Ok(frame) => {
+            let last_gen = guard.presented_generations.last().copied().unwrap_or(0);
+            if frame.generation > last_gen {
+                guard.presented_generations.push(frame.generation);
+                guard.presented_frames.push(frame);
+            } else {
+                guard.non_monotonic_ignored = guard.non_monotonic_ignored.saturating_add(1);
+            }
         }
-        guard.total_wire_bytes = guard.total_wire_bytes.saturating_add(raw_line.len() as u64);
-        match decode_and_verify_supersedable_wire_line(&line_str) {
-            Ok(frame) => {
-                let last_gen = guard.presented_generations.last().copied().unwrap_or(0);
-                if frame.generation > last_gen {
-                    guard.presented_generations.push(frame.generation);
-                    guard.presented_frames.push(frame);
-                } else {
-                    guard.non_monotonic_ignored += 1;
-                }
-            }
-            Err(_) => {
-                guard.rejected_corrupt_lines += 1;
-            }
+        Err(_) => {
+            guard.rejected_corrupt_lines = guard.rejected_corrupt_lines.saturating_add(1);
         }
     }
 }
@@ -670,10 +719,13 @@ fn run_stream_reader_loop<R: Read>(
     paused: &Arc<AtomicBool>,
     stop: &Arc<AtomicBool>,
     abrupt_kill: &Arc<AtomicBool>,
-    mut on_chunk: impl FnMut(&mut Vec<u8>),
+    mut on_line: impl FnMut(&[u8]),
+    mut on_oversized: impl FnMut(u64),
+    mut on_discarded_bytes: impl FnMut(u64),
 ) {
     let mut line_buf = Vec::with_capacity(8192);
     let mut tmp = [0u8; 4096];
+    let mut discarding_oversized = false;
     let mut stop_deadline: Option<Instant> = None;
     loop {
         if abrupt_kill.load(Ordering::Acquire) {
@@ -687,13 +739,46 @@ fn run_stream_reader_loop<R: Read>(
             continue;
         }
         match stream.read(&mut tmp) {
-            Ok(0) => {
-                on_chunk(&mut line_buf);
-                break;
-            }
+            Ok(0) => break,
             Ok(n) => {
-                line_buf.extend_from_slice(&tmp[..n]);
-                on_chunk(&mut line_buf);
+                let mut slice = &tmp[..n];
+                while !slice.is_empty() {
+                    if discarding_oversized {
+                        if let Some(nl_pos) = slice.iter().position(|&b| b == b'\n') {
+                            on_discarded_bytes((nl_pos + 1) as u64);
+                            slice = &slice[nl_pos + 1..];
+                            discarding_oversized = false;
+                        } else {
+                            on_discarded_bytes(slice.len() as u64);
+                            break;
+                        }
+                    } else if let Some(nl_pos) = slice.iter().position(|&b| b == b'\n') {
+                        let seg_len = nl_pos + 1;
+                        if line_buf.len().saturating_add(seg_len) > MAX_STREAM_WIRE_LINE_BYTES {
+                            let discarded = (line_buf.len() as u64).saturating_add(seg_len as u64);
+                            line_buf.clear();
+                            line_buf.shrink_to(8192);
+                            on_oversized(discarded);
+                        } else {
+                            line_buf.extend_from_slice(&slice[..seg_len]);
+                            on_line(&line_buf);
+                            line_buf.clear();
+                        }
+                        slice = &slice[seg_len..];
+                    } else {
+                        if line_buf.len().saturating_add(slice.len()) > MAX_STREAM_WIRE_LINE_BYTES {
+                            let discarded =
+                                (line_buf.len() as u64).saturating_add(slice.len() as u64);
+                            line_buf.clear();
+                            line_buf.shrink_to(8192);
+                            discarding_oversized = true;
+                            on_oversized(discarded);
+                        } else {
+                            line_buf.extend_from_slice(slice);
+                        }
+                        break;
+                    }
+                }
                 if stop.load(Ordering::Acquire) {
                     stop_deadline = Some(Instant::now() + Duration::from_millis(50));
                 }
@@ -711,6 +796,31 @@ fn run_stream_reader_loop<R: Read>(
             Err(_) => break,
         }
     }
+}
+
+fn run_presenter_stream<R: Read>(
+    stream: R,
+    paused: &Arc<AtomicBool>,
+    stop: &Arc<AtomicBool>,
+    abrupt_kill: &Arc<AtomicBool>,
+    report: &Arc<Mutex<FramePresenterReport>>,
+) {
+    run_stream_reader_loop(
+        stream,
+        paused,
+        stop,
+        abrupt_kill,
+        |line| process_presenter_line(line, report),
+        |bytes| {
+            let mut guard = report.lock().expect("presenter report lock");
+            guard.rejected_corrupt_lines = guard.rejected_corrupt_lines.saturating_add(1);
+            guard.total_wire_bytes = guard.total_wire_bytes.saturating_add(bytes);
+        },
+        |bytes| {
+            let mut guard = report.lock().expect("presenter report lock");
+            guard.total_wire_bytes = guard.total_wire_bytes.saturating_add(bytes);
+        },
+    );
 }
 
 impl IsolatedFramePresenter {
@@ -738,9 +848,7 @@ impl IsolatedFramePresenter {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let _ = stream.set_nonblocking(true);
-                        run_stream_reader_loop(stream, &p, &st, &ak, |buf| {
-                            process_presenter_lines(buf, &rep);
-                        });
+                        run_presenter_stream(stream, &p, &st, &ak, &rep);
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
                         thread::sleep(CONSUMER_POLL_SLEEP);
@@ -782,9 +890,7 @@ impl IsolatedFramePresenter {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let _ = stream.set_nonblocking(true);
-                        run_stream_reader_loop(stream, &p, &st, &ak, |buf| {
-                            process_presenter_lines(buf, &rep);
-                        });
+                        run_presenter_stream(stream, &p, &st, &ak, &rep);
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
                         thread::sleep(CONSUMER_POLL_SLEEP);
@@ -861,20 +967,49 @@ pub struct IsolatedSampleConsumer {
     handle: Option<JoinHandle<()>>,
 }
 
-fn process_sample_lines(buf: &mut Vec<u8>, report: &Arc<Mutex<SampleConsumerReport>>) {
-    while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-        let raw_line: Vec<u8> = buf.drain(..=pos).collect();
-        let line_str = String::from_utf8_lossy(&raw_line);
-        let mut guard = report.lock().expect("sample consumer report lock");
-        if guard.raw_wire_transcript.len() < 8 * 1024 * 1024 {
-            guard.raw_wire_transcript.extend_from_slice(&raw_line);
-        }
-        guard.total_wire_bytes = guard.total_wire_bytes.saturating_add(raw_line.len() as u64);
-        match decode_best_effort_wire_line(&line_str) {
-            Ok(sample) => guard.received_samples.push(sample),
-            Err(_) => guard.rejected_malformed_lines += 1,
+fn process_sample_line(raw_line: &[u8], report: &Arc<Mutex<SampleConsumerReport>>) {
+    let line_str = String::from_utf8_lossy(raw_line);
+    let mut guard = report.lock().expect("sample consumer report lock");
+    if guard
+        .raw_wire_transcript
+        .len()
+        .saturating_add(raw_line.len())
+        <= MAX_RAW_WIRE_TRANSCRIPT_BYTES
+    {
+        guard.raw_wire_transcript.extend_from_slice(raw_line);
+    }
+    guard.total_wire_bytes = guard.total_wire_bytes.saturating_add(raw_line.len() as u64);
+    match decode_best_effort_wire_line(&line_str) {
+        Ok(sample) => guard.received_samples.push(sample),
+        Err(_) => {
+            guard.rejected_malformed_lines = guard.rejected_malformed_lines.saturating_add(1);
         }
     }
+}
+
+fn run_sample_stream<R: Read>(
+    stream: R,
+    paused: &Arc<AtomicBool>,
+    stop: &Arc<AtomicBool>,
+    abrupt_kill: &Arc<AtomicBool>,
+    report: &Arc<Mutex<SampleConsumerReport>>,
+) {
+    run_stream_reader_loop(
+        stream,
+        paused,
+        stop,
+        abrupt_kill,
+        |line| process_sample_line(line, report),
+        |bytes| {
+            let mut guard = report.lock().expect("sample consumer report lock");
+            guard.rejected_malformed_lines = guard.rejected_malformed_lines.saturating_add(1);
+            guard.total_wire_bytes = guard.total_wire_bytes.saturating_add(bytes);
+        },
+        |bytes| {
+            let mut guard = report.lock().expect("sample consumer report lock");
+            guard.total_wire_bytes = guard.total_wire_bytes.saturating_add(bytes);
+        },
+    );
 }
 
 impl IsolatedSampleConsumer {
@@ -902,9 +1037,7 @@ impl IsolatedSampleConsumer {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let _ = stream.set_nonblocking(true);
-                        run_stream_reader_loop(stream, &p, &st, &ak, |buf| {
-                            process_sample_lines(buf, &rep);
-                        });
+                        run_sample_stream(stream, &p, &st, &ak, &rep);
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
                         thread::sleep(CONSUMER_POLL_SLEEP);
@@ -946,9 +1079,7 @@ impl IsolatedSampleConsumer {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let _ = stream.set_nonblocking(true);
-                        run_stream_reader_loop(stream, &p, &st, &ak, |buf| {
-                            process_sample_lines(buf, &rep);
-                        });
+                        run_sample_stream(stream, &p, &st, &ak, &rep);
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
                         thread::sleep(CONSUMER_POLL_SLEEP);
@@ -1013,5 +1144,184 @@ impl Drop for IsolatedSampleConsumer {
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+
+    struct ScriptedWriter {
+        actions: std::collections::VecDeque<io::Result<usize>>,
+        written: Vec<u8>,
+    }
+
+    impl ScriptedWriter {
+        fn new(actions: Vec<io::Result<usize>>) -> Self {
+            Self {
+                actions: actions.into(),
+                written: Vec::new(),
+            }
+        }
+    }
+
+    impl Write for ScriptedWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            match self.actions.pop_front() {
+                Some(Ok(n)) => {
+                    let k = n.min(buf.len());
+                    self.written.extend_from_slice(&buf[..k]);
+                    Ok(k)
+                }
+                Some(Err(e)) => Err(e),
+                None => {
+                    self.written.extend_from_slice(buf);
+                    Ok(buf.len())
+                }
+            }
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn mk_published_frame(gen_id: u64, payload: Vec<u8>) -> PublishedFrame {
+        let payload_sha256 = sha256(&payload);
+        let mut h = Hasher::new();
+        h.update_domain(SUPERSEDABLE_FRAME_DOMAIN);
+        h.update_len_prefixed(b"test_port");
+        h.update_len_prefixed(&gen_id.to_be_bytes());
+        h.update_len_prefixed(&1u64.to_be_bytes());
+        h.update_len_prefixed(payload_sha256.as_bytes());
+        PublishedFrame {
+            generation: gen_id,
+            port_name: "test_port".into(),
+            payload,
+            payload_sha256,
+            frame_digest: h.finalize(),
+            lifetime_epoch: 1,
+            copy_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn sidecar_publisher_and_report_counters_saturate_at_u64_max() {
+        let w = ScriptedWriter::new(vec![
+            Ok(4),
+            Err(io::Error::new(ErrorKind::WouldBlock, "full")),
+            Err(io::Error::new(ErrorKind::WouldBlock, "full")),
+            Err(io::Error::new(ErrorKind::WouldBlock, "full")),
+            Err(io::Error::new(ErrorKind::BrokenPipe, "closed")),
+        ]);
+        let mut fp = NonBlockingSupersedablePublisher::new(w);
+        fp.stats = SupersedablePublisherStats {
+            frames_sent: u64::MAX,
+            frames_superseded_on_wire: u64::MAX,
+            frames_dropped_disconnected: u64::MAX,
+            frames_dropped_oversized: u64::MAX,
+            frames_ignored_stale: u64::MAX,
+            would_block_events: u64::MAX,
+            wire_bytes_written: u64::MAX,
+            disconnected: false,
+            has_queued_latest: false,
+        };
+        let f1 = mk_published_frame(1, vec![1u8; 8]);
+        let f2 = mk_published_frame(2, vec![2u8; 8]);
+        let f3 = mk_published_frame(3, vec![3u8; 8]);
+        let f_big = mk_published_frame(4, vec![4u8; MAX_STREAM_WIRE_LINE_BYTES / 2 + 1]);
+        assert_eq!(fp.try_publish_frame(&f1), FramePublishOutcome::QueuedLatest);
+        assert_eq!(
+            fp.try_publish_frame(&f1),
+            FramePublishOutcome::DroppedStaleGeneration
+        );
+        assert_eq!(fp.try_publish_frame(&f2), FramePublishOutcome::QueuedLatest);
+        assert_eq!(
+            fp.try_publish_frame(&f3),
+            FramePublishOutcome::SupersededQueued
+        );
+        assert_eq!(
+            fp.try_publish_frame(&f_big),
+            FramePublishOutcome::DroppedOversized
+        );
+        assert!(!fp.try_flush());
+        assert!(fp.stats().disconnected);
+        let st = fp.stats();
+        assert_eq!(st.frames_sent, u64::MAX);
+        assert_eq!(st.frames_superseded_on_wire, u64::MAX);
+        assert_eq!(st.frames_dropped_disconnected, u64::MAX);
+        assert_eq!(st.frames_dropped_oversized, u64::MAX);
+        assert_eq!(st.frames_ignored_stale, u64::MAX);
+        assert_eq!(st.would_block_events, u64::MAX);
+        assert_eq!(st.wire_bytes_written, u64::MAX);
+
+        let sw = ScriptedWriter::new(vec![
+            Ok(4),
+            Err(io::Error::new(ErrorKind::WouldBlock, "full")),
+            Err(io::Error::new(ErrorKind::BrokenPipe, "closed")),
+        ]);
+        let mut sp = NonBlockingSamplePublisher::new(sw);
+        sp.stats = SamplePublisherStats {
+            samples_sent: u64::MAX,
+            samples_dropped_backpressure: u64::MAX,
+            samples_dropped_disconnected: u64::MAX,
+            samples_dropped_oversized: u64::MAX,
+            would_block_events: u64::MAX,
+            wire_bytes_written: u64::MAX,
+            disconnected: false,
+        };
+        let sample = PublicSample {
+            sample_seq: 1,
+            port_name: "p".into(),
+            event_seq: 1,
+            handler_cmd: 1,
+            public_words: vec![7],
+            redacted_indices: vec![],
+            latency_us: 1,
+        };
+        assert_eq!(
+            sp.try_publish_sample(&sample),
+            SamplePublishOutcome::SentImmediate
+        );
+        assert_eq!(
+            sp.try_publish_sample(&sample),
+            SamplePublishOutcome::DroppedBackpressure
+        );
+        assert_eq!(
+            sp.try_publish_sample(&sample),
+            SamplePublishOutcome::DroppedDisconnected
+        );
+        assert_eq!(sp.stats().total_dropped(), u64::MAX);
+        assert_eq!(sp.stats().samples_dropped_disconnected, u64::MAX);
+        assert_eq!(sp.stats().samples_dropped_backpressure, u64::MAX);
+        assert_eq!(sp.stats().would_block_events, u64::MAX);
+
+        // Report saturation checks
+        let p_rep = Arc::new(Mutex::new(FramePresenterReport {
+            presented_frames: vec![],
+            presented_generations: vec![10],
+            rejected_corrupt_lines: u64::MAX,
+            non_monotonic_ignored: u64::MAX,
+            total_wire_bytes: u64::MAX,
+            raw_wire_transcript: vec![],
+        }));
+        process_presenter_line(b"corrupt\n", &p_rep);
+        process_presenter_line(encode_supersedable_wire_line(&f1).as_bytes(), &p_rep);
+        let pg = p_rep.lock().unwrap();
+        assert_eq!(pg.rejected_corrupt_lines, u64::MAX);
+        assert_eq!(pg.non_monotonic_ignored, u64::MAX);
+        assert_eq!(pg.total_wire_bytes, u64::MAX);
+        drop(pg);
+
+        let s_rep = Arc::new(Mutex::new(SampleConsumerReport {
+            received_samples: vec![],
+            rejected_malformed_lines: u64::MAX,
+            total_wire_bytes: u64::MAX,
+            raw_wire_transcript: vec![],
+        }));
+        process_sample_line(b"malformed\n", &s_rep);
+        let sg = s_rep.lock().unwrap();
+        assert_eq!(sg.rejected_malformed_lines, u64::MAX);
+        assert_eq!(sg.total_wire_bytes, u64::MAX);
     }
 }

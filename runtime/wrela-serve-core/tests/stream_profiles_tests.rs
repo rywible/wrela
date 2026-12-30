@@ -12,7 +12,7 @@ use wrela_admit::elf::EffectRecord;
 use wrela_admit::json::parse_json;
 use wrela_admit::sha256::{BehaviorId, sha256};
 use wrela_serve_core::profiles::best_effort::{
-    BestEffortError, BestEffortSampleRing, SampleEmitStatus, SampleInput,
+    BestEffortError, BestEffortSampleRing, BestEffortTelemetry, SampleEmitStatus, SampleInput,
 };
 use wrela_serve_core::profiles::supersedable::{
     ByteSliceRegion, SupersedableError, SupersedableFrameSink, WorkerSliceCompletion,
@@ -731,4 +731,123 @@ fn durable_secret_recovery_with_saturated_streams_and_i3_scenario_vectors() {
     assert!(sample_ring.telemetry().dropped_overflow >= 1);
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn supersedable_rejects_cancelled_gen_reuse_and_active_gen_regression() {
+    let law = ObservableProfileLaw::canonical(ProfileKind::Supersedable);
+    let mut sink = SupersedableFrameSink::new("public_frame", law).unwrap();
+    let regions = split_balanced_regions(32, 2).unwrap();
+
+    // Start gen 2, submit partial slice 0, then cancel gen 2.
+    sink.begin_generation(2, 32, regions.clone(), true, (1, Some(100)))
+        .unwrap();
+    sink.submit_slice(mk_slice(0, 2, regions[0], vec![0xAA; 16]))
+        .unwrap();
+    assert!(sink.cancel_active_generation());
+    assert!(sink.active_generation().is_none());
+
+    // Reusing cancelled gen 2 (or lower gen 1) MUST be rejected so stale slices cannot contaminate!
+    assert_eq!(
+        sink.begin_generation(2, 32, regions.clone(), true, (1, Some(100))),
+        Err(SupersedableError::NonMonotonicGeneration)
+    );
+    assert_eq!(
+        sink.begin_generation(1, 32, regions.clone(), true, (1, Some(100))),
+        Err(SupersedableError::NonMonotonicGeneration)
+    );
+
+    // Start gen 5, submit slice 0, then attempt active-generation regression to gen 3 (or 5).
+    sink.begin_generation(5, 32, regions.clone(), true, (1, Some(100)))
+        .unwrap();
+    sink.submit_slice(mk_slice(0, 5, regions[0], vec![0x50; 16]))
+        .unwrap();
+    assert_eq!(
+        sink.begin_generation(3, 32, regions.clone(), true, (1, Some(100))),
+        Err(SupersedableError::NonMonotonicGeneration)
+    );
+    assert_eq!(
+        sink.begin_generation(5, 32, regions.clone(), true, (1, Some(100))),
+        Err(SupersedableError::NonMonotonicGeneration)
+    );
+    // Active gen 5 remains intact; stale slice from cancelled gen 2 is ignored and cannot contaminate.
+    assert_eq!(sink.active_generation(), Some(5));
+    assert!(
+        !sink
+            .submit_slice(mk_slice(1, 2, regions[1], vec![0xEE; 16]))
+            .unwrap()
+    );
+    assert_eq!(sink.telemetry().stale_slices_ignored, 1);
+
+    // Completing gen 5 commits cleanly with exact gen-5 payload.
+    assert!(
+        sink.submit_slice(mk_slice(1, 5, regions[1], vec![0x51; 16]))
+            .unwrap()
+    );
+    let f5 = sink.try_commit_generation(1, 10, &[]).unwrap();
+    assert_eq!(f5.generation, 5);
+    assert_eq!(&f5.payload[..16], &[0x50; 16]);
+    assert_eq!(&f5.payload[16..], &[0x51; 16]);
+}
+
+#[test]
+fn best_effort_enforces_total_word_bound_before_redaction_and_saturates_total_dropped() {
+    let mut law = ObservableProfileLaw::canonical(ProfileKind::BestEffort);
+    law.max_payload_bytes = 1024;
+    let mut ring = BestEffortSampleRing::new("bounded_sample", law, 8).unwrap();
+
+    // Mask ALL 100_000 words so public_words would be 0 bytes if only post-redaction bytes were checked.
+    let mut mask = SecretMask::new();
+    for idx in 0..100_000usize {
+        mask.word_indices.insert(idx);
+    }
+    let huge_masked_words = vec![42u64; 100_000];
+    assert_eq!(
+        ring.try_push_public(
+            SampleInput {
+                event_seq: 1,
+                handler_cmd: 1,
+                state_words: &huge_masked_words,
+                capability_granted: true,
+                raw_secret_present: false,
+                latency_us: 7,
+            },
+            &mask,
+            &[],
+        ),
+        SampleEmitStatus::DroppedInvalid(1)
+    );
+    assert_eq!(ring.telemetry().queue_len, 0);
+    assert_eq!(ring.telemetry().enqueued_count, 0);
+    assert_eq!(ring.telemetry().dropped_invalid, 1);
+
+    // Verify secret leak check still catches an unmasked canary before oversized DropInvalid!
+    let mut unmasked_huge = vec![1u64; 200];
+    let canary = 0xDEAD_BEEF_CAFE_BABEu64;
+    unmasked_huge[150] = canary;
+    assert_eq!(
+        ring.try_push_public(
+            SampleInput {
+                event_seq: 2,
+                handler_cmd: 1,
+                state_words: &unmasked_huge,
+                capability_granted: true,
+                raw_secret_present: false,
+                latency_us: 7,
+            },
+            &SecretMask::new(),
+            &[canary],
+        ),
+        SampleEmitStatus::DroppedSecretViolation(1)
+    );
+
+    // Verify saturating total_dropped() at u64::MAX without overflow panic.
+    let sat_tel = BestEffortTelemetry {
+        dropped_overflow: u64::MAX,
+        dropped_paused: u64::MAX,
+        dropped_invalid: 10,
+        dropped_secret: 5,
+        ..Default::default()
+    };
+    assert_eq!(sat_tel.total_dropped(), u64::MAX);
 }

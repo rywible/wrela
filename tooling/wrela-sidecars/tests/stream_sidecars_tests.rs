@@ -13,7 +13,10 @@
 //!      continued uninterrupted durable transactions, and full recovery of durable + 0600
 //!      secret state with zero lost durable work and zero leaked private bytes.
 
+use std::collections::VecDeque;
 use std::fs;
+use std::io::{self, ErrorKind, Write};
+use std::net::TcpStream;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -24,10 +27,10 @@ use std::time::{Duration, Instant};
 use wrela_admit::elf::EffectRecord;
 use wrela_admit::json::parse_json;
 use wrela_admit::sha256::{BehaviorId, sha256};
-use wrela_serve_core::profiles::best_effort::{BestEffortSampleRing, SampleInput};
+use wrela_serve_core::profiles::best_effort::{BestEffortSampleRing, PublicSample, SampleInput};
 use wrela_serve_core::profiles::supersedable::{
-    SupersedableError, SupersedableFrameSink, WorkerSliceCompletion, scrub_public_words_le,
-    split_balanced_regions,
+    PublishedFrame, SUPERSEDABLE_FRAME_DOMAIN, SupersedableError, SupersedableFrameSink,
+    WorkerSliceCompletion, scrub_public_words_le, split_balanced_regions,
 };
 use wrela_serve_core::profiles::{
     BoundaryObs, DeploymentBinding, MixedDecisionOutcome, MixedTransitionRequest,
@@ -40,7 +43,8 @@ use wrela_serve_core::{
 };
 use wrela_sidecars::profiles::streams::{
     FramePublishOutcome, IsolatedFramePresenter, IsolatedSampleConsumer,
-    NonBlockingSamplePublisher, NonBlockingSupersedablePublisher, SamplePublishOutcome,
+    MAX_RAW_WIRE_TRANSCRIPT_BYTES, MAX_STREAM_WIRE_LINE_BYTES, NonBlockingSamplePublisher,
+    NonBlockingSupersedablePublisher, SamplePublishOutcome, SamplePublisherStats,
     decode_and_verify_supersedable_wire_line, encode_best_effort_wire_line,
     encode_supersedable_wire_line, find_secret_canary_leak,
 };
@@ -904,4 +908,325 @@ fn live_loopback_tcp_sidecar_consumers_separate_presentation_from_command_genera
     assert_eq!(p_rep.rejected_corrupt_lines, 0);
     assert_eq!(s_rep.received_samples.len(), 5);
     assert_eq!(s_rep.rejected_malformed_lines, 0);
+}
+
+struct MockWireWriter {
+    actions: VecDeque<io::Result<usize>>,
+    written: Vec<u8>,
+}
+
+impl MockWireWriter {
+    fn new(actions: Vec<io::Result<usize>>) -> Self {
+        Self {
+            actions: actions.into(),
+            written: Vec::new(),
+        }
+    }
+}
+
+impl Write for MockWireWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self.actions.pop_front() {
+            Some(Ok(n)) => {
+                let k = n.min(buf.len());
+                self.written.extend_from_slice(&buf[..k]);
+                Ok(k)
+            }
+            Some(Err(e)) => Err(e),
+            None => {
+                self.written.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn make_verified_frame(gen_id: u64, payload: Vec<u8>) -> PublishedFrame {
+    let payload_sha256 = sha256(&payload);
+    let mut h = wrela_admit::sha256::Hasher::new();
+    h.update_domain(SUPERSEDABLE_FRAME_DOMAIN);
+    h.update_len_prefixed(b"public_frame");
+    h.update_len_prefixed(&gen_id.to_be_bytes());
+    h.update_len_prefixed(&1u64.to_be_bytes());
+    h.update_len_prefixed(payload_sha256.as_bytes());
+    PublishedFrame {
+        generation: gen_id,
+        port_name: "public_frame".into(),
+        payload,
+        payload_sha256,
+        frame_digest: h.finalize(),
+        lifetime_epoch: 1,
+        copy_bytes: 0,
+    }
+}
+
+#[test]
+fn sidecars_enforce_pre_newline_line_and_transcript_caps_on_oversized_9mib_stream() {
+    let presenter = IsolatedFramePresenter::spawn_tcp().unwrap();
+    let sample_consumer = IsolatedSampleConsumer::spawn_tcp().unwrap();
+
+    let valid_frame = make_verified_frame(1, vec![0x42; 32]);
+    let valid_frame_line = encode_supersedable_wire_line(&valid_frame);
+    let valid_sample = PublicSample {
+        sample_seq: 1,
+        port_name: "public_sample".into(),
+        event_seq: 7,
+        handler_cmd: 1,
+        public_words: vec![11, 22],
+        redacted_indices: vec![],
+        latency_us: 5,
+    };
+    let valid_sample_line = encode_best_effort_wire_line(&valid_sample);
+
+    // Send a >9 MiB single line without newline until the end, followed by a valid line,
+    // to BOTH IsolatedFramePresenter and IsolatedSampleConsumer.
+    let oversized_len = 9 * 1024 * 1024 + 4096;
+    let chunk = vec![b'X'; 64 * 1024];
+
+    {
+        let mut s = TcpStream::connect(presenter.tcp_addr().unwrap()).unwrap();
+        let mut rem = oversized_len;
+        while rem > 0 {
+            let n = rem.min(chunk.len());
+            s.write_all(&chunk[..n]).unwrap();
+            rem -= n;
+        }
+        s.write_all(b"\n").unwrap();
+        s.write_all(valid_frame_line.as_bytes()).unwrap();
+        s.flush().unwrap();
+    }
+    {
+        let mut s = TcpStream::connect(sample_consumer.tcp_addr().unwrap()).unwrap();
+        let mut rem = oversized_len;
+        while rem > 0 {
+            let n = rem.min(chunk.len());
+            s.write_all(&chunk[..n]).unwrap();
+            rem -= n;
+        }
+        s.write_all(b"\n").unwrap();
+        s.write_all(valid_sample_line.as_bytes()).unwrap();
+        s.flush().unwrap();
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if presenter.snapshot_report().presented_generations == vec![1]
+            && sample_consumer.snapshot_report().received_samples.len() == 1
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let p_rep = presenter.stop_graceful();
+    let s_rep = sample_consumer.stop_graceful();
+
+    assert_eq!(p_rep.rejected_corrupt_lines, 1);
+    assert_eq!(p_rep.presented_generations, vec![1]);
+    assert!(p_rep.raw_wire_transcript.len() <= MAX_RAW_WIRE_TRANSCRIPT_BYTES);
+    assert_eq!(p_rep.raw_wire_transcript.len(), valid_frame_line.len());
+    assert!(p_rep.total_wire_bytes >= oversized_len as u64);
+
+    assert_eq!(s_rep.rejected_malformed_lines, 1);
+    assert_eq!(s_rep.received_samples.len(), 1);
+    assert!(s_rep.raw_wire_transcript.len() <= MAX_RAW_WIRE_TRANSCRIPT_BYTES);
+    assert_eq!(s_rep.raw_wire_transcript.len(), valid_sample_line.len());
+    assert!(s_rep.total_wire_bytes >= oversized_len as u64);
+
+    // Pre-hex publisher bound rejects payload > MAX_STREAM_WIRE_LINE_BYTES / 2 immediately.
+    let mut fp = NonBlockingSupersedablePublisher::new(MockWireWriter::new(vec![]));
+    let oversized_frame = make_verified_frame(1, vec![0xAB; MAX_STREAM_WIRE_LINE_BYTES / 2 + 1]);
+    assert_eq!(
+        fp.try_publish_frame(&oversized_frame),
+        FramePublishOutcome::DroppedOversized
+    );
+    assert_eq!(fp.stats().frames_dropped_oversized, 1);
+    assert_eq!(fp.stats().wire_bytes_written, 0);
+
+    // Decoder rejects zero or mismatched payload_len BEFORE hex decoding.
+    let mismatched_len_line = valid_frame_line.replace("\"payload_len\":32", "\"payload_len\":64");
+    assert!(decode_and_verify_supersedable_wire_line(&mismatched_len_line).is_err());
+    let zero_len_line = valid_frame_line.replace("\"payload_len\":32", "\"payload_len\":0");
+    assert!(decode_and_verify_supersedable_wire_line(&zero_len_line).is_err());
+}
+
+#[test]
+fn sidecar_publisher_prevents_stale_gen_overwrite_and_accounts_disconnect_drops() {
+    // 1. Gen 1 -> 10 -> 5 ordering: gen 5 MUST NOT overwrite queued gen 10!
+    let writer = MockWireWriter::new(vec![
+        Ok(16),                                            // partial write of gen 1
+        Err(io::Error::new(ErrorKind::WouldBlock, "sat")), // gen 1 blocks in-flight
+        Err(io::Error::new(ErrorKind::WouldBlock, "sat")), // flush on gen 10 blocks
+                                                           // Remaining writes succeed during final flush!
+    ]);
+    let mut fp = NonBlockingSupersedablePublisher::new(writer);
+    let f1 = make_verified_frame(1, vec![0x11; 16]);
+    let f10 = make_verified_frame(10, vec![0xAA; 16]);
+    let f5 = make_verified_frame(5, vec![0x55; 16]);
+
+    assert_eq!(fp.try_publish_frame(&f1), FramePublishOutcome::QueuedLatest);
+    assert_eq!(
+        fp.try_publish_frame(&f10),
+        FramePublishOutcome::QueuedLatest
+    );
+    assert_eq!(
+        fp.try_publish_frame(&f5),
+        FramePublishOutcome::DroppedStaleGeneration
+    );
+    assert_eq!(
+        fp.try_publish_frame(&f10),
+        FramePublishOutcome::DroppedStaleGeneration
+    );
+    assert_eq!(fp.stats().frames_ignored_stale, 2);
+    assert_eq!(fp.stats().frames_superseded_on_wire, 0);
+
+    // Flush unblocked writer and inspect exact wire frames transmitted: ONLY gen 1 then gen 10!
+    assert!(fp.try_flush());
+    assert_eq!(fp.stats().frames_sent, 2);
+    // Regression after flush is also rejected.
+    assert_eq!(
+        fp.try_publish_frame(&f5),
+        FramePublishOutcome::DroppedStaleGeneration
+    );
+
+    // Verify wire contents directly using a shared Arc<Mutex<Vec<u8>>> capture writer.
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    struct SharedCaptureWriter {
+        actions: VecDeque<io::Result<usize>>,
+        buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    }
+    impl Write for SharedCaptureWriter {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            match self.actions.pop_front() {
+                Some(Ok(n)) => {
+                    let k = n.min(data.len());
+                    self.buf.lock().unwrap().extend_from_slice(&data[..k]);
+                    Ok(k)
+                }
+                Some(Err(e)) => Err(e),
+                None => {
+                    self.buf.lock().unwrap().extend_from_slice(data);
+                    Ok(data.len())
+                }
+            }
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut fp_cap = NonBlockingSupersedablePublisher::new(SharedCaptureWriter {
+        actions: VecDeque::from(vec![
+            Ok(10),
+            Err(io::Error::new(ErrorKind::WouldBlock, "sat")),
+            Err(io::Error::new(ErrorKind::WouldBlock, "sat")),
+        ]),
+        buf: std::sync::Arc::clone(&captured),
+    });
+    assert_eq!(
+        fp_cap.try_publish_frame(&f1),
+        FramePublishOutcome::QueuedLatest
+    );
+    assert_eq!(
+        fp_cap.try_publish_frame(&f10),
+        FramePublishOutcome::QueuedLatest
+    );
+    assert_eq!(
+        fp_cap.try_publish_frame(&f5),
+        FramePublishOutcome::DroppedStaleGeneration
+    );
+    assert!(fp_cap.try_flush());
+    let wire_str = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+    let decoded_gens: Vec<u64> = wire_str
+        .lines()
+        .map(|ln| {
+            decode_and_verify_supersedable_wire_line(ln)
+                .unwrap()
+                .generation
+        })
+        .collect();
+    assert_eq!(decoded_gens, vec![1, 10]);
+
+    // 2. Partial-write disconnect accounting for NonBlockingSupersedablePublisher:
+    //    gen 1 partial in-flight + gen 2 queued -> BrokenPipe on try_flush => 2 dropped!
+    let mut fp_disc = NonBlockingSupersedablePublisher::new(MockWireWriter::new(vec![
+        Ok(12),
+        Err(io::Error::new(ErrorKind::WouldBlock, "sat")),
+        Err(io::Error::new(ErrorKind::WouldBlock, "sat")),
+        Err(io::Error::new(ErrorKind::BrokenPipe, "closed")),
+    ]));
+    let f2 = make_verified_frame(2, vec![0x22; 16]);
+    assert_eq!(
+        fp_disc.try_publish_frame(&f1),
+        FramePublishOutcome::QueuedLatest
+    );
+    assert_eq!(
+        fp_disc.try_publish_frame(&f2),
+        FramePublishOutcome::QueuedLatest
+    );
+    assert!(!fp_disc.try_flush());
+    assert!(fp_disc.stats().disconnected);
+    assert!(!fp_disc.stats().has_queued_latest);
+    assert_eq!(fp_disc.stats().frames_sent, 0);
+    assert_eq!(fp_disc.stats().frames_dropped_disconnected, 2);
+
+    // Immediate disconnect during first frame write counts exactly 1 (no double count).
+    let mut fp_imm = NonBlockingSupersedablePublisher::new(MockWireWriter::new(vec![Err(
+        io::Error::new(ErrorKind::BrokenPipe, "closed"),
+    )]));
+    assert_eq!(
+        fp_imm.try_publish_frame(&f1),
+        FramePublishOutcome::DroppedDisconnected
+    );
+    assert_eq!(fp_imm.stats().frames_dropped_disconnected, 1);
+
+    // 3. Partial-write disconnect accounting for NonBlockingSamplePublisher:
+    //    sample 1 partial in-flight -> BrokenPipe on try_flush => 1 dropped!
+    let sample = PublicSample {
+        sample_seq: 1,
+        port_name: "public_sample".into(),
+        event_seq: 1,
+        handler_cmd: 1,
+        public_words: vec![1, 2],
+        redacted_indices: vec![],
+        latency_us: 3,
+    };
+    let mut sp_disc = NonBlockingSamplePublisher::new(MockWireWriter::new(vec![
+        Ok(8),
+        Err(io::Error::new(ErrorKind::BrokenPipe, "closed")),
+    ]));
+    assert_eq!(
+        sp_disc.try_publish_sample(&sample),
+        SamplePublishOutcome::SentImmediate
+    );
+    assert!(!sp_disc.try_flush());
+    assert!(sp_disc.stats().disconnected);
+    assert_eq!(sp_disc.stats().samples_sent, 0);
+    assert_eq!(sp_disc.stats().samples_dropped_disconnected, 1);
+
+    // Partial in-flight sample + new sample hitting BrokenPipe on flush => 2 dropped!
+    let mut sp_disc2 = NonBlockingSamplePublisher::new(MockWireWriter::new(vec![
+        Ok(8),
+        Err(io::Error::new(ErrorKind::BrokenPipe, "closed")),
+    ]));
+    assert_eq!(
+        sp_disc2.try_publish_sample(&sample),
+        SamplePublishOutcome::SentImmediate
+    );
+    assert_eq!(
+        sp_disc2.try_publish_sample(&sample),
+        SamplePublishOutcome::DroppedDisconnected
+    );
+    assert_eq!(sp_disc2.stats().samples_dropped_disconnected, 2);
+
+    // SamplePublisherStats::total_dropped() saturates cleanly at u64::MAX.
+    let sat_stats = SamplePublisherStats {
+        samples_dropped_backpressure: u64::MAX,
+        samples_dropped_disconnected: u64::MAX,
+        samples_dropped_oversized: 7,
+        ..Default::default()
+    };
+    assert_eq!(sat_stats.total_dropped(), u64::MAX);
 }

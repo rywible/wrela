@@ -73,6 +73,9 @@ fn zeroize_vec(buf: &mut Vec<u8>) {
     compiler_fence(Ordering::SeqCst);
     buf.clear();
 }
+fn inc(slot: &mut u64, cond: bool) {
+    *slot = slot.saturating_add(u64::from(cond));
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerSliceCompletion {
@@ -124,6 +127,7 @@ impl Drop for InFlightGen {
 pub struct SupersedableFrameSink {
     port: String,
     max_bytes: u64,
+    highest_gen: u64,
     active: Option<InFlightGen>,
     last_published: Option<PublishedFrame>,
     pending: Option<PublishedFrame>,
@@ -141,6 +145,7 @@ impl SupersedableFrameSink {
         Ok(Self {
             port: port.into(),
             max_bytes: law.max_payload_bytes,
+            highest_gen: 0,
             active: None,
             last_published: None,
             pending: None,
@@ -148,7 +153,7 @@ impl SupersedableFrameSink {
         })
     }
     fn reject<T>(&mut self, e: SErr) -> Result<T, SErr> {
-        self.tel.rejected_count += 1;
+        inc(&mut self.tel.rejected_count, true);
         Err(e)
     }
     pub fn begin_generation(
@@ -161,20 +166,20 @@ impl SupersedableFrameSink {
     ) -> Result<(), SErr> {
         let e = if !cap {
             SErr::CapabilityDenied
-        } else if gen_id == 0 || gen_id <= self.tel.last_published_gen {
+        } else if gen_id == 0 || gen_id <= self.highest_gen {
             SErr::NonMonotonicGeneration
         } else if total == 0 || (total as u64) > self.max_bytes {
             SErr::PayloadExceedsBound
         } else if let Err(e) = validate_disjoint_cover(total, &regions) {
             e
         } else {
-            self.tel.cancelled_joins += u64::from(self.active.take().is_some());
-            let slots = vec![None; regions.len()];
+            inc(&mut self.tel.cancelled_joins, self.active.take().is_some());
+            self.highest_gen = gen_id;
             self.active = Some(InFlightGen {
                 gen_id,
                 lifetime,
+                slots: vec![None; regions.len()],
                 regions,
-                slots,
             });
             return Ok(());
         };
@@ -182,13 +187,13 @@ impl SupersedableFrameSink {
     }
     pub fn submit_slice(&mut self, mut s: WorkerSliceCompletion) -> Result<bool, SErr> {
         let Some(act) = self.active.as_mut().filter(|a| a.gen_id == s.generation) else {
-            self.tel.stale_slices_ignored += 1;
+            inc(&mut self.tel.stale_slices_ignored, true);
             zeroize_vec(&mut s.bytes);
             return Ok(false);
         };
         let exp = act.regions.get(s.worker_idx).copied();
         let err = if s.cancelled {
-            self.tel.cancelled_joins += 1;
+            inc(&mut self.tel.cancelled_joins, true);
             Some(SErr::JoinCancelled)
         } else if exp.is_none() {
             Some(SErr::WorkerOutOfRange)
@@ -211,13 +216,13 @@ impl SupersedableFrameSink {
             return self.reject(e);
         }
         let ooo = act.slots[..s.worker_idx].iter().any(Option::is_none);
-        self.tel.out_of_order_slices += u64::from(ooo);
+        inc(&mut self.tel.out_of_order_slices, ooo);
         act.slots[s.worker_idx] = Some(s.bytes);
         Ok(act.slots.iter().all(Option::is_some))
     }
     pub fn cancel_active_generation(&mut self) -> bool {
         let had = self.active.take().is_some();
-        self.tel.cancelled_joins += u64::from(had);
+        inc(&mut self.tel.cancelled_joins, had);
         had
     }
     pub fn try_commit_generation(
@@ -263,8 +268,9 @@ impl SupersedableFrameSink {
             lifetime_epoch: epoch,
             copy_bytes,
         };
-        self.tel.superseded_count += u64::from(self.pending.replace(frame.clone()).is_some());
-        self.tel.published_count += 1;
+        let sup = self.pending.replace(frame.clone()).is_some();
+        inc(&mut self.tel.superseded_count, sup);
+        inc(&mut self.tel.published_count, true);
         self.tel.last_published_gen = frame.generation;
         self.tel.has_pending_unpresented = true;
         self.tel.copy_bytes_total = self.tel.copy_bytes_total.saturating_add(copy_bytes);
@@ -273,7 +279,7 @@ impl SupersedableFrameSink {
     }
     pub fn take_pending_for_present(&mut self) -> Option<PublishedFrame> {
         let f = self.pending.take()?;
-        self.tel.presented_count += 1;
+        inc(&mut self.tel.presented_count, true);
         self.tel.has_pending_unpresented = false;
         Some(f)
     }
@@ -285,5 +291,107 @@ impl SupersedableFrameSink {
     }
     pub fn telemetry(&self) -> SupersedableTelemetry {
         self.tel
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn telemetry_counters_saturate_at_u64_max_without_panic() {
+        let law = ObservableProfileLaw::canonical(ProfileKind::Supersedable);
+        let mut sink = SupersedableFrameSink::new("sat_frame", law).unwrap();
+        sink.tel = SupersedableTelemetry {
+            published_count: u64::MAX,
+            presented_count: u64::MAX,
+            superseded_count: u64::MAX,
+            rejected_count: u64::MAX,
+            cancelled_joins: u64::MAX,
+            stale_slices_ignored: u64::MAX,
+            out_of_order_slices: u64::MAX,
+            copy_bytes_total: u64::MAX,
+            last_published_gen: 0,
+            has_pending_unpresented: false,
+        };
+        let regs = split_balanced_regions(16, 2).unwrap();
+        assert_eq!(
+            sink.begin_generation(0, 16, regs.clone(), true, (1, None)),
+            Err(SErr::NonMonotonicGeneration)
+        );
+        sink.begin_generation(1, 16, regs.clone(), true, (1, None))
+            .unwrap();
+        assert!(sink.cancel_active_generation());
+        sink.begin_generation(2, 16, regs.clone(), true, (1, None))
+            .unwrap();
+        assert!(
+            !sink
+                .submit_slice(WorkerSliceCompletion {
+                    worker_idx: 0,
+                    generation: 1,
+                    region: regs[0],
+                    initialized: true,
+                    bytes: vec![1; 8],
+                    secret_present: false,
+                    cancelled: false,
+                })
+                .unwrap()
+        );
+        // Out-of-order slice (worker 1 before worker 0) then worker 0
+        sink.submit_slice(WorkerSliceCompletion {
+            worker_idx: 1,
+            generation: 2,
+            region: regs[1],
+            initialized: true,
+            bytes: vec![2; 8],
+            secret_present: false,
+            cancelled: false,
+        })
+        .unwrap();
+        sink.submit_slice(WorkerSliceCompletion {
+            worker_idx: 0,
+            generation: 2,
+            region: regs[0],
+            initialized: true,
+            bytes: vec![1; 8],
+            secret_present: false,
+            cancelled: false,
+        })
+        .unwrap();
+        let _ = sink.try_commit_generation(1, 1, &[]).unwrap();
+        // Supersede pending gen 2 with gen 3
+        sink.begin_generation(3, 16, regs.clone(), true, (1, None))
+            .unwrap();
+        sink.submit_slice(WorkerSliceCompletion {
+            worker_idx: 0,
+            generation: 3,
+            region: regs[0],
+            initialized: true,
+            bytes: vec![3; 8],
+            secret_present: false,
+            cancelled: false,
+        })
+        .unwrap();
+        sink.submit_slice(WorkerSliceCompletion {
+            worker_idx: 1,
+            generation: 3,
+            region: regs[1],
+            initialized: true,
+            bytes: vec![4; 8],
+            secret_present: false,
+            cancelled: false,
+        })
+        .unwrap();
+        let _ = sink.try_commit_generation(1, 2, &[]).unwrap();
+        assert!(sink.take_pending_for_present().is_some());
+
+        let tel = sink.telemetry();
+        assert_eq!(tel.published_count, u64::MAX);
+        assert_eq!(tel.presented_count, u64::MAX);
+        assert_eq!(tel.superseded_count, u64::MAX);
+        assert_eq!(tel.rejected_count, u64::MAX);
+        assert_eq!(tel.cancelled_joins, u64::MAX);
+        assert_eq!(tel.stale_slices_ignored, u64::MAX);
+        assert_eq!(tel.out_of_order_slices, u64::MAX);
+        assert_eq!(tel.copy_bytes_total, u64::MAX);
     }
 }

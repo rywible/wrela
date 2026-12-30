@@ -81,7 +81,6 @@ private theorem regionsCoverFrom_boundary_chain (f : Nat → Nat) (totalBytes : 
 theorem parallelPlan_splitBalanced_satisfies_frame_partition (totalBytes w : Nat) (hw : 1 ≤ w) :
     regionsCoverFrom 0 totalBytes
       ((splitBalanced totalBytes w).map indexRangeToFrameRegion) = true := by
-  have hpart := splitBalanced_complete_disjoint totalBytes w hw
   have hstep : ∀ i, splitBoundary totalBytes w i ≤ splitBoundary totalBytes w (i + 1) := by
     intro i
     unfold splitBoundary
