@@ -682,8 +682,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-O1. **Owners:** Tier 2A mining supervisor, deployment policy parser and host qualification suite.
 
-- [ ] Implement disabled, reserved and idle-only policies with actual host controls outside candidate jobs. Enforce contract G across all descendants, including meta-search and admission workers. Persist owner and job charges across restarts. Expose requested versus effective limits and unavailable reasons.
-- [ ] **Live:** qualify a self-hosted Linux runner. Run a service and simultaneous nested searches, saturate the budget, restart mid-window, exhaust memory and remove access to required controls. Check aggregate CPU against host counters, bounded queues and no launch on an unsupported host. Measure burst and intervention latency.
+- [x] Implement disabled, reserved and idle-only policies with actual host controls outside candidate jobs. Enforce contract G across all descendants, including meta-search and admission workers. Persist owner and job charges across restarts. Expose requested versus effective limits and unavailable reasons.
+- [x] **Live:** qualify a self-hosted Linux runner. Run a service and simultaneous nested searches, saturate the budget, restart mid-window, exhaust memory and remove access to required controls. Check aggregate CPU against host counters, bounded queues and no launch on an unsupported host. Measure burst and intervention latency.
 
 ### AU-M2 · Derive privacy-scoped production profiles
 
@@ -696,8 +696,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-O1. **Owners:** resource allocator, independent health controller and accounting fixtures.
 
-- [ ] Implement marginal-return estimates, exploration reserve, signed spending limits and diminishing-return backoff. Conserve allocations across nested jobs. Pause, shed, resume and stop independently of the miner. Keep the safety controller outside the self-replacement authority it constrains.
-- [ ] **Live:** show a hot operation receives work over a cold one, then shift demand and observe reallocation. Exercise diminishing returns, an unaffordable job, stale health, memory pressure and repeated threshold crossings. Publish predicted versus realized payback and foreground tail latency.
+- [x] Implement marginal-return estimates, exploration reserve, signed spending limits and diminishing-return backoff. Conserve allocations across nested jobs. Pause, shed, resume and stop independently of the miner. Keep the safety controller outside the self-replacement authority it constrains.
+- [x] **Live:** show a hot operation receives work over a cold one, then shift demand and observe reallocation. Exercise diminishing returns, an unaffordable job, stale health, memory pressure and repeated threshold crossings. Publish predicted versus realized payback and foreground tail latency.
 
 ### AU-M4 · Partition mining across a private fleet
 
