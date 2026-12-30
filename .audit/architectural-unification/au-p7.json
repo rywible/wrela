@@ -1,0 +1,366 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-P7",
+  "gate": null,
+  "track": "P",
+  "owner": "exp7_foundation_scale_lab",
+  "status": "passed",
+  "base_sha": "7b20263b03fdbbbbf64f760c8c8cf2b2b3fb446b285abeed3837f333b583d6d2",
+  "candidate_sha": "ab064f6b18ea383917ca1fbe3c8a757c67c70f8e771602e5afdbd5f0fee1f50b",
+  "branch": "t3/au-p7-exp-7-foundation-scale-up-to-1m",
+  "timestamp_utc": "2026-12-30T04:08:02Z",
+  "depends_on": [
+    "AU-E1",
+    "AU-T1"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    "scripts/au_experiments/p7_foundation_scale/protocol_p7.json",
+    "scripts/au_experiments/p7_foundation_scale/run_p7.py",
+    "scripts/au_experiments/p7_foundation_scale/p7_driver/Cargo.toml",
+    "scripts/au_experiments/p7_foundation_scale/p7_driver/.gitignore",
+    "scripts/au_experiments/p7_foundation_scale/p7_driver/src/main.rs",
+    "scripts/au_experiments/p7_foundation_scale/p7_driver/src/builder.rs",
+    "scripts/au_experiments/p7_foundation_scale/p7_driver/src/store.rs",
+    "scripts/au_experiments/p7_foundation_scale/p7_driver/src/topologies.rs",
+    "scripts/au_experiments/p7_foundation_scale/p7_driver/src/experiments.rs",
+    "scripts/au_experiments/p7_foundation_scale/p7_driver/src/scale.rs",
+    "scripts/au_experiments/p7_foundation_scale/p7_driver/src/json_out.rs",
+    "scripts/au_experiments/p7_foundation_scale/results_p7.json",
+    "scripts/au_experiments/p7_foundation_scale/dashboard_summary_p7.json",
+    "scripts/au_experiments/p7_foundation_scale/REPORT.md",
+    ".audit/architectural-unification/au-p7.json"
+  ],
+  "public_interfaces": [
+    {
+      "name": "p7_protocol",
+      "path": "scripts/au_experiments/p7_foundation_scale/protocol_p7.json",
+      "sha256": "640bb818b681ecb958988e0a68f85112970ffe7caee84a0157219ea01aedb18b"
+    },
+    {
+      "name": "p7_runner",
+      "path": "scripts/au_experiments/p7_foundation_scale/run_p7.py",
+      "sha256": "d116494e3d1a49a3776d1e9dc3365396a7d25caff1dc0ea0382b19cfad814e3a"
+    },
+    {
+      "name": "p7_driver_cargo",
+      "path": "scripts/au_experiments/p7_foundation_scale/p7_driver/Cargo.toml",
+      "sha256": "7f966e09d2720f64a6ba9eb71126fca0d6fc6c865c2b83636c76c24356acf026"
+    },
+    {
+      "name": "p7_driver_gitignore",
+      "path": "scripts/au_experiments/p7_foundation_scale/p7_driver/.gitignore",
+      "sha256": "aea7ee9b968d1bcb76f04a6a089eceb631b3af6c3d72c001e3ee5fae8052d8d6"
+    },
+    {
+      "name": "p7_driver_main",
+      "path": "scripts/au_experiments/p7_foundation_scale/p7_driver/src/main.rs",
+      "sha256": "71742d62a45dcf7f6b360385c1f90bf993fd1455977749c7444af2dac0123469"
+    },
+    {
+      "name": "p7_driver_builder",
+      "path": "scripts/au_experiments/p7_foundation_scale/p7_driver/src/builder.rs",
+      "sha256": "39a6c9247de06e320cdb6ce554ef4e899bac1c9d094b86f74a6f8cc13372d8d0"
+    },
+    {
+      "name": "p7_driver_store",
+      "path": "scripts/au_experiments/p7_foundation_scale/p7_driver/src/store.rs",
+      "sha256": "b1a51e03d17667898f64a9c3310227e0e7308b7afbb3bd29bde428ce264f36cc"
+    },
+    {
+      "name": "p7_driver_topologies",
+      "path": "scripts/au_experiments/p7_foundation_scale/p7_driver/src/topologies.rs",
+      "sha256": "93aa2c30ef6d0a2bc2a01a2c1c315a114bee4a8fe4ed6c453c0e143366a8f007"
+    },
+    {
+      "name": "p7_driver_experiments",
+      "path": "scripts/au_experiments/p7_foundation_scale/p7_driver/src/experiments.rs",
+      "sha256": "ec60d5a5cec8d70451eccba14b0a2627643e8f8b5970147046f2dd59c8a041f4"
+    },
+    {
+      "name": "p7_driver_scale",
+      "path": "scripts/au_experiments/p7_foundation_scale/p7_driver/src/scale.rs",
+      "sha256": "b39478bfb7cf117216e73b0b5565785aedbc899c8d68f4aa3ac696accb8cf784"
+    },
+    {
+      "name": "p7_driver_json_out",
+      "path": "scripts/au_experiments/p7_foundation_scale/p7_driver/src/json_out.rs",
+      "sha256": "136ca4ebf080c7c7767b51be24af0e74550e3a417a675a35d21df2fa5c8b22e8"
+    },
+    {
+      "name": "p7_results",
+      "path": "scripts/au_experiments/p7_foundation_scale/results_p7.json",
+      "sha256": "7e80a57d3546291206e4084603b1507fd8c669a48eeb9f2f5b1ff80d7393b278"
+    },
+    {
+      "name": "p7_dashboard_summary",
+      "path": "scripts/au_experiments/p7_foundation_scale/dashboard_summary_p7.json",
+      "sha256": "32ba5bc941657bec85c9b83341398860173a0ae4c31287d007eee3e816a3fd27"
+    },
+    {
+      "name": "p7_report_md",
+      "path": "scripts/au_experiments/p7_foundation_scale/REPORT.md",
+      "sha256": "f87f97ada2804709efea6ed2a56ae599aa878b2852cadfe9d60c99d050ca6216"
+    }
+  ],
+  "vector_digests": {
+    "p7_protocol": "640bb818b681ecb958988e0a68f85112970ffe7caee84a0157219ea01aedb18b",
+    "p7_runner": "d116494e3d1a49a3776d1e9dc3365396a7d25caff1dc0ea0382b19cfad814e3a",
+    "p7_driver_cargo": "7f966e09d2720f64a6ba9eb71126fca0d6fc6c865c2b83636c76c24356acf026",
+    "p7_driver_gitignore": "aea7ee9b968d1bcb76f04a6a089eceb631b3af6c3d72c001e3ee5fae8052d8d6",
+    "p7_driver_main": "71742d62a45dcf7f6b360385c1f90bf993fd1455977749c7444af2dac0123469",
+    "p7_driver_builder": "39a6c9247de06e320cdb6ce554ef4e899bac1c9d094b86f74a6f8cc13372d8d0",
+    "p7_driver_store": "b1a51e03d17667898f64a9c3310227e0e7308b7afbb3bd29bde428ce264f36cc",
+    "p7_driver_topologies": "93aa2c30ef6d0a2bc2a01a2c1c315a114bee4a8fe4ed6c453c0e143366a8f007",
+    "p7_driver_experiments": "ec60d5a5cec8d70451eccba14b0a2627643e8f8b5970147046f2dd59c8a041f4",
+    "p7_driver_scale": "b39478bfb7cf117216e73b0b5565785aedbc899c8d68f4aa3ac696accb8cf784",
+    "p7_driver_json_out": "136ca4ebf080c7c7767b51be24af0e74550e3a417a675a35d21df2fa5c8b22e8",
+    "p7_results": "7e80a57d3546291206e4084603b1507fd8c669a48eeb9f2f5b1ff80d7393b278",
+    "p7_dashboard_summary": "32ba5bc941657bec85c9b83341398860173a0ae4c31287d007eee3e816a3fd27",
+    "p7_report_md": "f87f97ada2804709efea6ed2a56ae599aa878b2852cadfe9d60c99d050ca6216",
+    "p7_dashboard_payload": "70d113c4b482719024338535b14955b47d144ff01424e8bda0e8e9372e110916"
+  },
+  "scaling_results_summary": {
+    "gate_verdict": "QUALIFIED_WITH_SHARDED_INDEX_PARTITIONING",
+    "tier_0a_rust_non_test_loc_constant": 29327,
+    "tier_0a_evidence_rust_non_test_loc_constant": 1137,
+    "monolithic_supported_corpus_sizes": [
+      1000,
+      10000,
+      100000
+    ],
+    "monolithic_unsupported_corpus_sizes": [
+      1000000
+    ],
+    "sharded_supported_corpus_sizes": [
+      100000,
+      1000000
+    ],
+    "sharded_unsupported_corpus_sizes": [],
+    "monolithic_1m": {
+      "evidence_nodes": 1000000,
+      "admission_roots": 62500,
+      "canonical_objects": 1509384,
+      "storage_mib": 670.09,
+      "peak_rss_hwm_mib": 1924.84,
+      "index_rss_delta_mib": 989.25,
+      "cold_index_rebuild_ms": 11230.99,
+      "incremental_validation_median_us": 193,
+      "incremental_validation_p99_us": 246,
+      "max_single_closure_nodes": 21,
+      "max_single_closure_working_set_bytes": 4808,
+      "oracle_fn": 0,
+      "oracle_fp": 0
+    },
+    "sharded_1m": {
+      "evidence_nodes": 1000000,
+      "admission_roots": 62499,
+      "shard_count": 66,
+      "max_shard_evidence_nodes_actual": 16384,
+      "storage_mib": 670.08,
+      "peak_rss_hwm_mib": 54.38,
+      "single_shard_rebuild_median_ms": 86.57,
+      "single_shard_rebuild_p99_ms": 120.52,
+      "all_shards_streaming_rebuild_ms": 5903.73,
+      "incremental_validation_median_us": 85,
+      "incremental_validation_p99_us": 112,
+      "max_single_closure_nodes": 28,
+      "max_single_closure_working_set_bytes": 5368,
+      "oracle_fn": 0,
+      "oracle_fp": 0
+    }
+  },
+  "positive_fixtures": [
+    {
+      "id": "p7_all_7_graph_topologies_single_visit_and_parity",
+      "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p7_foundation_scale/run_p7.py --run --self-test --json",
+      "expected": "All 7 topologies (chains & exponential diamonds at 16/256/4096, 2-level shared prooflib, alternative derivations + budget-only recheck, 3-gen tool receipts, wide fan-out 256/1024, supplier & scoped models) validate through real Tier 0A validator with O(V+E) single-visit and 0 FN/FP",
+      "observed": "PASS: diamond@4096 (2^1365 paths) visited=4096, edge_checks=5460, warm med/p99=38637/49432 us; chain@4096 visited=4096, warm med/p99=47294/48440 us; all 7 topologies 0 FN/0 FP",
+      "passed": true
+    },
+    {
+      "id": "p7_corpus_scaling_1k_to_1m_monolithic_and_sharded_oracle_parity",
+      "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p7_foundation_scale/run_p7.py --run --self-test --json",
+      "expected": "Corpus scales 1K -> 10K -> 100K -> 1M evidence nodes with bounded single closures, incremental p99 <= 2000 us across both monolithic & sharded, 0 FN / 0 FP vs 100% exhaustive Tier 0A forward recomputation oracle, constant O(1) Tier 0A LOC verified against pinned baseline, and honest monolithic cap + cone-partitioned sharded recovery at 1M",
+      "observed": "PASS: monolithic 1M=1000000 ev/62500 roots/670.09 MiB, Peak RSS=1924.84 MiB, rebuild=11230.99 ms, inc p99=246 us (EXCEEDS monolithic cap); sharded 1M (66 shards <= 16384 nodes) Peak RSS=54.38 MiB (35.4x lower), single-shard rebuild p99=120.52 ms, inc p99=112 us, max_closure=28 nodes/5368 B, 0 FN/0 FP",
+      "passed": true
+    },
+    {
+      "id": "p7_exp1_scoped_and_exp2_global_invalidation_exact_oracle_match",
+      "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p7_foundation_scale/run_p7.py --run --self-test --json",
+      "expected": "All 4 scoped changes (WasmSimd cone, Prooflib.ClockLaw, Supplier.JournalFlush, CompilerC) invalidate only dependent roots (expected_impacted > 0, 0 FN/0 FP, disjoint roots intact); global core_kernel_id bump invalidates 100% of roots",
+      "observed": "PASS: all 4 scoped cases 0 FN/0 FP (16/68 SIMD, 8/68 prooflib, 8/68 supplier, 8/68 tool; disjoint intact); global bump 68/68 CoreKernelMismatch (100% invalidated, 0 FN/0 FP)",
+      "passed": true
+    },
+    {
+      "id": "p7_exp3_index_loss_and_corruption_zero_tier0a_divergence_and_rebuild",
+      "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p7_foundation_scale/run_p7.py --run --self-test --json",
+      "expected": "Dropping, wiping, stripping indirect edges, or hiding WasmSimd in Tier 2A index yields 0 Tier 0A authoritative verdict divergences across all scenarios; cold rebuild restores identical index",
+      "observed": "PASS: all 4 corrupted states caused genuine untrusted FN (8-16 missed roots), 0 Tier 0A verdict divergences across 5 states x 3 scenarios, cold rebuild=2834 us exact equality",
+      "passed": true
+    },
+    {
+      "id": "p7_exp5_au_t1_non_register_dataflow_witness_live_lean_and_evidence",
+      "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p7_foundation_scale/run_p7.py --run --self-test --json",
+      "expected": "Live lake build WrelaTargets.Isa.DataflowWitness + compiled .olean audit shows audited_decls > 0, 0 RV64 imports, 0 bad axioms, 0 generic evidence ISA leaks, real TargetConeId binding, and bidirectional scoped isolation",
+      "observed": "PASS: cone_id=40413c072ce4e9b4..., single_module_cone=True, lake_build=0.14s, .olean audited_decls=268, rv64=False, bad_axioms=0, generic_evidence_leaks=0, scoped_df/simd FN/FP=0/0",
+      "passed": true
+    },
+    {
+      "id": "p7_antigaming_self_test_and_tcb_boundaries",
+      "command": "python3 scripts/check_tcb_boundaries.py --strict && python3 scripts/check_tcb_boundaries.py --self-test",
+      "expected": "20/20 AU-P7 anti-gaming self-tests pass remotely & locally, rustfmt & clippy -D warnings clean, check_tcb_boundaries strict + self-test pass with 0 violations and 0 Tier 0/1/2A edits",
+      "observed": "PASS: 20/20 self-tests passed remotely & locally, rustfmt clean, clippy 0 warnings, check_tcb_boundaries violations=0, git diff 7b20263 on lean/tcb/runtime/tooling/wrela/.cargo/Cargo.toml empty",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "neg_p7_oversized_record_bytes_default_and_hard_early_reject",
+      "expected_first_rejection_boundary": "wrela_admit::evidence::validator:LimitExceeded(RecordBytes)",
+      "observed_first_rejection_boundary": "wrela_admit::evidence::validator:LimitExceeded(RecordBytes)",
+      "rejected": true,
+      "diagnostic": "262,145 B (>262,144 default) and 1,048,577 B (>1,048,576 HARD_LIMITS) rejected with LimitKind::RecordBytes on 1 store load in 3/2 us before decode"
+    },
+    {
+      "id": "neg_p7_oversized_node_count_70721_tree_halted_at_cap",
+      "expected_first_rejection_boundary": "wrela_admit::evidence::validator:LimitExceeded(NodeCount)",
+      "observed_first_rejection_boundary": "wrela_admit::evidence::validator:LimitExceeded(NodeCount)",
+      "rejected": true,
+      "diagnostic": "70,721-node balanced tree halted at exact cap+1: default (8,192) -> 8193 loads in 40.1 ms; HARD_LIMITS (65,536) -> 65537 loads in 409.7 ms; zero OOM/panic"
+    },
+    {
+      "id": "neg_p7_oversized_depth_chain_and_asymmetric_diamond",
+      "expected_first_rejection_boundary": "wrela_admit::evidence::validator:LimitExceeded(Depth)",
+      "observed_first_rejection_boundary": "wrela_admit::evidence::validator:LimitExceeded(Depth)",
+      "rejected": true,
+      "diagnostic": "17,000-node chain halted at depth+1 (default 4,096 -> 4098 loads; HARD_LIMITS 16,384 -> 16386 loads); asymmetric diamond cached subtree height 3+2=5 > 4 rejected in 40 us"
+    },
+    {
+      "id": "neg_p7_oversized_fanout_single_and_cross_list_decoded_bytes_default_and_hard_and_invalid_limits",
+      "expected_first_rejection_boundary": "wrela_admit::evidence::validator:LimitExceeded/InvalidLimits",
+      "observed_first_rejection_boundary": "wrela_admit::evidence::validator:LimitExceeded/InvalidLimits",
+      "rejected": true,
+      "diagnostic": "Single-vector fanout 257/1,025 and cross-list fanout (128 premises + 129 prooflib_deps = 257 > 256) rejected on 1 load; TotalDecodedBytes rejected at default (33573168 B, load 1908/2,200) and HARD_LIMITS (135155816 B, load 278/320); GraphLimits{max_nodes:1_000_000} rejected as InvalidLimits with 0 loads"
+    },
+    {
+      "id": "neg_p7_undeclared_indirect_target_and_conflicting_tool_binding",
+      "expected_first_rejection_boundary": "wrela_admit::evidence::validator:UndeclaredTargetModule/InvalidRecord",
+      "observed_first_rejection_boundary": "wrela_admit::evidence::validator:UndeclaredTargetModule/InvalidRecord",
+      "rejected": true,
+      "diagnostic": "Smuggled WasmSimd via 2-level prooflib and omitted DataflowWitness target module rejected with UndeclaredTargetModule; conflicting cross-node tool_artifact_digest binding rejected with InvalidRecord"
+    },
+    {
+      "id": "neg_p7_antigaming_self_test_injections_all_blocked",
+      "expected_first_rejection_boundary": "p7_qualification_gate:BLOCKED",
+      "observed_first_rejection_boundary": "p7_qualification_gate:BLOCKED",
+      "rejected": true,
+      "diagnostic": "All 20/20 anti-gaming probes passed: FN/FP=1, corrupted-index divergence=1, partial global bump, oversized escape, inflated bounded_work_max_loads (re-derived in Python), missing HARD_LIMITS TotalDecodedBytes, >128MiB+1MiB bytes_read, diamond blowup, DataflowWitness RV64/evidence leak/audited_decls=0, TCB LOC+=1 with forged delta=0, mutated core_kernel_id/runtime_id, p99_us=9_999_999 (mono & sharded), empty/dropped scale points, empty/zero invalidation checks, empty/zero exp1 cases, and tampered results_p7.json all tripped BLOCKED or SHA-256 mismatch"
+    }
+  ],
+  "commands": [
+    {
+      "command": "cargo fmt --manifest-path scripts/au_experiments/p7_foundation_scale/p7_driver/Cargo.toml -- --check",
+      "exit_code": 0,
+      "wall_seconds": 0.12,
+      "peak_rss_mib": 42.96
+    },
+    {
+      "command": "cargo clippy --manifest-path scripts/au_experiments/p7_foundation_scale/p7_driver/Cargo.toml --all-targets -- -D warnings",
+      "exit_code": 0,
+      "wall_seconds": 6.11,
+      "peak_rss_mib": 158.7
+    },
+    {
+      "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p7_foundation_scale/run_p7.py --run --self-test --json",
+      "exit_code": 0,
+      "wall_seconds": 97.33,
+      "peak_rss_mib": 2234.66
+    },
+    {
+      "command": "python3 scripts/au_experiments/p7_foundation_scale/run_p7.py --self-test --json",
+      "exit_code": 0,
+      "wall_seconds": 0.19,
+      "peak_rss_mib": 28.55
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "exit_code": 0,
+      "wall_seconds": 3.55,
+      "peak_rss_mib": 93.5
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 2.6,
+      "peak_rss_mib": 36.15
+    }
+  ],
+  "proof_scope": {
+    "core_kernel_id": "1578f8c9891bdf60afcd5e1b0275acf3a9e4c338c73d715078cac2a58e5fbe1b",
+    "runtime_id": "6577473ce10a57882b80fb3dba1214c04f83d9fa1c1ebeb3f3308feac96285a5",
+    "core_kernel_id_unchanged": true,
+    "runtime_id_unchanged": true,
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "notes": "AU-P7 is strictly Tier 2B research measurement lab (0 Tier 0A, 0B, 1, or 2A files modified; core_kernel_id, runtime_id, and exact Rust non-test LOC pinned against base 7b20263 and verified fail-closed independent of .git). All evidence closure validations, limit rejections (both default and HARD_LIMITS across all 5 LimitKind axes + cross-list fanout + InvalidLimits), and exhaustive oracle checks executed through real compiled Tier 0A wrela_admit::evidence::{records, codec, validator} and Tier 2A wrela_policy::evidence_index, plus live lake build and compiled .olean audit of WrelaTargets.Isa.DataflowWitness."
+  },
+  "complexity_delta": {
+    "tier_0a_rust_non_test_delta": 0,
+    "tier_0a_lean_defs_delta": 0,
+    "tier_0a_lean_theorems_delta": 0,
+    "tier_0b_lean_defs_delta": 0,
+    "tier_0b_lean_theorems_delta": 0,
+    "tier_1_rust_non_test_delta": 0,
+    "tier_1_recovery_edges_delta": 0,
+    "within_budget": true
+  },
+  "resource_samples": [
+    {
+      "command": "cargo fmt --manifest-path scripts/au_experiments/p7_foundation_scale/p7_driver/Cargo.toml -- --check",
+      "wall_seconds": 0.12,
+      "peak_rss_mib": 42.96
+    },
+    {
+      "command": "cargo clippy --manifest-path scripts/au_experiments/p7_foundation_scale/p7_driver/Cargo.toml --all-targets -- -D warnings",
+      "wall_seconds": 6.11,
+      "peak_rss_mib": 158.7
+    },
+    {
+      "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p7_foundation_scale/run_p7.py --run --self-test --json",
+      "wall_seconds": 97.33,
+      "peak_rss_mib": 2234.66
+    },
+    {
+      "command": "python3 scripts/au_experiments/p7_foundation_scale/run_p7.py --self-test --json",
+      "wall_seconds": 0.19,
+      "peak_rss_mib": 28.55
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "wall_seconds": 3.55,
+      "peak_rss_mib": 93.5
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "wall_seconds": 2.6,
+      "peak_rss_mib": 36.15
+    }
+  ],
+  "unresolved_assumptions": [
+    "Single supplied closures above HARD_LIMITS (max_nodes > 65,536, max_depth > 16,384, max_fanout > 1,024, max_record_bytes > 1,048,576, max_total_decoded_bytes > 134,217,728) are explicitly UNSUPPORTED and fail closed.",
+    "Monolithic single-process Tier 2A reverse indexing exceeds the pre-registered 512 MiB RSS / 2,000 ms cold-rebuild envelope at 1,000,000 corpus nodes (measured 1924.84 MiB Peak RSS, 11230.99 ms cold rebuild) and is explicitly UNSUPPORTED at 1M; cone-partitioned sharded tooling indexes (<= 16,384 nodes/shard, measured 54.38 MiB Peak RSS, 120.52 ms single-shard rebuild p99) are required at 1M scale.",
+    "AU-P7 is a Track P research experiment; its dashboard summary carries authorizes_installation=false and blocks_f5=false, and on-disk F2 CAS store cutover belongs to AU-X2."
+  ],
+  "host_context": {
+    "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_sccache_remote_worktree_au_p7_fix"
+  }
+}

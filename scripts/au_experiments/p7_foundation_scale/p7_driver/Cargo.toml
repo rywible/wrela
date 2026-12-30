@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "wrela-au-p7-driver"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Tier 2B standalone graph-stress, corpus-scaling, and invalidation-oracle driver for AU-P7 (EXP-7)."
+
+[dependencies]
+wrela-admit = { path = "../../../../tcb/wrela-admit" }
+wrela-policy = { path = "../../../../tooling/wrela-policy" }
+
+[lints.rust]
+unsafe_code = "forbid"
+warnings = "deny"
