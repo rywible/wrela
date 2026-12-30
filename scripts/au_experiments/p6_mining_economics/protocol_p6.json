@@ -1,0 +1,230 @@
+{
+  "schema_version": "wrela.au.p6_protocol.v1",
+  "experiment_id": "AU-P6",
+  "experiment_name": "EXP-6: when does production mining pay?",
+  "track": "P",
+  "owner": "exp6_mining_economics_lab",
+  "depends_on": [
+    "AU-O1",
+    "AU-S1"
+  ],
+  "y2_soak_consumer": "AU-Y2",
+  "preregistered_seeds": [
+    20260601,
+    20260602,
+    20260603,
+    20260604,
+    20260605
+  ],
+  "price_units": {
+    "zero_float_accounting": true,
+    "primary_compute_unit": "cpu_micros",
+    "cpu_micros_per_cpu_second": 1000000,
+    "cpu_micros_per_vcpu_hour": 3600000000,
+    "energy_unit": "energy_millijoules",
+    "millijoules_per_cpu_second": 15000,
+    "money_unit": "money_microcents",
+    "microcents_per_dollar_cent": 1000000,
+    "microcents_per_usd": 100000000,
+    "explicit_unit_conversion": {
+      "microcents_per_cpu_second": 450,
+      "microcents_per_joule": 5
+    },
+    "report_multi_axis_separately_by_default": true
+  },
+  "uncertainty_bounds": {
+    "probability_haircut_bps": 1000,
+    "min_qualifying_probability_bps": 2500,
+    "minimum_gain_bps": 200,
+    "confirmation_window_ops": 200,
+    "bps_scale": 10000,
+    "interval_method": "exact_integer_matched_seed_min_median_p95_max"
+  },
+  "payback_horizon": {
+    "declared_horizon_secs": 86400,
+    "rounds_per_regime": 6,
+    "round_duration_secs": 14400
+  },
+  "foreground_limits": {
+    "percentile_bps": 9900,
+    "window_ms": 10000,
+    "min_samples": 20,
+    "sample_freshness_deadline_ms": 5000,
+    "accounting_freshness_deadline_ms": 5000,
+    "pause_latency_us": 4000,
+    "resume_latency_us": 2000,
+    "pause_memory_pressure_bps": 8500,
+    "resume_memory_pressure_bps": 6500,
+    "cooldown_ms": 30000,
+    "max_inflight_drain_ms": 2000,
+    "emergency_stop": false
+  },
+  "budget_envelope": {
+    "mining_mode": "reserved",
+    "allocated_service_millicores": 8000,
+    "mining_cpu_share_bps": 500,
+    "quota_period_ms": 1000,
+    "expected_quota_us_per_period": 400000,
+    "memory_limit_bytes": 2147483648,
+    "storage_limit_bytes": 4294967296,
+    "max_pending_jobs": 8,
+    "max_pids": 64,
+    "required_checker_quorum": 6,
+    "equal_aggregate_spend_ceiling_cpu_us": 12000000,
+    "per_round_budget_cpu_us": 2000000,
+    "max_single_job_cpu_us": 1800000,
+    "equal_aggregate_spend_ceiling_energy_mj": 240000,
+    "equal_aggregate_spend_ceiling_money_mc": 12000,
+    "protected_exploration_reserve_bps": 1500,
+    "meta_search_cap_bps_adaptive": 1000,
+    "min_application_return_bps": 200,
+    "min_exploration_return_bps": 100,
+    "backoff_config": {
+      "prob_decay_factor_bps": 6500,
+      "max_unproductive_streak": 2,
+      "base_backoff_ms": 90000,
+      "max_backoff_ms": 300000
+    }
+  },
+  "calibration_constants": {
+    "incumbent_op_a_us": 60,
+    "per_op_saving_hot_us": 12,
+    "incumbent_op_b_delta_us": 12,
+    "per_op_saving_op_b_bonus_us": 2,
+    "transition_cost_us": 70000,
+    "contention_cost_us": 60000,
+    "healthy_fg_base_latency_us": 1200,
+    "live_anchor_sanity_bounds": {
+      "rv64_guest_p50_min_us": 5,
+      "rv64_guest_p50_max_us": 2000,
+      "wasm_guest_p50_min_us": 5,
+      "wasm_guest_p50_max_us": 2000,
+      "transition_min_us": 1000,
+      "transition_max_us": 500000,
+      "foreground_p99_max_us": 4000
+    }
+  },
+  "portfolio_arms": [
+    {
+      "id": "fixed_execution_only",
+      "investment_classes": [
+        "application_execution"
+      ],
+      "protected_exploration_reserve_bps": 0,
+      "meta_search_cap_bps": 0,
+      "uses_backoff": false,
+      "description": "Allocates equal aggregate spend strictly to application execution optimizations (no library mining, no meta-search)."
+    },
+    {
+      "id": "knowledge_only",
+      "investment_classes": [
+        "reusable_knowledge"
+      ],
+      "protected_exploration_reserve_bps": 10000,
+      "meta_search_cap_bps": 0,
+      "uses_backoff": false,
+      "description": "Allocates equal aggregate spend strictly to reusable library/lemma mining (no direct execution rollout or meta-search)."
+    },
+    {
+      "id": "meta_search",
+      "investment_classes": [
+        "meta_search"
+      ],
+      "protected_exploration_reserve_bps": 10000,
+      "meta_search_cap_bps": 10000,
+      "uses_backoff": false,
+      "description": "Allocates equal aggregate spend strictly to search-strategy improvement (no direct execution rollout or knowledge mining)."
+    },
+    {
+      "id": "adaptive_portfolio",
+      "investment_classes": [
+        "application_execution",
+        "reusable_knowledge",
+        "meta_search"
+      ],
+      "protected_exploration_reserve_bps": 1500,
+      "meta_search_cap_bps": 1000,
+      "uses_backoff": true,
+      "description": "Payback-weighted allocation across all three Contract G classes with a protected 15% exploration reserve, 10% meta-search cap, exponential diminishing-return backoff, and explicit stop-investing return-to-idle."
+    }
+  ],
+  "workload_regimes": [
+    {
+      "id": "short_lived_workload",
+      "description": "Bursty short-lived demand that expires in 180 seconds before search, 6-kernel verification, transition blackout, and contention costs can amortize. Must show net-negative realized payback on attempted work and trigger an explicit stop_investing decision.",
+      "useful_lifetime_secs": 180,
+      "initial_burst_ops_per_horizon": 240000,
+      "post_burst_ops_per_horizon": 6000,
+      "expected_net_payback_sign": "negative_or_idle",
+      "requires_explicit_stop_investing": true
+    },
+    {
+      "id": "recurring_demand",
+      "description": "Sustained hot workload persisting over the full 86,400-second horizon where verified realization savings genuinely amortize and exceed search, measurement, failed-job, verification, transition blackout, and foreground contention costs.",
+      "useful_lifetime_secs": 86400,
+      "sustained_hot_ops_per_horizon": 2400000,
+      "sustained_secondary_ops_per_horizon": 600000,
+      "expected_net_payback_sign": "positive_for_execution_and_adaptive",
+      "requires_explicit_stop_investing": false
+    },
+    {
+      "id": "regime_reversal",
+      "description": "Mid-run demand reversal at round 3 shifting traffic from hot operation A (85% -> 15%) to hot operation B (15% -> 85%). Triggers ProfileObserver drift invalidation (TV >= 200,000 ppm), reallocates mining spend to op B, and explicitly rejects a stale superficially-faster op A switch.",
+      "useful_lifetime_secs": 86400,
+      "reversal_round_index": 3,
+      "pre_shift_op_a_ops_per_horizon": 2100000,
+      "pre_shift_op_b_ops_per_horizon": 180000,
+      "post_shift_op_a_ops_per_horizon": 60000,
+      "post_shift_op_b_ops_per_horizon": 2200000,
+      "expected_net_payback_sign": "positive_after_reallocation",
+      "requires_drift_invalidation": true,
+      "requires_stale_switch_rejection": true
+    }
+  ],
+  "profile_sources": [
+    "offline_synthetic_replay",
+    "authorized_local_profile_summary"
+  ],
+  "profile_observer_policy": {
+    "service_id": "p6_economics_kv_service",
+    "owner_id": "exp6_mining_economics_lab",
+    "min_cohort_size": 5,
+    "retention_secs": 86400,
+    "max_staleness_secs": 3600,
+    "drift_threshold_ppm": 200000,
+    "min_samples_for_drift": 10,
+    "ring_capacity": 4096,
+    "secret_canaries_u64": [
+      16045690984503098046,
+      6840335469083344623
+    ],
+    "allowed_features": [
+      "handler_frequencies",
+      "public_size_buckets",
+      "delta_buckets",
+      "aggregate_cost_latency"
+    ]
+  },
+  "required_cost_categories": [
+    "search_cost_us",
+    "measurement_cost_us",
+    "failed_jobs_cost_us",
+    "verification_cost_us",
+    "transition_blackout_cost_us",
+    "foreground_contention_cost_us"
+  ],
+  "qualification_invariants": {
+    "forecasts_counted_as_realized": false,
+    "equal_aggregate_spend_enforced": true,
+    "all_cost_categories_charged": true,
+    "protected_exploration_reserve_verified": true,
+    "superficially_faster_net_negative_switch_rejected": true,
+    "explicit_stop_investing_decision_recorded": true,
+    "double_crediting_forbidden": true,
+    "foreground_p99_isolation_verified": true,
+    "keep_offline_mining_if_isolation_or_payback_fails": true,
+    "composite_score_forbidden": true,
+    "authorizes_installation": false,
+    "blocks_f5": false
+  }
+}

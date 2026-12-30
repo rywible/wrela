@@ -1,0 +1,1171 @@
+{
+  "schema_version": "wrela.au.dashboard_fragment.v1",
+  "fragment_id": "frag_p6_mining_economics",
+  "generation_id": "gen0_p6",
+  "fragment_kind": "mining_observations",
+  "experiment_id": "AU-P6",
+  "immutable": true,
+  "authorizes_installation": false,
+  "activation_authority": false,
+  "composite_score_forbidden": true,
+  "blocks_f5": false,
+  "captured_utc": "2026-12-30T04:14:32Z",
+  "host_context": {
+    "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1"
+  },
+  "source_provenance": [
+    {
+      "path": "scripts/au_experiments/p6_mining_economics/protocol_p6.json",
+      "sha256": "f6f3a079ae1409a82dbb25699f463b7bdd85899c7f50b1247e7a628acb6d2357",
+      "role": "preregistered_protocol"
+    },
+    {
+      "path": "scripts/au_experiments/p6_mining_economics/p6_driver/src/main.rs",
+      "sha256": "f5389218372082762b9332d783a9ccb3b78abbf405c7def50b6927c54ce82cbf",
+      "role": "compiled_tier2b_live_driver"
+    }
+  ],
+  "environment_pin": {
+    "authorizes_installation": false,
+    "evaluation_epoch": "au_p6_v1",
+    "host_class": "ip-172-31-3-39 (m7i.8xlarge)",
+    "cache_state": "warm_wrela_aws_heavy_isolated_temp_workspaces",
+    "core_kernel_id": "b2a485f887539a191dfe739a8f58e0c9b97cf667fc56e08744750fdf20fb0a0a",
+    "producer_digest": "f5389218372082762b9332d783a9ccb3b78abbf405c7def50b6927c54ce82cbf",
+    "protocol_digest": "f6f3a079ae1409a82dbb25699f463b7bdd85899c7f50b1247e7a628acb6d2357",
+    "comparator": "real_compiled_wrela_policy_and_wrela_sidecars_6_kernel_policy",
+    "resource_units": {
+      "compute_unit": "vcpu_hours",
+      "exact_integer_compute_unit": "cpu_micros",
+      "energy_unit": "energy_millijoules",
+      "money_unit": "money_microcents",
+      "implicit_cpu_gpu_conversion": false
+    }
+  },
+  "payload": {
+    "experiment_id": "AU-P6",
+    "protocol_sha256": "f6f3a079ae1409a82dbb25699f463b7bdd85899c7f50b1247e7a628acb6d2357",
+    "driver_src_sha256": "f5389218372082762b9332d783a9ccb3b78abbf405c7def50b6927c54ce82cbf",
+    "core_kernel_id": "b2a485f887539a191dfe739a8f58e0c9b97cf667fc56e08744750fdf20fb0a0a",
+    "forecasts_counted_as_realized": false,
+    "equal_aggregate_spend_ceiling_cpu_us": 12000000,
+    "gate_verdict": "QUALIFIED_LIVE_SOAK_CONTROLS_READY",
+    "live_mining_recommended": true,
+    "fallback_mode": "live_reserved_mining_eligible_for_y2_soak",
+    "short_lived_stop_investing_decisions": 200,
+    "superficially_faster_net_negative_switch_rejected": true,
+    "campaigns": [
+      {
+        "campaign_id": "p6:authorized_local_profile_summary:recurring_demand:adaptive_portfolio",
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "recurring_demand",
+        "portfolio_arm": "adaptive_portfolio",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.002007,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.015181,
+        "incremental_costs": {
+          "search": 0.000441,
+          "measurement": 0.000181,
+          "failed_jobs": 0.000576,
+          "verification": 0.00059,
+          "transition": 9.7e-05,
+          "contention": 0.000122
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.050122,
+          "break_even_horizon_hours": 3.172919,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:authorized_local_profile_summary:recurring_demand:fixed_execution_only",
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "recurring_demand",
+        "portfolio_arm": "fixed_execution_only",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.002027,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.014838,
+        "incremental_costs": {
+          "search": 0.000273,
+          "measurement": 0.000102,
+          "failed_jobs": 0.000998,
+          "verification": 0.00048,
+          "transition": 9.3e-05,
+          "contention": 8e-05
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.050058,
+          "break_even_horizon_hours": 3.278078,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:authorized_local_profile_summary:recurring_demand:knowledge_only",
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "recurring_demand",
+        "portfolio_arm": "knowledge_only",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.000457,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.000147,
+        "incremental_costs": {
+          "search": 0.000134,
+          "measurement": 4.9e-05,
+          "failed_jobs": 0.000102,
+          "verification": 0.000147,
+          "transition": 0.0,
+          "contention": 2.4e-05
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.00591,
+          "break_even_horizon_hours": 74.727273,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:authorized_local_profile_summary:recurring_demand:meta_search",
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "recurring_demand",
+        "portfolio_arm": "meta_search",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.00029,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.0,
+        "incremental_costs": {
+          "search": 9.9e-05,
+          "measurement": 4.1e-05,
+          "failed_jobs": 8e-05,
+          "verification": 4.7e-05,
+          "transition": 0.0,
+          "contention": 2.3e-05
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.005808,
+          "break_even_horizon_hours": null,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:authorized_local_profile_summary:regime_reversal:adaptive_portfolio",
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "regime_reversal",
+        "portfolio_arm": "adaptive_portfolio",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.00191,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.010053,
+        "incremental_costs": {
+          "search": 0.00054,
+          "measurement": 0.000227,
+          "failed_jobs": 0.000253,
+          "verification": 0.000629,
+          "transition": 0.000113,
+          "contention": 0.000149
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.031139,
+          "break_even_horizon_hours": 4.560444,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:authorized_local_profile_summary:regime_reversal:fixed_execution_only",
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "regime_reversal",
+        "portfolio_arm": "fixed_execution_only",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.001658,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.00975,
+        "incremental_costs": {
+          "search": 0.000315,
+          "measurement": 0.00012,
+          "failed_jobs": 0.000488,
+          "verification": 0.00054,
+          "transition": 0.000105,
+          "contention": 9e-05
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.025366,
+          "break_even_horizon_hours": 4.081866,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:authorized_local_profile_summary:regime_reversal:knowledge_only",
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "regime_reversal",
+        "portfolio_arm": "knowledge_only",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.000473,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.00018,
+        "incremental_costs": {
+          "search": 0.000165,
+          "measurement": 6e-05,
+          "failed_jobs": 3.8e-05,
+          "verification": 0.00018,
+          "transition": 0.0,
+          "contention": 3e-05
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.004126,
+          "break_even_horizon_hours": 63.111111,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:authorized_local_profile_summary:regime_reversal:meta_search",
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "regime_reversal",
+        "portfolio_arm": "meta_search",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.000293,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.0,
+        "incremental_costs": {
+          "search": 0.000113,
+          "measurement": 4.7e-05,
+          "failed_jobs": 5.3e-05,
+          "verification": 5.3e-05,
+          "transition": 0.0,
+          "contention": 2.7e-05
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.004059,
+          "break_even_horizon_hours": null,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:authorized_local_profile_summary:short_lived_workload:adaptive_portfolio",
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "short_lived_workload",
+        "portfolio_arm": "adaptive_portfolio",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.000399,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 2e-06,
+        "incremental_costs": {
+          "search": 7.6e-05,
+          "measurement": 2.9e-05,
+          "failed_jobs": 0.000145,
+          "verification": 0.000109,
+          "transition": 1.9e-05,
+          "contention": 2.1e-05
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.000462,
+          "break_even_horizon_hours": 5558.709677,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:authorized_local_profile_summary:short_lived_workload:fixed_execution_only",
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "short_lived_workload",
+        "portfolio_arm": "fixed_execution_only",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.00035,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 2e-06,
+        "incremental_costs": {
+          "search": 5.7e-05,
+          "measurement": 2.1e-05,
+          "failed_jobs": 0.000136,
+          "verification": 0.0001,
+          "transition": 1.9e-05,
+          "contention": 1.7e-05
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.000427,
+          "break_even_horizon_hours": 4877.419355,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:authorized_local_profile_summary:short_lived_workload:knowledge_only",
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "short_lived_workload",
+        "portfolio_arm": "knowledge_only",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 8.1e-05,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.0,
+        "incremental_costs": {
+          "search": 3.1e-05,
+          "measurement": 1.1e-05,
+          "failed_jobs": 0.0,
+          "verification": 3.3e-05,
+          "transition": 0.0,
+          "contention": 6e-06
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 8e-06,
+          "break_even_horizon_hours": null,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:authorized_local_profile_summary:short_lived_workload:meta_search",
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "short_lived_workload",
+        "portfolio_arm": "meta_search",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 4.9e-05,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.0,
+        "incremental_costs": {
+          "search": 1.9e-05,
+          "measurement": 8e-06,
+          "failed_jobs": 9e-06,
+          "verification": 9e-06,
+          "transition": 0.0,
+          "contention": 4e-06
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 3.5e-05,
+          "break_even_horizon_hours": null,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:offline_synthetic_replay:recurring_demand:adaptive_portfolio",
+        "profile_source": "offline_synthetic_replay",
+        "regime": "recurring_demand",
+        "portfolio_arm": "adaptive_portfolio",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.001964,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.014211,
+        "incremental_costs": {
+          "search": 0.000462,
+          "measurement": 0.000196,
+          "failed_jobs": 0.000479,
+          "verification": 0.000586,
+          "transition": 0.000109,
+          "contention": 0.000132
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.050011,
+          "break_even_horizon_hours": 3.316935,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:offline_synthetic_replay:recurring_demand:fixed_execution_only",
+        "profile_source": "offline_synthetic_replay",
+        "regime": "recurring_demand",
+        "portfolio_arm": "fixed_execution_only",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.002031,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.013711,
+        "incremental_costs": {
+          "search": 0.000287,
+          "measurement": 0.000108,
+          "failed_jobs": 0.000956,
+          "verification": 0.0005,
+          "transition": 9.7e-05,
+          "contention": 8.3e-05
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.046279,
+          "break_even_horizon_hours": 3.554295,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:offline_synthetic_replay:recurring_demand:knowledge_only",
+        "profile_source": "offline_synthetic_replay",
+        "regime": "recurring_demand",
+        "portfolio_arm": "knowledge_only",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.000467,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.000167,
+        "incremental_costs": {
+          "search": 0.000153,
+          "measurement": 5.6e-05,
+          "failed_jobs": 6.4e-05,
+          "verification": 0.000167,
+          "transition": 0.0,
+          "contention": 2.8e-05
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.005973,
+          "break_even_horizon_hours": 67.2,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:offline_synthetic_replay:recurring_demand:meta_search",
+        "profile_source": "offline_synthetic_replay",
+        "regime": "recurring_demand",
+        "portfolio_arm": "meta_search",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.000288,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.0,
+        "incremental_costs": {
+          "search": 9e-05,
+          "measurement": 3.7e-05,
+          "failed_jobs": 9.8e-05,
+          "verification": 4.2e-05,
+          "transition": 0.0,
+          "contention": 2.1e-05
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.00575,
+          "break_even_horizon_hours": null,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:offline_synthetic_replay:regime_reversal:adaptive_portfolio",
+        "profile_source": "offline_synthetic_replay",
+        "regime": "regime_reversal",
+        "portfolio_arm": "adaptive_portfolio",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.001881,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.009869,
+        "incremental_costs": {
+          "search": 0.000504,
+          "measurement": 0.00021,
+          "failed_jobs": 0.000369,
+          "verification": 0.000565,
+          "transition": 9.7e-05,
+          "contention": 0.000137
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.030526,
+          "break_even_horizon_hours": 4.575358,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:offline_synthetic_replay:regime_reversal:fixed_execution_only",
+        "profile_source": "offline_synthetic_replay",
+        "regime": "regime_reversal",
+        "portfolio_arm": "fixed_execution_only",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.001589,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.008744,
+        "incremental_costs": {
+          "search": 0.000255,
+          "measurement": 9.7e-05,
+          "failed_jobs": 0.000638,
+          "verification": 0.00044,
+          "transition": 8.6e-05,
+          "contention": 7.3e-05
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.024572,
+          "break_even_horizon_hours": 4.360865,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:offline_synthetic_replay:regime_reversal:knowledge_only",
+        "profile_source": "offline_synthetic_replay",
+        "regime": "regime_reversal",
+        "portfolio_arm": "knowledge_only",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.000477,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.000187,
+        "incremental_costs": {
+          "search": 0.000171,
+          "measurement": 6.2e-05,
+          "failed_jobs": 2.6e-05,
+          "verification": 0.000187,
+          "transition": 0.0,
+          "contention": 3.1e-05
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.004427,
+          "break_even_horizon_hours": 61.285714,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:offline_synthetic_replay:regime_reversal:meta_search",
+        "profile_source": "offline_synthetic_replay",
+        "regime": "regime_reversal",
+        "portfolio_arm": "meta_search",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.000296,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.0,
+        "incremental_costs": {
+          "search": 0.000123,
+          "measurement": 5.1e-05,
+          "failed_jobs": 3.6e-05,
+          "verification": 5.8e-05,
+          "transition": 0.0,
+          "contention": 2.9e-05
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.004368,
+          "break_even_horizon_hours": null,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:offline_synthetic_replay:short_lived_workload:adaptive_portfolio",
+        "profile_source": "offline_synthetic_replay",
+        "regime": "short_lived_workload",
+        "portfolio_arm": "adaptive_portfolio",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.000398,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 2e-06,
+        "incremental_costs": {
+          "search": 7.3e-05,
+          "measurement": 2.8e-05,
+          "failed_jobs": 0.000151,
+          "verification": 0.000107,
+          "transition": 1.9e-05,
+          "contention": 2e-05
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.000434,
+          "break_even_horizon_hours": 5728.0,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:offline_synthetic_replay:short_lived_workload:fixed_execution_only",
+        "profile_source": "offline_synthetic_replay",
+        "regime": "short_lived_workload",
+        "portfolio_arm": "fixed_execution_only",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 0.00035,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 2e-06,
+        "incremental_costs": {
+          "search": 5.8e-05,
+          "measurement": 2.2e-05,
+          "failed_jobs": 0.000133,
+          "verification": 0.0001,
+          "transition": 1.9e-05,
+          "contention": 1.7e-05
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 0.000399,
+          "break_even_horizon_hours": 5040.0,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:offline_synthetic_replay:short_lived_workload:knowledge_only",
+        "profile_source": "offline_synthetic_replay",
+        "regime": "short_lived_workload",
+        "portfolio_arm": "knowledge_only",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 7.4e-05,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.0,
+        "incremental_costs": {
+          "search": 1.8e-05,
+          "measurement": 7e-06,
+          "failed_jobs": 2.6e-05,
+          "verification": 2e-05,
+          "transition": 0.0,
+          "contention": 3e-06
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 8e-06,
+          "break_even_horizon_hours": null,
+          "counts_as_observed": false
+        }
+      },
+      {
+        "campaign_id": "p6:offline_synthetic_replay:short_lived_workload:meta_search",
+        "profile_source": "offline_synthetic_replay",
+        "regime": "short_lived_workload",
+        "portfolio_arm": "meta_search",
+        "declared_horizon_hours": 24.0,
+        "mining_compute_hours": 4.8e-05,
+        "savings_unit": "vcpu_hours",
+        "mining_compute_unit": "vcpu_hours",
+        "realized_savings": 0.0,
+        "incremental_costs": {
+          "search": 1.4e-05,
+          "measurement": 6e-06,
+          "failed_jobs": 1.8e-05,
+          "verification": 7e-06,
+          "transition": 0.0,
+          "contention": 3e-06
+        },
+        "projection": {
+          "projected_net_vcpu_hours": 3.5e-05,
+          "break_even_horizon_hours": null,
+          "counts_as_observed": false
+        }
+      }
+    ],
+    "portfolio_cells": [
+      {
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "recurring_demand",
+        "arm": "adaptive_portfolio",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 7225000,
+        "mean_returned_to_idle_cpu_us": 3986000,
+        "mean_predicted_net_cpu_us": 180437980,
+        "mean_realized_savings_cpu_us": 54649995,
+        "mean_realized_cost_cpu_us": 7225000,
+        "mean_realized_net_cpu_us": 47424995,
+        "realized_net_uncertainty_cpu_us": {
+          "max": 58892329,
+          "mean": 47424995,
+          "min": 27431331,
+          "p50": 48080660,
+          "p95": 58892329
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 0,
+        "rejected_switches_count": 2
+      },
+      {
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "recurring_demand",
+        "arm": "fixed_execution_only",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 7296000,
+        "mean_returned_to_idle_cpu_us": 2940000,
+        "mean_predicted_net_cpu_us": 180209250,
+        "mean_realized_savings_cpu_us": 53416661,
+        "mean_realized_cost_cpu_us": 7296000,
+        "mean_realized_net_cpu_us": 46120661,
+        "realized_net_uncertainty_cpu_us": {
+          "max": 59343329,
+          "mean": 46120661,
+          "min": 32356664,
+          "p50": 47856660,
+          "p95": 59343329
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 0,
+        "rejected_switches_count": 1
+      },
+      {
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "recurring_demand",
+        "arm": "knowledge_only",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 1644000,
+        "mean_returned_to_idle_cpu_us": 10260000,
+        "mean_predicted_net_cpu_us": 21277560,
+        "mean_realized_savings_cpu_us": 528000,
+        "mean_realized_cost_cpu_us": 1644000,
+        "mean_realized_net_cpu_us": -1116000,
+        "realized_net_uncertainty_cpu_us": {
+          "max": -1020000,
+          "mean": -1116000,
+          "min": -1260000,
+          "p50": -1140000,
+          "p95": -1020000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 0,
+        "rejected_switches_count": 0
+      },
+      {
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "recurring_demand",
+        "arm": "meta_search",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 1044000,
+        "mean_returned_to_idle_cpu_us": 10920000,
+        "mean_predicted_net_cpu_us": 20908800,
+        "mean_realized_savings_cpu_us": 0,
+        "mean_realized_cost_cpu_us": 1044000,
+        "mean_realized_net_cpu_us": -1044000,
+        "realized_net_uncertainty_cpu_us": {
+          "max": -1020000,
+          "mean": -1044000,
+          "min": -1080000,
+          "p50": -1040000,
+          "p95": -1020000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 0,
+        "rejected_switches_count": 0
+      },
+      {
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "regime_reversal",
+        "arm": "adaptive_portfolio",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 6876800,
+        "mean_returned_to_idle_cpu_us": 4748000,
+        "mean_predicted_net_cpu_us": 112101137,
+        "mean_realized_savings_cpu_us": 36190161,
+        "mean_realized_cost_cpu_us": 6876800,
+        "mean_realized_net_cpu_us": 29313361,
+        "realized_net_uncertainty_cpu_us": {
+          "max": 30864161,
+          "mean": 29313361,
+          "min": 23168161,
+          "p50": 30844161,
+          "p95": 30864161
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 0,
+        "rejected_switches_count": 5
+      },
+      {
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "regime_reversal",
+        "arm": "fixed_execution_only",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 5970000,
+        "mean_returned_to_idle_cpu_us": 5130000,
+        "mean_predicted_net_cpu_us": 91317181,
+        "mean_realized_savings_cpu_us": 35101595,
+        "mean_realized_cost_cpu_us": 5970000,
+        "mean_realized_net_cpu_us": 29131595,
+        "realized_net_uncertainty_cpu_us": {
+          "max": 31610161,
+          "mean": 29131595,
+          "min": 24160161,
+          "p50": 30259331,
+          "p95": 31610161
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 0,
+        "rejected_switches_count": 5
+      },
+      {
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "regime_reversal",
+        "arm": "knowledge_only",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 1704000,
+        "mean_returned_to_idle_cpu_us": 10260000,
+        "mean_predicted_net_cpu_us": 14852147,
+        "mean_realized_savings_cpu_us": 648000,
+        "mean_realized_cost_cpu_us": 1704000,
+        "mean_realized_net_cpu_us": -1056000,
+        "realized_net_uncertainty_cpu_us": {
+          "max": -1020000,
+          "mean": -1056000,
+          "min": -1140000,
+          "p50": -1020000,
+          "p95": -1020000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 0,
+        "rejected_switches_count": 5
+      },
+      {
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "regime_reversal",
+        "arm": "meta_search",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 1056000,
+        "mean_returned_to_idle_cpu_us": 10920000,
+        "mean_predicted_net_cpu_us": 14612410,
+        "mean_realized_savings_cpu_us": 0,
+        "mean_realized_cost_cpu_us": 1056000,
+        "mean_realized_net_cpu_us": -1056000,
+        "realized_net_uncertainty_cpu_us": {
+          "max": -1040000,
+          "mean": -1056000,
+          "min": -1080000,
+          "p50": -1060000,
+          "p95": -1040000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 0,
+        "rejected_switches_count": 5
+      },
+      {
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "short_lived_workload",
+        "arm": "adaptive_portfolio",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 1436000,
+        "mean_returned_to_idle_cpu_us": 10310000,
+        "mean_predicted_net_cpu_us": 1663040,
+        "mean_realized_savings_cpu_us": 6200,
+        "mean_realized_cost_cpu_us": 1436000,
+        "mean_realized_net_cpu_us": -1429800,
+        "realized_net_uncertainty_cpu_us": {
+          "max": -1414000,
+          "mean": -1429800,
+          "min": -1434000,
+          "p50": -1434000,
+          "p95": -1414000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 25,
+        "rejected_switches_count": 0
+      },
+      {
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "short_lived_workload",
+        "arm": "fixed_execution_only",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 1260000,
+        "mean_returned_to_idle_cpu_us": 10490000,
+        "mean_predicted_net_cpu_us": 1538000,
+        "mean_realized_savings_cpu_us": 6200,
+        "mean_realized_cost_cpu_us": 1260000,
+        "mean_realized_net_cpu_us": -1253800,
+        "realized_net_uncertainty_cpu_us": {
+          "max": -1253000,
+          "mean": -1253800,
+          "min": -1254000,
+          "p50": -1254000,
+          "p95": -1253000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 25,
+        "rejected_switches_count": 0
+      },
+      {
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "short_lived_workload",
+        "arm": "knowledge_only",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 290000,
+        "mean_returned_to_idle_cpu_us": 11710000,
+        "mean_predicted_net_cpu_us": 29800,
+        "mean_realized_savings_cpu_us": 0,
+        "mean_realized_cost_cpu_us": 290000,
+        "mean_realized_net_cpu_us": -290000,
+        "realized_net_uncertainty_cpu_us": {
+          "max": -290000,
+          "mean": -290000,
+          "min": -290000,
+          "p50": -290000,
+          "p95": -290000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 25,
+        "rejected_switches_count": 0
+      },
+      {
+        "profile_source": "authorized_local_profile_summary",
+        "regime": "short_lived_workload",
+        "arm": "meta_search",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 176000,
+        "mean_returned_to_idle_cpu_us": 11820000,
+        "mean_predicted_net_cpu_us": 125040,
+        "mean_realized_savings_cpu_us": 0,
+        "mean_realized_cost_cpu_us": 176000,
+        "mean_realized_net_cpu_us": -176000,
+        "realized_net_uncertainty_cpu_us": {
+          "max": -160000,
+          "mean": -176000,
+          "min": -180000,
+          "p50": -180000,
+          "p95": -160000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 25,
+        "rejected_switches_count": 0
+      },
+      {
+        "profile_source": "offline_synthetic_replay",
+        "regime": "recurring_demand",
+        "arm": "adaptive_portfolio",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 7070600,
+        "mean_returned_to_idle_cpu_us": 4245200,
+        "mean_predicted_net_cpu_us": 180037880,
+        "mean_realized_savings_cpu_us": 51160000,
+        "mean_realized_cost_cpu_us": 7070600,
+        "mean_realized_net_cpu_us": 44089400,
+        "realized_net_uncertainty_cpu_us": {
+          "max": 52897000,
+          "mean": 44089400,
+          "min": 36069000,
+          "p50": 45960000,
+          "p95": 52897000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 0,
+        "rejected_switches_count": 0
+      },
+      {
+        "profile_source": "offline_synthetic_replay",
+        "regime": "recurring_demand",
+        "arm": "fixed_execution_only",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 7310000,
+        "mean_returned_to_idle_cpu_us": 2940000,
+        "mean_predicted_net_cpu_us": 166605312,
+        "mean_realized_savings_cpu_us": 49360000,
+        "mean_realized_cost_cpu_us": 7310000,
+        "mean_realized_net_cpu_us": 42050000,
+        "realized_net_uncertainty_cpu_us": {
+          "max": 52690000,
+          "mean": 42050000,
+          "min": 37890000,
+          "p50": 39090000,
+          "p95": 52690000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 0,
+        "rejected_switches_count": 0
+      },
+      {
+        "profile_source": "offline_synthetic_replay",
+        "regime": "recurring_demand",
+        "arm": "knowledge_only",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 1680000,
+        "mean_returned_to_idle_cpu_us": 10260000,
+        "mean_predicted_net_cpu_us": 21504000,
+        "mean_realized_savings_cpu_us": 600000,
+        "mean_realized_cost_cpu_us": 1680000,
+        "mean_realized_net_cpu_us": -1080000,
+        "realized_net_uncertainty_cpu_us": {
+          "max": -1020000,
+          "mean": -1080000,
+          "min": -1140000,
+          "p50": -1080000,
+          "p95": -1020000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 0,
+        "rejected_switches_count": 0
+      },
+      {
+        "profile_source": "offline_synthetic_replay",
+        "regime": "recurring_demand",
+        "arm": "meta_search",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 1036000,
+        "mean_returned_to_idle_cpu_us": 10920000,
+        "mean_predicted_net_cpu_us": 20699880,
+        "mean_realized_savings_cpu_us": 0,
+        "mean_realized_cost_cpu_us": 1036000,
+        "mean_realized_net_cpu_us": -1036000,
+        "realized_net_uncertainty_cpu_us": {
+          "max": -1000000,
+          "mean": -1036000,
+          "min": -1060000,
+          "p50": -1040000,
+          "p95": -1000000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 0,
+        "rejected_switches_count": 0
+      },
+      {
+        "profile_source": "offline_synthetic_replay",
+        "regime": "regime_reversal",
+        "arm": "adaptive_portfolio",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 6772800,
+        "mean_returned_to_idle_cpu_us": 4631600,
+        "mean_predicted_net_cpu_us": 109893376,
+        "mean_realized_savings_cpu_us": 35526661,
+        "mean_realized_cost_cpu_us": 6772800,
+        "mean_realized_net_cpu_us": 28753861,
+        "realized_net_uncertainty_cpu_us": {
+          "max": 38758661,
+          "mean": 28753861,
+          "min": 16204661,
+          "p50": 30098661,
+          "p95": 38758661
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 0,
+        "rejected_switches_count": 5
+      },
+      {
+        "profile_source": "offline_synthetic_replay",
+        "regime": "regime_reversal",
+        "arm": "fixed_execution_only",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 5720000,
+        "mean_returned_to_idle_cpu_us": 5130000,
+        "mean_predicted_net_cpu_us": 88460611,
+        "mean_realized_savings_cpu_us": 31479993,
+        "mean_realized_cost_cpu_us": 5720000,
+        "mean_realized_net_cpu_us": 25759993,
+        "realized_net_uncertainty_cpu_us": {
+          "max": 39796661,
+          "mean": 25759993,
+          "min": 16796662,
+          "p50": 24013324,
+          "p95": 39796661
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 0,
+        "rejected_switches_count": 5
+      },
+      {
+        "profile_source": "offline_synthetic_replay",
+        "regime": "regime_reversal",
+        "arm": "knowledge_only",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 1716000,
+        "mean_returned_to_idle_cpu_us": 10260000,
+        "mean_predicted_net_cpu_us": 15936360,
+        "mean_realized_savings_cpu_us": 672000,
+        "mean_realized_cost_cpu_us": 1716000,
+        "mean_realized_net_cpu_us": -1044000,
+        "realized_net_uncertainty_cpu_us": {
+          "max": -1020000,
+          "mean": -1044000,
+          "min": -1080000,
+          "p50": -1020000,
+          "p95": -1020000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 0,
+        "rejected_switches_count": 5
+      },
+      {
+        "profile_source": "offline_synthetic_replay",
+        "regime": "regime_reversal",
+        "arm": "meta_search",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 1064000,
+        "mean_returned_to_idle_cpu_us": 10920000,
+        "mean_predicted_net_cpu_us": 15725352,
+        "mean_realized_savings_cpu_us": 0,
+        "mean_realized_cost_cpu_us": 1064000,
+        "mean_realized_net_cpu_us": -1064000,
+        "realized_net_uncertainty_cpu_us": {
+          "max": -1040000,
+          "mean": -1064000,
+          "min": -1080000,
+          "p50": -1060000,
+          "p95": -1040000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 0,
+        "rejected_switches_count": 5
+      },
+      {
+        "profile_source": "offline_synthetic_replay",
+        "regime": "short_lived_workload",
+        "arm": "adaptive_portfolio",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 1432000,
+        "mean_returned_to_idle_cpu_us": 10310000,
+        "mean_predicted_net_cpu_us": 1562240,
+        "mean_realized_savings_cpu_us": 6000,
+        "mean_realized_cost_cpu_us": 1432000,
+        "mean_realized_net_cpu_us": -1426000,
+        "realized_net_uncertainty_cpu_us": {
+          "max": -1414000,
+          "mean": -1426000,
+          "min": -1434000,
+          "p50": -1434000,
+          "p95": -1414000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 25,
+        "rejected_switches_count": 0
+      },
+      {
+        "profile_source": "offline_synthetic_replay",
+        "regime": "short_lived_workload",
+        "arm": "fixed_execution_only",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 1260000,
+        "mean_returned_to_idle_cpu_us": 10490000,
+        "mean_predicted_net_cpu_us": 1437200,
+        "mean_realized_savings_cpu_us": 6000,
+        "mean_realized_cost_cpu_us": 1260000,
+        "mean_realized_net_cpu_us": -1254000,
+        "realized_net_uncertainty_cpu_us": {
+          "max": -1254000,
+          "mean": -1254000,
+          "min": -1254000,
+          "p50": -1254000,
+          "p95": -1254000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 25,
+        "rejected_switches_count": 0
+      },
+      {
+        "profile_source": "offline_synthetic_replay",
+        "regime": "short_lived_workload",
+        "arm": "knowledge_only",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 266000,
+        "mean_returned_to_idle_cpu_us": 11710000,
+        "mean_predicted_net_cpu_us": 29800,
+        "mean_realized_savings_cpu_us": 0,
+        "mean_realized_cost_cpu_us": 266000,
+        "mean_realized_net_cpu_us": -266000,
+        "realized_net_uncertainty_cpu_us": {
+          "max": -230000,
+          "mean": -266000,
+          "min": -290000,
+          "p50": -290000,
+          "p95": -230000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 25,
+        "rejected_switches_count": 0
+      },
+      {
+        "profile_source": "offline_synthetic_replay",
+        "regime": "short_lived_workload",
+        "arm": "meta_search",
+        "aggregate_spend_ceiling_cpu_us": 12000000,
+        "mean_actual_spent_cpu_us": 172000,
+        "mean_returned_to_idle_cpu_us": 11820000,
+        "mean_predicted_net_cpu_us": 125040,
+        "mean_realized_savings_cpu_us": 0,
+        "mean_realized_cost_cpu_us": 172000,
+        "mean_realized_net_cpu_us": -172000,
+        "realized_net_uncertainty_cpu_us": {
+          "max": -160000,
+          "mean": -172000,
+          "min": -180000,
+          "p50": -180000,
+          "p95": -160000
+        },
+        "forecasts_counted_as_realized": false,
+        "stop_investing_decisions_count": 25,
+        "rejected_switches_count": 0
+      }
+    ]
+  },
+  "payload_sha256": "aa4dfc0781c0a60d6b31f139649432103c6781ebdb764efd47865f6d9ced3538"
+}

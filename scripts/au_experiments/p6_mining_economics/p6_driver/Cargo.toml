@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "wrela-au-p6-driver"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Tier 2B standalone live production-mining workload economics & control driver for AU-P6 (EXP-6)."
+
+[dependencies]
+wrela-admit = { path = "../../../../tcb/wrela-admit" }
+wrela-serve-core = { path = "../../../../runtime/wrela-serve-core" }
+wrela-policy = { path = "../../../../tooling/wrela-policy" }
+wrela-sidecars = { path = "../../../../tooling/wrela-sidecars" }
+
+[lints.rust]
+unsafe_code = "forbid"
+warnings = "deny"
