@@ -842,8 +842,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-O1, AU-S1. **Owners:** workload economics lab and isolated service controls, not the production scheduler.
 
-- [ ] Start offline with synthetic profiles and replay, then test authorized local summaries. Compare fixed execution-only, knowledge-only, meta-search and adaptive portfolios with equal aggregate spend and an exploration reserve. Include a short-lived workload, recurring demand and regime reversal. Freeze price units, uncertainty, payback horizon and foreground limits before each run.
-- [ ] **Live:** compare forecasts to realized savings including failed jobs, verification, transition and contention. Reject a superficially faster but net-negative switch. Record an explicit stop-investing decision. Carry controls into Y2's single live soak; keep offline mining if isolation or payback fails. Never count projected future savings as observed.
+- [x] Start offline with synthetic profiles and replay, then test authorized local summaries. Compare fixed execution-only, knowledge-only, meta-search and adaptive portfolios with equal aggregate spend and an exploration reserve. Include a short-lived workload, recurring demand and regime reversal. Freeze price units, uncertainty, payback horizon and foreground limits before each run.
+- [x] **Live:** compare forecasts to realized savings including failed jobs, verification, transition and contention. Reject a superficially faster but net-negative switch. Record an explicit stop-investing decision. Carry controls into Y2's single live soak; keep offline mining if isolation or payback fails. Never count projected future savings as observed.
 
 ### AU-P7 · EXP-7: can the foundation scale without spreading trust?
 
