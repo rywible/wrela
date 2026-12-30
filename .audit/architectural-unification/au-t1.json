@@ -1,11 +1,12 @@
 {
   "schema_version": "wrela.au.evidence_fragment.v1",
   "package_id": "AU-T1",
-  "gate": "F1_prereq",
+  "gate": null,
   "track": "T",
   "owner": "targets_interface_owner",
   "status": "passed",
   "base_sha": "52c7a7f50f649f5c0d14885a38a7007f2fadaba1985f557731df63930f36ae03",
+  "candidate_sha": "ff7c9ec422478bfd1320a4d57fdcece67f64a3387204aad719ec5ecd785bf94d",
   "branch": "t3/au-t1-cut-rv64-dependencies-at-interface",
   "timestamp_utc": "2026-12-30T02:21:00Z",
   "depends_on": [
@@ -181,6 +182,8 @@
     }
   ],
   "proof_scope": {
+    "core_kernel_id": "47f94c39a575eb0ae52b8f3a20828d3fdc2fa5ac0fac2e074c5b93f78731a2d4",
+    "core_kernel_id_unchanged": false,
     "core_kernel_id_base": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
     "core_kernel_id_new": "47f94c39a575eb0ae52b8f3a20828d3fdc2fa5ac0fac2e074c5b93f78731a2d4",
     "core_kernel_file_count_new": 52,
