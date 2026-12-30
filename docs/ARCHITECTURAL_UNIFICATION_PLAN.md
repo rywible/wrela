@@ -849,8 +849,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-E1, AU-T1. **Owners:** independent graph generator, invalidation oracle and substrate stress fixtures.
 
-- [ ] Generate chains, diamonds, shared proof libraries, alternative derivations, tool generations, wide fan-out and supplier changes. Test thousands of nodes and scale the **corpus** toward a million within scheduled capacity. Keep each supplied closure bounded. Measure storage, peak memory, nodes visited, incremental validation, restart and invalidation against exhaustive recomputation.
-- [ ] **Live:** compare a scoped change, global identity change and index loss; reject an oversized closure before uncontrolled work. Exercise the T1 non-register witness without adding machine facts to generic definitions. Report actual limits, unsupported sizes and trusted complexity. If growth dominates, partition tooling indexes and cap supported sizes rather than trusting caches or weakening checks.
+- [x] Generate chains, diamonds, shared proof libraries, alternative derivations, tool generations, wide fan-out and supplier changes. Test thousands of nodes and scale the **corpus** toward a million within scheduled capacity. Keep each supplied closure bounded. Measure storage, peak memory, nodes visited, incremental validation, restart and invalidation against exhaustive recomputation.
+- [x] **Live:** compare a scoped change, global identity change and index loss; reject an oversized closure before uncontrolled work. Exercise the T1 non-register witness without adding machine facts to generic definitions. Report actual limits, unsupported sizes and trusted complexity. If growth dominates, partition tooling indexes and cap supported sizes rather than trusting caches or weakening checks.
 
 ### AU-P8 · EXP-8: can the miner discover a better search space?
 
