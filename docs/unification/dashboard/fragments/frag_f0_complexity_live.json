@@ -1,0 +1,158 @@
+{
+  "schema_version": "wrela.au.dashboard_fragment.v1",
+  "fragment_id": "frag_f0_complexity_live",
+  "generation_id": "gen0_f0_calibrated",
+  "fragment_kind": "complexity_observation",
+  "immutable": true,
+  "captured_utc": "2026-12-30T02:21:00Z",
+  "source_provenance": [
+    {
+      "path": "docs/unification/complexity_ledger_g4.json",
+      "sha256": "f3aec7f93754747d6adfcadc55823cb2b972e0fb41a3e0c3fe3c3b86ee8b5f4e",
+      "role": "g4_complexity_ledger"
+    }
+  ],
+  "environment_pin": {
+    "producer_id": "g4_historical_baseline_probe",
+    "producer_version": "G4-on-F0-52c7a7f",
+    "producer_digest": "c1c43e754e0fd3b3ccfae4180fc66c3dee9f8011efad1252dd4fed9326ad8578",
+    "tool_digests": {
+      "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+      "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+      "wrela_bin_sha256": "209f140d859f8c65d474dfb117757ca312559a3c2868678545c2de1e2c7aca16",
+      "wrela_admit_bin_sha256": "0e244270dd6d8ee0af584dbaf8396f941495c0ee754f1808a1f5fde3eaadbef9",
+      "lean_toolchain": "leanprover/lean4:v4.37.1"
+    },
+    "library_digests": {
+      "stdlib_manifest_sha256": "ad835b22acb657a691f2342ec15be081cb1b12861339b1ed2d526a739c92a3a5",
+      "prooflib_digests": {}
+    },
+    "benchmark_generator": {
+      "name": "au_dashboard_f0_panel_generator",
+      "version": "1.0.0",
+      "digest": "d5869279dacc8e9fa7f698ea3313791b5fb9501b9ef38179368ffe95206348c0"
+    },
+    "task_manifest": null,
+    "evaluation_epoch": "epoch_f0_live_probe_2026_12",
+    "resource_units": {
+      "compute_unit": "vcpu_hours",
+      "time_unit": "wall_seconds",
+      "memory_unit": "mib",
+      "storage_unit": "bytes",
+      "spend_unit": "usd",
+      "gpu_unit": null,
+      "implicit_cpu_gpu_conversion": false
+    },
+    "host_class": {
+      "vm_name": "ip-172-31-3-39",
+      "instance_type": "m7i.8xlarge",
+      "cpu_model": "Intel(R) Xeon(R) Platinum 8488C",
+      "vcpus": 32,
+      "ram_gib": 123.8,
+      "arch": "x86_64",
+      "os": "Linux 7.0.0-1021-aws (x86_64)"
+    },
+    "cache_state": "warm_olean_clean_temp_cas",
+    "comparator": {
+      "name": "wrela-admit-6kernel-comparator",
+      "quorum": "6/6",
+      "sandboxed": true,
+      "isolation_policy": "bwrap+seccomp-bpf+clean-temp-cas"
+    },
+    "historical_reproduction": true,
+    "authorizes_installation": false
+  },
+  "payload": {
+    "revision_sha": "52c7a7f50f649f5c0d14885a38a7007f2fadaba1985f557731df63930f36ae03",
+    "package_id": "AU-P0",
+    "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+    "ledger_check_ok": true,
+    "package_allocation": {
+      "tiers_touched": [],
+      "tier_0a_rust_non_test_loc_delta": 0,
+      "tier_0a_lean_non_thm_defs_delta": 0,
+      "tier_0a_lean_theorems_delta": 0,
+      "tier_0b_lean_non_thm_defs_delta": 0,
+      "tier_0b_lean_theorems_delta": 0,
+      "tier_1_rust_non_test_loc_delta": 0,
+      "new_tier_1_recovery_edges": 0,
+      "rationale": "Tier 2B research only (longitudinal computational economics dashboard)."
+    },
+    "tiers": {
+      "tier_0a": {
+        "counts": {
+          "rust_non_test_loc": 28189,
+          "lean_non_theorem_defs": 1551,
+          "lean_theorems": 1487,
+          "rust_decision_branches": 5937,
+          "rust_pub_interfaces": 816,
+          "parsers": 6,
+          "durable_formats": 5
+        },
+        "deltas_vs_g4": {
+          "rust_non_test_loc": 0,
+          "lean_non_theorem_defs": 0,
+          "lean_theorems": 0
+        },
+        "f0_ceilings": {
+          "rust_non_test_loc": 28189,
+          "lean_non_theorem_defs": 1551,
+          "lean_theorems": 1487
+        },
+        "f5_ceilings": {
+          "rust_non_test_loc": 29469,
+          "lean_non_theorem_defs": 1816,
+          "lean_theorems": 2142
+        },
+        "explicit_violations": []
+      },
+      "tier_0b": {
+        "counts": {
+          "lean_non_theorem_defs": 2197,
+          "lean_theorems": 2166,
+          "lean_files": 28,
+          "registered_target_cones": 8
+        },
+        "deltas_vs_g4": {
+          "lean_non_theorem_defs": 0,
+          "lean_theorems": 0
+        },
+        "f0_ceilings": {
+          "lean_non_theorem_defs": 2197,
+          "lean_theorems": 2166
+        },
+        "f5_ceilings": {
+          "lean_non_theorem_defs": 2922,
+          "lean_theorems": 3236
+        },
+        "explicit_violations": []
+      },
+      "tier_1": {
+        "counts": {
+          "rust_non_test_loc": 20572,
+          "rust_decision_branches": 2963,
+          "rust_pub_interfaces": 627,
+          "parsers": 7,
+          "durable_formats": 7,
+          "runner_states": 22,
+          "normal_edges": 14,
+          "recovery_edges": 22
+        },
+        "deltas_vs_g4": {
+          "rust_non_test_loc": 0,
+          "recovery_edges": 0
+        },
+        "f0_ceilings": {
+          "rust_non_test_loc": 20572,
+          "recovery_edges": 22
+        },
+        "f5_ceilings": {
+          "rust_non_test_loc": 22572
+        },
+        "explicit_violations": []
+      }
+    }
+  },
+  "payload_sha256": "50eb56c39655ea5bc01d961b2cd7e71ce9d72482c485c4011e87d0965200b6f4"
+}

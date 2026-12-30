@@ -1,0 +1,381 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wrela.dev/schemas/au/dashboard.v1.json",
+  "title": "Wrela AU-P0 Longitudinal Computational Economics Dashboard Schemas",
+  "description": "Strict schemas for immutable raw permitted observation fragments, panel manifests, append-only correction records, and deterministically rebuilt longitudinal generation snapshots. The dashboard is a Tier 2B research measurement instrument: it NEVER computes a composite score, NEVER acts as activation authority, and NEVER blocks Foundation gate F5.",
+  "schema_version": "wrela.au.dashboard_schema.v1",
+  "policy_invariants": {
+    "rebuilt_strictly_from_immutable_raw_fragments": true,
+    "editable_summary_totals_forbidden": true,
+    "composite_score_forbidden": true,
+    "activation_authority": false,
+    "authorizes_installation": false,
+    "missing_experimental_metrics_represented_as_unavailable_never_zero": true,
+    "missing_experimental_metrics_block_f5": false,
+    "trusted_complexity_offset_by_perf_wins": false,
+    "implicit_cpu_gpu_conversion": false,
+    "historical_snapshots_immutable_append_only_corrections": true
+  },
+  "mandatory_measures": [
+    "synthesis_productivity",
+    "cost_per_new_behavior",
+    "time_to_first_admission",
+    "marginal_verification_cost",
+    "cross_contract_proof_reuse",
+    "novel_abstractions_reused",
+    "mining_return",
+    "successor_improvement",
+    "transfer",
+    "trusted_complexity"
+  ],
+  "$defs": {
+    "hex64": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "unavailable_measure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "reason", "blocks_f5", "required_upstream_packages"],
+      "properties": {
+        "status": { "const": "unavailable" },
+        "reason": { "type": "string", "minLength": 1 },
+        "blocks_f5": { "const": false },
+        "required_upstream_packages": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^AU-[A-Z0-9]+$" }
+        }
+      }
+    },
+    "source_provenance_ref": {
+      "type": "object",
+      "required": ["path", "sha256", "role"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/hex64" },
+        "role": { "type": "string", "minLength": 1 }
+      }
+    },
+    "host_class": {
+      "type": "object",
+      "required": ["vm_name", "instance_type", "cpu_model", "vcpus", "ram_gib", "arch", "os"],
+      "properties": {
+        "vm_name": { "type": "string" },
+        "instance_type": { "type": "string" },
+        "cpu_model": { "type": "string" },
+        "vcpus": { "type": "integer", "minimum": 1 },
+        "ram_gib": { "type": "number", "exclusiveMinimum": 0 },
+        "arch": { "type": "string" },
+        "os": { "type": "string" }
+      }
+    },
+    "resource_units": {
+      "type": "object",
+      "required": [
+        "compute_unit",
+        "time_unit",
+        "memory_unit",
+        "storage_unit",
+        "spend_unit",
+        "gpu_unit",
+        "implicit_cpu_gpu_conversion"
+      ],
+      "properties": {
+        "compute_unit": { "type": "string" },
+        "time_unit": { "type": "string" },
+        "memory_unit": { "type": "string" },
+        "storage_unit": { "type": "string" },
+        "spend_unit": { "type": "string" },
+        "gpu_unit": { "type": ["string", "null"] },
+        "implicit_cpu_gpu_conversion": { "const": false }
+      }
+    },
+    "environment_pin": {
+      "type": "object",
+      "required": [
+        "producer_id",
+        "producer_version",
+        "producer_digest",
+        "tool_digests",
+        "library_digests",
+        "benchmark_generator",
+        "task_manifest",
+        "evaluation_epoch",
+        "resource_units",
+        "host_class",
+        "cache_state",
+        "comparator",
+        "historical_reproduction",
+        "authorizes_installation"
+      ],
+      "properties": {
+        "producer_id": { "type": "string" },
+        "producer_version": { "type": "string" },
+        "producer_digest": { "$ref": "#/$defs/hex64" },
+        "tool_digests": {
+          "type": "object",
+          "required": ["core_kernel_id", "runtime_id", "lean_toolchain"],
+          "properties": {
+            "core_kernel_id": { "$ref": "#/$defs/hex64" },
+            "runtime_id": { "$ref": "#/$defs/hex64" },
+            "wrela_bin_sha256": { "type": ["string", "null"] },
+            "wrela_admit_bin_sha256": { "type": ["string", "null"] },
+            "lean_toolchain": { "type": "string" }
+          }
+        },
+        "library_digests": {
+          "type": "object",
+          "required": ["stdlib_manifest_sha256", "prooflib_digests"],
+          "properties": {
+            "stdlib_manifest_sha256": { "$ref": "#/$defs/hex64" },
+            "prooflib_digests": {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/hex64" }
+            }
+          }
+        },
+        "benchmark_generator": {
+          "type": "object",
+          "required": ["name", "version", "digest"],
+          "properties": {
+            "name": { "type": "string" },
+            "version": { "type": "string" },
+            "digest": { "$ref": "#/$defs/hex64" }
+          }
+        },
+        "task_manifest": {
+          "type": ["object", "null"],
+          "properties": {
+            "panel_id": { "type": "string" },
+            "panel_version": { "type": "string" },
+            "panel_sha256": { "$ref": "#/$defs/hex64" },
+            "panel_status": { "enum": ["active_calibration", "active_blind", "retired_regression"] },
+            "task_count": { "type": "integer", "minimum": 0 },
+            "positive_task_count": { "type": "integer", "minimum": 0 },
+            "negative_task_count": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "evaluation_epoch": { "type": "string" },
+        "resource_units": { "$ref": "#/$defs/resource_units" },
+        "host_class": { "$ref": "#/$defs/host_class" },
+        "cache_state": { "type": "string" },
+        "comparator": {
+          "type": "object",
+          "required": ["name", "quorum", "sandboxed", "isolation_policy"],
+          "properties": {
+            "name": { "type": "string" },
+            "quorum": { "type": "string" },
+            "sandboxed": { "type": "boolean" },
+            "isolation_policy": { "type": "string" }
+          }
+        },
+        "historical_reproduction": { "type": "boolean" },
+        "authorizes_installation": { "const": false }
+      }
+    },
+    "panel_manifest": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "panel_id",
+        "panel_version",
+        "panel_status",
+        "description",
+        "generator",
+        "tasks",
+        "panel_sha256"
+      ],
+      "properties": {
+        "schema_version": { "const": "wrela.au.dashboard_panel_manifest.v1" },
+        "panel_id": { "type": "string" },
+        "panel_version": { "type": "string" },
+        "panel_status": { "enum": ["active_calibration", "active_blind", "retired_regression"] },
+        "description": { "type": "string" },
+        "generator": {
+          "type": "object",
+          "required": ["name", "version"],
+          "properties": {
+            "name": { "type": "string" },
+            "version": { "type": "string" }
+          }
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "task_id",
+              "name",
+              "spec_path",
+              "behavior_id",
+              "target",
+              "family",
+              "difficulty",
+              "task_role",
+              "timeout_budget_seconds"
+            ],
+            "properties": {
+              "task_id": { "type": "string" },
+              "name": { "type": "string" },
+              "spec_path": { "type": "string" },
+              "behavior_id": { "type": ["string", "null"] },
+              "deploy_id": { "type": ["string", "null"] },
+              "target": { "type": "string" },
+              "family": { "type": "string" },
+              "difficulty": { "type": "string" },
+              "task_role": { "enum": ["positive", "negative_control", "refutable"] },
+              "timeout_budget_seconds": { "type": "number", "exclusiveMinimum": 0 }
+            }
+          }
+        },
+        "panel_sha256": { "$ref": "#/$defs/hex64" }
+      }
+    },
+    "raw_fragment": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "fragment_id",
+        "generation_id",
+        "fragment_kind",
+        "immutable",
+        "captured_utc",
+        "source_provenance",
+        "environment_pin",
+        "payload",
+        "payload_sha256"
+      ],
+      "properties": {
+        "schema_version": { "const": "wrela.au.dashboard_fragment.v1" },
+        "fragment_id": { "type": "string" },
+        "generation_id": { "type": "string" },
+        "fragment_kind": {
+          "enum": [
+            "task_observations",
+            "complexity_observation",
+            "proof_reuse_observations",
+            "novel_abstractions_observations",
+            "mining_observations",
+            "successor_paired_observations",
+            "transfer_observations"
+          ]
+        },
+        "immutable": { "const": true },
+        "captured_utc": { "type": "string" },
+        "source_provenance": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/source_provenance_ref" }
+        },
+        "environment_pin": { "$ref": "#/$defs/environment_pin" },
+        "payload": { "type": "object" },
+        "payload_sha256": { "$ref": "#/$defs/hex64" }
+      }
+    },
+    "correction_record": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "correction_id",
+        "target_snapshot_id",
+        "target_snapshot_sha256",
+        "target_fragment_id",
+        "timestamp_utc",
+        "author",
+        "reason",
+        "provenance_refs",
+        "field_path",
+        "original_value",
+        "corrected_value",
+        "non_destructive",
+        "record_sha256"
+      ],
+      "properties": {
+        "schema_version": { "const": "wrela.au.dashboard_correction.v1" },
+        "correction_id": { "type": "string" },
+        "target_snapshot_id": { "type": "string" },
+        "target_snapshot_sha256": { "$ref": "#/$defs/hex64" },
+        "target_fragment_id": { "type": "string" },
+        "timestamp_utc": { "type": "string" },
+        "author": { "type": "string" },
+        "reason": { "type": "string" },
+        "provenance_refs": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "field_path": { "type": "string" },
+        "original_value": {},
+        "corrected_value": {},
+        "non_destructive": { "const": true },
+        "record_sha256": { "$ref": "#/$defs/hex64" }
+      }
+    },
+    "snapshot": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "snapshot_id",
+        "generation_id",
+        "parent_snapshot_id",
+        "revision_sha",
+        "built_from_immutable_fragments_only",
+        "composite_score_forbidden",
+        "activation_authority",
+        "authorizes_installation",
+        "blocks_f5",
+        "environment_pin",
+        "input_fragments",
+        "measures",
+        "shared_anchor_slice",
+        "integrity_checks",
+        "snapshot_content_sha256"
+      ],
+      "properties": {
+        "schema_version": { "const": "wrela.au.dashboard_snapshot.v1" },
+        "snapshot_id": { "type": "string" },
+        "generation_id": { "type": "string" },
+        "parent_snapshot_id": { "type": ["string", "null"] },
+        "revision_sha": { "type": "string" },
+        "built_from_immutable_fragments_only": { "const": true },
+        "composite_score_forbidden": { "const": true },
+        "activation_authority": { "const": false },
+        "authorizes_installation": { "const": false },
+        "blocks_f5": { "const": false },
+        "environment_pin": { "$ref": "#/$defs/environment_pin" },
+        "input_fragments": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["fragment_id", "fragment_kind", "path", "file_sha256", "payload_sha256"],
+            "properties": {
+              "fragment_id": { "type": "string" },
+              "fragment_kind": { "type": "string" },
+              "path": { "type": "string" },
+              "file_sha256": { "$ref": "#/$defs/hex64" },
+              "payload_sha256": { "$ref": "#/$defs/hex64" }
+            }
+          }
+        },
+        "measures": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "synthesis_productivity",
+            "cost_per_new_behavior",
+            "time_to_first_admission",
+            "marginal_verification_cost",
+            "cross_contract_proof_reuse",
+            "novel_abstractions_reused",
+            "mining_return",
+            "successor_improvement",
+            "transfer",
+            "trusted_complexity"
+          ]
+        },
+        "shared_anchor_slice": { "type": ["object", "null"] },
+        "integrity_checks": { "type": "object" },
+        "snapshot_content_sha256": { "$ref": "#/$defs/hex64" }
+      }
+    }
+  }
+}
