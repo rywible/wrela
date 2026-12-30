@@ -1,0 +1,1009 @@
+{
+  "schema_version": "wrela.au.toolchain_contracts.v1",
+  "baseline_gate": "G4",
+  "pinned_g4_commit": "762bef7",
+  "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+  "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+  "allow_implicit_privileged_plugins": false,
+  "components": [
+    {
+      "contract_id": "wrela.tool.tier0a.wrela_admit",
+      "component_name": "wrela-admit Admission Core",
+      "tier": "tier_0a",
+      "subject_category": "trusted_basis",
+      "role": "protected_basis",
+      "observable_effects": [
+        "verify_and_write_cas_objects_receipts_and_heads_under_exclusive_lock",
+        "compute_core_kernel_id_target_cone_id_and_runtime_id",
+        "verify_hmac_authenticated_olean_manifests_outside_lake",
+        "launch_bwrap_and_seccomp_bpf_sandboxes_with_env_clear"
+      ],
+      "invariants": [
+        "forbid_unsafe_code_zero_external_crates_and_no_build_rs",
+        "only_tier_0a_admission_core_writes_verified_cas_store",
+        "never_trust_filesystem_mtime_for_olean_freshness",
+        "never_write_host_files_into_previously_untrusted_writable_paths",
+        "fail_closed_on_corrupt_digests_broken_chains_or_missing_quorum"
+      ],
+      "state_transfer_mode": "offline_clean_bootstrap",
+      "current_realization_ref": {
+        "path": "tcb/wrela-admit/",
+        "kind": "rust_binary",
+        "entry_point": "tcb/wrela-admit/src/main.rs",
+        "pinned_digest": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043"
+      },
+      "verification_mode": "offline_repo_review_and_clean_bootstrap",
+      "replacement_authority": "offline_operator_adoption_only",
+      "trusted_inputs": [
+        "core_kernel_id:106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "host_kernel_bwrap_and_seccomp_bpf",
+        "rust_compiler_and_pinned_workspace_manifest"
+      ],
+      "notes": "Protected Tier 0A basis; improvements enter only as offline proposals with separate repository review, new core_kernel_id, clean bootstrap, and explicit operator adoption."
+    },
+    {
+      "contract_id": "wrela.tool.tier0a.six_kernel_comparator",
+      "component_name": "Private Six-Kernel Lean Comparator",
+      "tier": "tier_0a",
+      "subject_category": "trusted_basis",
+      "role": "protected_basis",
+      "observable_effects": [
+        "elaborate_challenge_and_solution_inside_sandboxed_bwrap",
+        "export_and_independently_typecheck_proofs_across_6_kernels",
+        "emit_structured_comparator_verdict_and_diagnostic_stage"
+      ],
+      "invariants": [
+        "strictly_private_to_wrela_admit_binary_never_exported_in_lib",
+        "require_6_of_6_independent_kernel_quorum_lean_leanchecker_lean4lean_nanoda_conleche_conron",
+        "forbid_sorry_custom_axioms_native_decide_bv_decide_unsafe_partial_implemented_by_and_floats",
+        "exact_challenge_to_solution_theorem_statement_equality",
+        "bounded_leanexport_capture_256_mib_and_sandbox_timeout"
+      ],
+      "state_transfer_mode": "offline_clean_bootstrap",
+      "current_realization_ref": {
+        "path": "tcb/wrela-admit/src/comparator/",
+        "kind": "rust_binary",
+        "entry_point": "tcb/wrela-admit/src/comparator/mod.rs",
+        "pinned_digest": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043"
+      },
+      "verification_mode": "offline_repo_review_and_clean_bootstrap",
+      "replacement_authority": "offline_operator_adoption_only",
+      "trusted_inputs": [
+        "core_kernel_id:106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "lean_toolchain:leanprover/lean4:v4.37.1",
+        "six_independent_kernel_binaries:lean,leanchecker-paranoid,lean4lean,nanoda_bin,con-leche,con-ron"
+      ],
+      "notes": "Cannot be bypassed or weakened by any proposer or miner; quorum reduction to fit a compute budget is forbidden."
+    },
+    {
+      "contract_id": "wrela.tool.tier0a.canon_roundtrip",
+      "component_name": "Canonical Source-to-TLV Round-Trip Verifier",
+      "tier": "tier_0a",
+      "subject_category": "trusted_basis",
+      "role": "protected_basis",
+      "observable_effects": [
+        "lex_parse_and_unprint_canonical_wrela_source",
+        "encode_and_verify_wrlbeh_and_wrldep_tlv_streams",
+        "derive_canonical_behavior_id_and_deploy_id"
+      ],
+      "invariants": [
+        "differentially_verified_against_lean_WrelaCore_Grammar",
+        "reject_non_ascii_float_literals_trailing_bytes_and_noncanonical_unprints",
+        "enforce_bounded_caps_262144_bytes_depth_64_list_1024",
+        "pin_wrela_defaults_and_grammar_contract_into_behavior_id"
+      ],
+      "state_transfer_mode": "offline_clean_bootstrap",
+      "current_realization_ref": {
+        "path": "tcb/wrela-admit/src/canon_roundtrip.rs",
+        "kind": "wrela_contract",
+        "entry_point": "tcb/wrela-admit/src/canon_roundtrip.rs",
+        "pinned_digest": "457545665f4d83eeb01c225b3a8614d316fddfc75c61800a2eb98681e9506fa6"
+      },
+      "verification_mode": "offline_repo_review_and_clean_bootstrap",
+      "replacement_authority": "offline_operator_adoption_only",
+      "trusted_inputs": [
+        "wrela/GRAMMAR.md:457545665f4d83eeb01c225b3a8614d316fddfc75c61800a2eb98681e9506fa6",
+        "wrela/defaults.wrela:fc0770798f04b4f391e6660cda81cc7e397cc63d4cc3c426fa964520fdd072a8",
+        "core_kernel_id:106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043"
+      ],
+      "notes": "Frozen canonical language contract and TLV round-trip checker hashed into core_kernel_id."
+    },
+    {
+      "contract_id": "wrela.tool.tier0a.wrela_core",
+      "component_name": "WrelaCore Lean Admission Cone",
+      "tier": "tier_0a",
+      "subject_category": "trusted_basis",
+      "role": "protected_basis",
+      "observable_effects": [
+        "define_canonical_semantics_refinement_and_constitutional_judgments",
+        "provide_parametric_target_machine_interfaces_and_rv64_reference_isa",
+        "export_authenticated_olean_artifacts_for_sandboxed_proof_checking"
+      ],
+      "invariants": [
+        "only_standard_lean_axioms_propext_Quot_sound_Classical_choice",
+        "zero_imports_of_WrelaTargets_or_WrelaCI",
+        "single_unified_rv64_decoder_with_zero_duplicate_isa_modules",
+        "zero_ieee754_floats_sorry_partial_unsafe_or_implemented_by"
+      ],
+      "state_transfer_mode": "offline_clean_bootstrap",
+      "current_realization_ref": {
+        "path": "lean/core/",
+        "kind": "lean_library",
+        "entry_point": "lean/core/WrelaCore.lean",
+        "pinned_digest": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043"
+      },
+      "verification_mode": "offline_repo_review_and_clean_bootstrap",
+      "replacement_authority": "offline_operator_adoption_only",
+      "trusted_inputs": [
+        "lean_toolchain:leanprover/lean4:v4.37.1",
+        "lakefile.toml",
+        "lake-manifest.json",
+        "core_kernel_id:106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043"
+      ],
+      "notes": "Hashed into core_kernel_id; editing any WrelaCore definition creates a new core_kernel_id requiring re-admission."
+    },
+    {
+      "contract_id": "wrela.tool.tier0b.wasm_targets",
+      "component_name": "WrelaTargets WebAssembly Target Cones",
+      "tier": "tier_0b",
+      "subject_category": "trusted_basis",
+      "role": "protected_basis",
+      "observable_effects": [
+        "define_wasm_int_wasm_simd128_and_wasm_shared_regions_machine_semantics",
+        "bind_per_receipt_target_cone_id_over_transitive_lean_modules"
+      ],
+      "invariants": [
+        "zero_forbidden_lean_keywords_or_custom_axioms",
+        "scoped_cone_hashing_never_invalidates_unrelated_rv64im_receipts",
+        "hmac_authenticated_olean_freshness_per_target_cone_id",
+        "wasm_isa_core_semantics_rv64_import_free"
+      ],
+      "state_transfer_mode": "offline_clean_bootstrap",
+      "current_realization_ref": {
+        "path": "lean/targets/WrelaTargets/Isa/",
+        "kind": "lean_target_cone",
+        "entry_point": "lean/targets/WrelaTargets/Isa/WasmTarget.lean",
+        "pinned_digest": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215"
+      },
+      "verification_mode": "offline_repo_review_and_clean_bootstrap",
+      "replacement_authority": "offline_operator_adoption_only",
+      "trusted_inputs": [
+        "core_kernel_id:106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "target_cone_id:wasm_int:ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215",
+        "target_cone_id:wasm_simd128:1bcb1ebe2cc05e82e956c4ec8fcb676a70264a24da482b63788d562121536795",
+        "target_cone_id:wasm_shared_regions:b47adf6ae76085ba8c9ed23638ddc260a4348ab7c8db3256375eaa85c7268cce"
+      ],
+      "notes": "Scoped Tier 0B Wasm target plugin cones covering wasm_int, wasm_frame_adapter, wasm_simd128, and wasm_shared_regions."
+    },
+    {
+      "contract_id": "wrela.tool.tier0b.extended_isa_targets",
+      "component_name": "WrelaTargets Extended and Domain ISA Cones",
+      "tier": "tier_0b",
+      "subject_category": "trusted_basis",
+      "role": "protected_basis",
+      "observable_effects": [
+        "define_rv64priv_rv64weakmem_cherirv64_simt_dataflow_ising_hybridode_spiking_and_quantum_semantics",
+        "bind_per_receipt_target_cone_id_for_specialized_hardware_proofs"
+      ],
+      "invariants": [
+        "zero_forbidden_lean_keywords_or_custom_axioms",
+        "cone_isolated_from_core_kernel_id_and_unrelated_targets",
+        "no_duplicate_rv64_instruction_decoders"
+      ],
+      "state_transfer_mode": "offline_clean_bootstrap",
+      "current_realization_ref": {
+        "path": "lean/targets/WrelaTargets/Isa/",
+        "kind": "lean_target_cone",
+        "entry_point": "lean/targets/WrelaTargets/Isa/Dataflow.lean",
+        "pinned_digest": null
+      },
+      "verification_mode": "offline_repo_review_and_clean_bootstrap",
+      "replacement_authority": "offline_operator_adoption_only",
+      "trusted_inputs": [
+        "core_kernel_id:106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "per_receipt_target_cone_id_manifest"
+      ],
+      "notes": "Pluggable Tier 0B ISA semantics hashed strictly into the receipts that import them."
+    },
+    {
+      "contract_id": "wrela.tool.tier0b.device_models",
+      "component_name": "WrelaTargets Bare-Metal Device Models",
+      "tier": "tier_0b",
+      "subject_category": "trusted_basis",
+      "role": "protected_basis",
+      "observable_effects": [
+        "define_uart16550_virtioblk_nvme_and_itree_device_interaction_semantics",
+        "bind_per_receipt_target_cone_id_for_device_driver_proofs"
+      ],
+      "invariants": [
+        "zero_forbidden_lean_keywords_or_custom_axioms",
+        "explicitly_separate_device_model_premises_from_silicon_conformance_claims",
+        "cone_isolated_from_core_kernel_id"
+      ],
+      "state_transfer_mode": "offline_clean_bootstrap",
+      "current_realization_ref": {
+        "path": "lean/targets/WrelaTargets/Devices/",
+        "kind": "lean_target_cone",
+        "entry_point": "lean/targets/WrelaTargets/Devices/VirtioBlk.lean",
+        "pinned_digest": null
+      },
+      "verification_mode": "offline_repo_review_and_clean_bootstrap",
+      "replacement_authority": "offline_operator_adoption_only",
+      "trusted_inputs": [
+        "core_kernel_id:106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "per_receipt_target_cone_id_manifest"
+      ],
+      "notes": "Bare-metal device semantics cones; working emulator models remain explicit external assumptions rather than silicon proofs."
+    },
+    {
+      "contract_id": "wrela.tool.tier0b.domain_theories",
+      "component_name": "WrelaTargets Domain Theory Cones",
+      "tier": "tier_0b",
+      "subject_category": "trusted_basis",
+      "role": "protected_basis",
+      "observable_effects": [
+        "define_clockmonitor_parallelplan_uc_sechw_physics_reversible_and_populationcrn_laws",
+        "bind_per_receipt_target_cone_id_for_domain_specific_proofs"
+      ],
+      "invariants": [
+        "zero_forbidden_lean_keywords_or_custom_axioms",
+        "scoped_invalidation_only_affects_receipts_importing_modified_domain_cone",
+        "no_unchecked_oracle_axioms"
+      ],
+      "state_transfer_mode": "offline_clean_bootstrap",
+      "current_realization_ref": {
+        "path": "lean/targets/WrelaTargets/Domains/",
+        "kind": "lean_target_cone",
+        "entry_point": "lean/targets/WrelaTargets/Domains/ClockMonitor.lean",
+        "pinned_digest": null
+      },
+      "verification_mode": "offline_repo_review_and_clean_bootstrap",
+      "replacement_authority": "offline_operator_adoption_only",
+      "trusted_inputs": [
+        "core_kernel_id:106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "per_receipt_target_cone_id_manifest"
+      ],
+      "notes": "Pluggable Tier 0B domain semantics libraries (including future scoped AU-L2 SwitchUtility.lean)."
+    },
+    {
+      "contract_id": "wrela.tool.tier1.wrela_serve_core",
+      "component_name": "wrela-serve-core Production Execution Runner",
+      "tier": "tier_1",
+      "subject_category": "trusted_basis",
+      "role": "protected_basis",
+      "observable_effects": [
+        "verify_cas_install_chain_6_of_6_quorum_and_identities_before_execution",
+        "execute_verified_rv64_wasm_and_shared_regions_binaries",
+        "persist_durable_state_outbox_wal_resident_deltas_and_swap_journals_with_fsync",
+        "enforce_capability_allowlist_and_0600_secret_state_isolation",
+        "stream_nonblocking_public_events_to_isolated_sidecars"
+      ],
+      "invariants": [
+        "forbid_unsafe_code_zero_external_crates_and_no_build_rs",
+        "persist_durable_state_and_outbox_wal_before_any_outbound_dispatch",
+        "zero_secret_bytes_in_tcp_replies_logs_checkpoints_telemetry_or_shadow_pipes",
+        "never_block_primary_request_path_on_sidecars_or_mining",
+        "all_recovery_transitions_registered_in_complexity_ledger"
+      ],
+      "state_transfer_mode": "offline_clean_bootstrap",
+      "current_realization_ref": {
+        "path": "runtime/wrela-serve-core/",
+        "kind": "rust_binary",
+        "entry_point": "runtime/wrela-serve-core/src/main.rs",
+        "pinned_digest": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09"
+      },
+      "verification_mode": "offline_repo_review_and_clean_bootstrap",
+      "replacement_authority": "offline_operator_adoption_only",
+      "trusted_inputs": [
+        "runtime_id:841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+        "core_kernel_id:106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "host_os_filesystem_fsync_and_process_isolation",
+        "host_engines:qemu-riscv64,wasmtime,node-v22-no-liftoff"
+      ],
+      "notes": "Protected Tier 1 execution core hashed separately into runtime_id; replacing the runner binary itself requires offline repo review, new runtime_id, and explicit operator adoption, whereas admitted application payloads swap under F4 Replaceable judgments."
+    },
+    {
+      "contract_id": "wrela.tool.tier2a.wrela_spec.lexer_parser",
+      "component_name": "wrela-spec Lexer, AST, Parser, and Vocab Loader",
+      "tier": "tier_2a",
+      "subject_category": "compiler_and_proof_machinery",
+      "role": "admitted_replaceable_impl",
+      "observable_effects": [
+        "lex_and_parse_ergonomic_and_canonical_wrela_source_to_typed_ast",
+        "load_vocab_and_stdlib_manifests_for_frontend_resolution"
+      ],
+      "invariants": [
+        "deterministic_parse_tree_and_span_diagnostics",
+        "zero_soundness_trust_downstream_tier0a_canon_roundtrip_rechecks_canonical_tlv",
+        "reject_malformed_syntax_and_forbidden_float_tokens_without_panicking",
+        "no_hardcoded_repository_paths_or_git_checkout_assumptions"
+      ],
+      "state_transfer_mode": "stateless_rebind",
+      "current_realization_ref": {
+        "path": "tooling/wrela-spec/src/parser.rs",
+        "kind": "rust_library",
+        "entry_point": "tooling/wrela-spec/src/parser.rs",
+        "pinned_digest": null
+      },
+      "verification_mode": "reference_equivalence_and_differential_check",
+      "replacement_authority": "independent_activation_owner",
+      "trusted_inputs": [
+        "wrela/GRAMMAR.md:457545665f4d83eeb01c225b3a8614d316fddfc75c61800a2eb98681e9506fa6",
+        "wrela/defaults.wrela:fc0770798f04b4f391e6660cda81cc7e397cc63d4cc3c426fa964520fdd072a8"
+      ],
+      "notes": "Public frontend lexer/parser; replaceable provided differential equivalence against canonical grammar and reference AST corpus holds."
+    },
+    {
+      "contract_id": "wrela.tool.tier2a.wrela_spec.expander",
+      "component_name": "wrela-spec Authoring Expander and Canonical Serializer",
+      "tier": "tier_2a",
+      "subject_category": "compiler_and_proof_machinery",
+      "role": "admitted_replaceable_impl",
+      "observable_effects": [
+        "expand_ergonomic_wrela_authoring_syntax_into_canonical_wrela",
+        "emit_certified_elaboration_witness_and_canonical_tlv_bytes"
+      ],
+      "invariants": [
+        "expanded_output_passes_tier0a_canon_roundtrip_and_elaboration_witness_check",
+        "capture_avoiding_hygienic_expansion_preserving_behavior_id",
+        "never_silently_drops_guards_obligations_or_secrecy_annotations"
+      ],
+      "state_transfer_mode": "stateless_rebind",
+      "current_realization_ref": {
+        "path": "tooling/wrela-spec/src/authoring.rs",
+        "kind": "rust_library",
+        "entry_point": "tooling/wrela-spec/src/canonical.rs",
+        "pinned_digest": null
+      },
+      "verification_mode": "reference_equivalence_and_differential_check",
+      "replacement_authority": "independent_activation_owner",
+      "trusted_inputs": [
+        "wrela/GRAMMAR.md:457545665f4d83eeb01c225b3a8614d316fddfc75c61800a2eb98681e9506fa6",
+        "wrela.tool.tier0a.canon_roundtrip"
+      ],
+      "notes": "Authoring expander; every expanded artifact is independently verified by Tier 0A canonical round-trip and certified elaboration witness checks."
+    },
+    {
+      "contract_id": "wrela.tool.tier2a.wrela_spec.typechecker",
+      "component_name": "wrela-spec Typechecker, Secrecy, Linearity, and Static Auditor",
+      "tier": "tier_2a",
+      "subject_category": "compiler_and_proof_machinery",
+      "role": "admitted_replaceable_impl",
+      "observable_effects": [
+        "typecheck_specs_and_lower_checked_ir",
+        "check_linearity_secrecy_stratification_domain_bounds_and_vacuity",
+        "emit_structured_frontend_diagnostics"
+      ],
+      "invariants": [
+        "fast_developer_feedback_never_sole_soundness_gate",
+        "preserve_rejection_of_vacuous_zero_budget_and_ill_typed_specs",
+        "deterministic_float_free_checking"
+      ],
+      "state_transfer_mode": "stateless_rebind",
+      "current_realization_ref": {
+        "path": "tooling/wrela-spec/src/checker/",
+        "kind": "rust_library",
+        "entry_point": "tooling/wrela-spec/src/checker/mod.rs",
+        "pinned_digest": null
+      },
+      "verification_mode": "reference_equivalence_and_differential_check",
+      "replacement_authority": "independent_activation_owner",
+      "trusted_inputs": [
+        "wrela/GRAMMAR.md:457545665f4d83eeb01c225b3a8614d316fddfc75c61800a2eb98681e9506fa6",
+        "wrela.tool.tier2a.spec_stdlib"
+      ],
+      "notes": "Static checker suite (typecheck, linearity, secrecy, strat, validate, lower, audit); mathematical soundness remains in Tier 0A Lean."
+    },
+    {
+      "contract_id": "wrela.tool.tier2a.wrela_spec.lean_emit",
+      "component_name": "wrela-spec Lean Challenge and Proof Skeleton Emitter",
+      "tier": "tier_2a",
+      "subject_category": "compiler_and_proof_machinery",
+      "role": "admitted_replaceable_impl",
+      "observable_effects": [
+        "emit_lean4_challenge_modules_and_obligation_statements_for_checked_specs",
+        "bind_exact_behavior_id_deploy_id_and_target_machine_obligations"
+      ],
+      "invariants": [
+        "emitted_challenge_statements_match_tier0a_spec_bind_expectations",
+        "never_emit_sorry_custom_axioms_or_weakened_obligations",
+        "preserve_useful_coverage_across_all_supported_targets"
+      ],
+      "state_transfer_mode": "stateless_rebind",
+      "current_realization_ref": {
+        "path": "tooling/wrela-spec/src/lean_emit.rs",
+        "kind": "rust_library",
+        "entry_point": "tooling/wrela-spec/src/lean_emit.rs",
+        "pinned_digest": null
+      },
+      "verification_mode": "reference_equivalence_and_differential_check",
+      "replacement_authority": "independent_activation_owner",
+      "trusted_inputs": [
+        "core_kernel_id:106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "wrela.tool.tier0a.wrela_core"
+      ],
+      "notes": "Emits canonical Lean obligations checked by Tier 0A comparator; candidate emitters are verified against Tier 0A spec binding."
+    },
+    {
+      "contract_id": "wrela.tool.tier2a.wrela_cli",
+      "component_name": "wrela Public Developer CLI",
+      "tier": "tier_2a",
+      "subject_category": "evaluation_and_operations",
+      "role": "admitted_replaceable_impl",
+      "observable_effects": [
+        "parse_public_cli_commands_and_emit_stable_json_diagnostics",
+        "delegate_admission_refutation_install_and_recovery_to_adjacent_wrela_admit_with_env_clear",
+        "delegate_serving_and_checkpoint_swap_to_wrela_serve_core"
+      ],
+      "invariants": [
+        "never_locate_wrela_admit_via_PATH_resolve_strictly_adjacent_canonical_non_symlink_exe",
+        "spawn_wrela_admit_with_env_clear_and_zero_direct_cas_writes",
+        "stable_public_flags_exit_codes_and_json_schemas_outside_git",
+        "zero_dependence_on_tier2b_repo_scripts"
+      ],
+      "state_transfer_mode": "stateless_rebind",
+      "current_realization_ref": {
+        "path": "tooling/wrela-cli/",
+        "kind": "rust_binary",
+        "entry_point": "tooling/wrela-cli/src/main.rs",
+        "pinned_digest": null
+      },
+      "verification_mode": "reference_equivalence_and_differential_check",
+      "replacement_authority": "independent_activation_owner",
+      "trusted_inputs": [
+        "adjacent_canonical_wrela_admit_binary",
+        "adjacent_canonical_wrela_serve_core_binary"
+      ],
+      "notes": "Public developer entrypoint; never writes .cas/ directly and never elevates privileges."
+    },
+    {
+      "contract_id": "wrela.tool.tier2a.wrela_dst",
+      "component_name": "wrela-dst Deterministic Simulation Tester",
+      "tier": "tier_2a",
+      "subject_category": "evaluation_and_operations",
+      "role": "admitted_replaceable_impl",
+      "observable_effects": [
+        "execute_seeded_deterministic_simulation_across_cluster_clock_multicore_and_extern_faults",
+        "compare_specs_and_emit_reproducible_counterexample_traces"
+      ],
+      "invariants": [
+        "bit_for_bit_seed_reproducibility_given_identical_inputs",
+        "simulation_pass_never_marked_proved_only_falsification_and_evidence",
+        "evaluator_candidate_graded_by_prior_independent_reference_dst"
+      ],
+      "state_transfer_mode": "stateless_rebind",
+      "current_realization_ref": {
+        "path": "tooling/wrela-dst/",
+        "kind": "rust_library",
+        "entry_point": "tooling/wrela-dst/src/lib.rs",
+        "pinned_digest": null
+      },
+      "verification_mode": "reference_equivalence_and_differential_check",
+      "replacement_authority": "independent_activation_owner",
+      "trusted_inputs": [
+        "wrela.tool.tier1.wrela_serve_core",
+        "wrela.tool.tier2a.wrela_spec.typechecker"
+      ],
+      "notes": "Deterministic simulation and fault-injection evaluator; replacement preserves deterministic seed replay and fault semantics."
+    },
+    {
+      "contract_id": "wrela.tool.tier2a.wrela_obs",
+      "component_name": "wrela-obs Content-Addressed Observability CLI",
+      "tier": "tier_2a",
+      "subject_category": "evaluation_and_operations",
+      "role": "admitted_replaceable_impl",
+      "observable_effects": [
+        "inspect_public_telemetry_slices_diffs_replays_and_feeds_outside_cas",
+        "enforce_retention_and_secret_scrubbing_on_exported_views"
+      ],
+      "invariants": [
+        "strictly_outside_cas_never_writes_verified_store",
+        "never_expose_secret_fields_or_held_out_evaluation_seeds_in_public_feeds",
+        "preserve_content_addressed_telemetry_slice_integrity"
+      ],
+      "state_transfer_mode": "stateless_rebind",
+      "current_realization_ref": {
+        "path": "tooling/wrela-obs/",
+        "kind": "rust_library",
+        "entry_point": "tooling/wrela-obs/src/lib.rs",
+        "pinned_digest": null
+      },
+      "verification_mode": "reference_equivalence_and_differential_check",
+      "replacement_authority": "independent_activation_owner",
+      "trusted_inputs": [
+        "public_telemetry_directory_outside_cas",
+        "wrela.tool.tier0a.wrela_admit"
+      ],
+      "notes": "Read-only public observability and replay inspection; candidate replacements must preserve visibility and non-leakage laws."
+    },
+    {
+      "contract_id": "wrela.tool.tier2a.wrela_policy.ranking",
+      "component_name": "wrela-policy Promotion, Pareto, MAP-Elites, and Held-Out Ranking",
+      "tier": "tier_2a",
+      "subject_category": "evaluation_and_operations",
+      "role": "admitted_replaceable_impl",
+      "observable_effects": [
+        "evaluate_float_free_monotone_dominance_and_pareto_frontiers",
+        "maintain_map_elites_diversity_archive_and_held_out_procgen_gates",
+        "emit_auditable_promotion_recommendations_without_activation_authority"
+      ],
+      "invariants": [
+        "strictly_float_free_exact_integer_and_rational_scoring",
+        "candidate_ranker_graded_by_prior_independent_reference_never_self_graded",
+        "never_mix_incompatible_cost_units_across_targets",
+        "new_objective_epoch_re_ranks_verified_population_without_inheriting_prior_winner",
+        "zero_runtime_mutation_or_cas_write_authority"
+      ],
+      "state_transfer_mode": "job_boundary_fenced_drain",
+      "current_realization_ref": {
+        "path": "tooling/wrela-policy/src/policy.rs",
+        "kind": "rust_library",
+        "entry_point": "tooling/wrela-policy/src/policy.rs",
+        "pinned_digest": null
+      },
+      "verification_mode": "reference_equivalence_and_differential_check",
+      "replacement_authority": "independent_activation_owner",
+      "trusted_inputs": [
+        "pinned_objective_and_evaluator_epoch_policy",
+        "wrela.tool.tier0a.wrela_admit"
+      ],
+      "notes": "Evaluation and ranking component; cannot alter owner objectives, sealed tasks, or release thresholds."
+    },
+    {
+      "contract_id": "wrela.tool.tier2a.wrela_policy.distill",
+      "component_name": "wrela-policy MDL Proof Distillation and CAS Admin Tooling",
+      "tier": "tier_2a",
+      "subject_category": "compiler_and_proof_machinery",
+      "role": "admitted_replaceable_impl",
+      "observable_effects": [
+        "compute_exact_mdl_compression_gates_for_wake_sleep_prooflib_distillation",
+        "run_read_only_cas_queries_gc_planning_and_challenge_orchestration"
+      ],
+      "invariants": [
+        "charge_library_rewritten_proofs_and_reference_bytes_honestly_in_mdl_gate",
+        "reject_unused_wrappers_duplicated_behaviors_and_non_compressing_edits",
+        "old_immutable_proofs_remain_usable_in_cas",
+        "every_distilled_lemma_checked_by_tier0a_6_kernel_quorum"
+      ],
+      "state_transfer_mode": "append_only_immutable_snapshot",
+      "current_realization_ref": {
+        "path": "tooling/wrela-policy/src/cas_admin.rs",
+        "kind": "rust_library",
+        "entry_point": "tooling/wrela-policy/src/cas_admin.rs",
+        "pinned_digest": null
+      },
+      "verification_mode": "reference_equivalence_and_differential_check",
+      "replacement_authority": "independent_activation_owner",
+      "trusted_inputs": [
+        "wrela.tool.tier0a.wrela_admit",
+        "wrela.tool.tier0a.six_kernel_comparator"
+      ],
+      "notes": "Scores proof compression and plans CAS administration; never substitutes for Tier 0A 6-kernel admission."
+    },
+    {
+      "contract_id": "wrela.tool.tier2a.wrela_policy.search",
+      "component_name": "wrela-policy Bounded Search and Proposal Orchestrator",
+      "tier": "tier_2a",
+      "subject_category": "search_itself",
+      "role": "isolated_proposer",
+      "observable_effects": [
+        "manage_opt_in_search_queues_and_ephemeral_scratch_workspaces_outside_cas",
+        "dispatch_bounded_proposer_jobs_and_collect_typed_proposals",
+        "execute_editable_search_program_data_within_host_budget_envelope"
+      ],
+      "invariants": [
+        "optional_component_services_and_direct_submission_work_when_absent",
+        "zero_cas_write_or_activation_authority",
+        "enforce_verified_vs_experimental_storage_separation",
+        "preserve_spent_budget_deduplication_and_recovery_point_across_generations"
+      ],
+      "state_transfer_mode": "job_boundary_fenced_drain",
+      "current_realization_ref": {
+        "path": "tooling/wrela-policy/src/lineage/search_program.rs",
+        "kind": "rust_library",
+        "entry_point": "tooling/wrela-policy/src/scratch.rs",
+        "pinned_digest": null
+      },
+      "verification_mode": "isolated_quota_and_lineage_audit",
+      "replacement_authority": "fixed_supervisor_empirical_gate",
+      "trusted_inputs": [
+        "fixed_supervisor_host_budget_envelope",
+        "public_approved_workload_aggregates_only",
+        "wrela.tool.tier2a.wrela_policy.lineage"
+      ],
+      "notes": "Exposes its search pipeline as editable SearchProgramData; host budget bounds execution without restricting algorithm choice."
+    },
+    {
+      "contract_id": "wrela.tool.tier2a.wrela_policy.lineage",
+      "component_name": "wrela-policy Toolchain Contract Inventory and Lineage DAG Validator",
+      "tier": "tier_2a",
+      "subject_category": "evaluation_and_operations",
+      "role": "admitted_replaceable_impl",
+      "observable_effects": [
+        "load_and_validate_installed_toolchain_contract_inventory",
+        "validate_tool_generation_dags_switch_evidence_and_impact_opportunities",
+        "reconstruct_audited_tool_lineage_for_verified_admissions"
+      ],
+      "invariants": [
+        "fail_closed_on_cycles_missing_parents_stale_epochs_unbound_digests_and_self_certification",
+        "proof_only_switch_policy_never_silently_falls_back_to_empirical_evidence",
+        "zero_implicit_privileged_plugin_class_permitted",
+        "strictly_integer_and_rational_canonical_json_validation"
+      ],
+      "state_transfer_mode": "stateless_rebind",
+      "current_realization_ref": {
+        "path": "tooling/wrela-policy/src/lineage/",
+        "kind": "rust_library",
+        "entry_point": "tooling/wrela-policy/src/lineage/mod.rs",
+        "pinned_digest": null
+      },
+      "verification_mode": "reference_equivalence_and_differential_check",
+      "replacement_authority": "independent_activation_owner",
+      "trusted_inputs": [
+        "docs/unification/toolchain_contracts.json",
+        "core_kernel_id:106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "runtime_id:841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09"
+      ],
+      "notes": "Evaluates generation lineage and switch policy integrity; candidate updates must be verified against independent adversarial test vectors."
+    },
+    {
+      "contract_id": "wrela.tool.tier2a.wrela_sidecars",
+      "component_name": "wrela-sidecars Unprivileged Telemetry, Shadow, and Adapter Daemons",
+      "tier": "tier_2a",
+      "subject_category": "evaluation_and_operations",
+      "role": "admitted_replaceable_impl",
+      "observable_effects": [
+        "ship_public_telemetry_via_wrela_telemetryd_outside_cas",
+        "run_capture_only_shadow_comparisons_via_wrela_shadowd",
+        "bridge_authorized_external_protocols_via_wrela_adapterd"
+      ],
+      "invariants": [
+        "nonblocking_isolation_never_stalls_tier1_primary_request_path",
+        "shadow_daemon_cannot_emit_real_outbound_effects",
+        "default_no_data_export_and_zero_secret_canary_leakage",
+        "unprivileged_os_process_boundary_with_bounded_queues"
+      ],
+      "state_transfer_mode": "job_boundary_fenced_drain",
+      "current_realization_ref": {
+        "path": "tooling/wrela-sidecars/",
+        "kind": "rust_binary",
+        "entry_point": "tooling/wrela-sidecars/src/lib.rs",
+        "pinned_digest": null
+      },
+      "verification_mode": "reference_equivalence_and_differential_check",
+      "replacement_authority": "independent_activation_owner",
+      "trusted_inputs": [
+        "wrela.tool.tier1.wrela_serve_core",
+        "explicit_capability_and_privacy_export_policy"
+      ],
+      "notes": "Operational sidecars (wrela-telemetryd, wrela-shadowd, wrela-adapterd); must preserve non-interference with primary serving."
+    },
+    {
+      "contract_id": "wrela.tool.tier2a.wrela_intent",
+      "component_name": "wrela-intent Z3 Intent Exploration Engine",
+      "tier": "tier_2a",
+      "subject_category": "search_itself",
+      "role": "isolated_proposer",
+      "observable_effects": [
+        "run_bounded_z3_probe_imply_and_lint_spec_queries",
+        "propose_counterexamples_and_diagnostic_witnesses_to_developers_or_search"
+      ],
+      "invariants": [
+        "advisory_solver_only_never_marks_any_output_proved",
+        "strictly_isolated_from_cas_writes_and_admission_quorum",
+        "bounded_solver_timeout_and_memory_limits"
+      ],
+      "state_transfer_mode": "stateless_rebind",
+      "current_realization_ref": {
+        "path": "tooling/wrela-intent/wrela_intent_solver.py",
+        "kind": "python_tool",
+        "entry_point": "tooling/wrela-intent/wrela_intent_solver.py",
+        "pinned_digest": "1cbf9b94321c35d35bfa55ae3719172b4f07cac86e50d07ce6d00110af9894fe"
+      },
+      "verification_mode": "isolated_quota_and_lineage_audit",
+      "replacement_authority": "fixed_supervisor_empirical_gate",
+      "trusted_inputs": [
+        "host_sandbox_and_timeout_envelope",
+        "wrela.tool.tier2a.wrela_spec.typechecker"
+      ],
+      "notes": "Python/Z3 advisory explorer; every artifact derived from its output still requires full Tier 0A 6-kernel verification."
+    },
+    {
+      "contract_id": "wrela.tool.tier2a.spec_stdlib",
+      "component_name": "Curated Official SpecStdlib Packages",
+      "tier": "tier_2a",
+      "subject_category": "programs_and_representations",
+      "role": "admitted_replaceable_impl",
+      "observable_effects": [
+        "provide_versioned_specification_packages_std_time_postgres_rabbitmq_physics_utf8",
+        "pin_transitive_closure_semantic_digest_into_behavior_id"
+      ],
+      "invariants": [
+        "official_std_namespace_requires_trusted_publisher_policy_and_key",
+        "semantic_edit_produces_new_behavior_id_preserving_old_immutable_versions",
+        "append_only_install_record_chain_in_cas"
+      ],
+      "state_transfer_mode": "append_only_immutable_snapshot",
+      "current_realization_ref": {
+        "path": "stdlib/manifest.json",
+        "kind": "wrela_contract",
+        "entry_point": "stdlib/manifest.json",
+        "pinned_digest": "ad835b22acb657a691f2342ec15be081cb1b12861339b1ed2d526a739c92a3a5"
+      },
+      "verification_mode": "reference_equivalence_and_differential_check",
+      "replacement_authority": "independent_activation_owner",
+      "trusted_inputs": [
+        "spec_stdlib_receipt:2cf218382fee04ffaedb571484250ba4108f46bf48c1072383a1ed5453002b3a",
+        "wrela.tool.tier0a.canon_roundtrip"
+      ],
+      "notes": "Curated specification vocabulary pinned into BehaviorId via SpecStdlibManifest."
+    },
+    {
+      "contract_id": "wrela.tool.tier3.wrelair_prooflib",
+      "component_name": "WrelaIR Verified IR and Proof Library Snapshot",
+      "tier": "tier_3",
+      "subject_category": "compiler_and_proof_machinery",
+      "role": "admitted_replaceable_impl",
+      "observable_effects": [
+        "supply_checked_wrelair_semantics_and_lowering_lemmas_from_cas_prooflib",
+        "preserve_old_prooflib_snapshots_for_existing_consumers"
+      ],
+      "invariants": [
+        "admitted_strictly_through_6_kernel_sandboxed_quorum",
+        "non_mandatory_intermediate_producers_may_bypass_wrelair_directly",
+        "prooflib_lemmas_cannot_choose_or_weaken_the_designated_challenge_goal"
+      ],
+      "state_transfer_mode": "append_only_immutable_snapshot",
+      "current_realization_ref": {
+        "path": "cas_seed/ir/WrelaIR.lean",
+        "kind": "cas_artifact",
+        "entry_point": "cas_seed/ir/WrelaIR.lean",
+        "pinned_digest": "9ef72b15405469029657acbebbbc05d7300f847185e20be44bb48802820eb239"
+      },
+      "verification_mode": "six_kernel_sandboxed_quorum",
+      "replacement_authority": "independent_activation_owner",
+      "trusted_inputs": [
+        "core_kernel_id:106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "prooflib_receipt:7a60551ce54ba9af3ea17eb56c0b53b94df1425d952c355be7fdf407bd897e03"
+      ],
+      "notes": "Verified proof library installed in CAS; reusable lemmas are independently checked and non-mandatory."
+    },
+    {
+      "contract_id": "wrela.tool.tier3.wrelair_lowering",
+      "component_name": "WrelaIR Lowering Compiler",
+      "tier": "tier_3",
+      "subject_category": "compiler_and_proof_machinery",
+      "role": "isolated_proposer",
+      "observable_effects": [
+        "lower_wrelair_programs_into_candidate_rv64_or_wasm_bytes_and_proof_scripts_in_scratch"
+      ],
+      "invariants": [
+        "zero_soundness_trust_runs_in_isolated_scratch_never_writes_cas",
+        "every_emitted_binary_and_proof_independently_verified_by_tier0a_6_kernel_gate",
+        "non_mandatory_producer_may_be_bypassed_or_replaced_by_alternate_representation"
+      ],
+      "state_transfer_mode": "stateless_rebind",
+      "current_realization_ref": {
+        "path": "cas_seed/ir/ir_compiler.py",
+        "kind": "python_tool",
+        "entry_point": "cas_seed/ir/ir_compiler.py",
+        "pinned_digest": "44908028b1f561268a15808920e45e3ae7e37c588fbd216083a46cbd50d3b070"
+      },
+      "verification_mode": "isolated_quota_and_lineage_audit",
+      "replacement_authority": "fixed_supervisor_empirical_gate",
+      "trusted_inputs": [
+        "bwrap_seccomp_isolation_envelope",
+        "wrela.tool.tier3.wrelair_prooflib"
+      ],
+      "notes": "Untrusted lowering proposer; can be replaced by improved or certified lowering passes."
+    },
+    {
+      "contract_id": "wrela.tool.tier3.stage1_compiler",
+      "component_name": "Stage-1 Untrusted Synthesis Compiler",
+      "tier": "tier_3",
+      "subject_category": "compiler_and_proof_machinery",
+      "role": "isolated_proposer",
+      "observable_effects": [
+        "synthesize_candidate_rv64_wasm_binaries_and_lean_proof_drafts_in_ephemeral_scratch"
+      ],
+      "invariants": [
+        "zero_trust_sandboxed_execution_scratch_deleted_on_exit",
+        "outputs_enter_cas_exclusively_via_tier0a_6_kernel_admission",
+        "cannot_alter_target_contract_or_quorum_policy"
+      ],
+      "state_transfer_mode": "stateless_rebind",
+      "current_realization_ref": {
+        "path": "cas_seed/stage1_compiler/wrela_compiler.py",
+        "kind": "python_tool",
+        "entry_point": "cas_seed/stage1_compiler/wrela_compiler.py",
+        "pinned_digest": "6c7813bef7953787c33980b6f757b5b03b84d84ecc10c31b200dd04d9642f612"
+      },
+      "verification_mode": "isolated_quota_and_lineage_audit",
+      "replacement_authority": "fixed_supervisor_empirical_gate",
+      "trusted_inputs": [
+        "bwrap_seccomp_isolation_envelope",
+        "pinned_behavior_and_deploy_spec"
+      ],
+      "notes": "Untrusted Stage-1 synthesis compiler; every candidate output is independently verified."
+    },
+    {
+      "contract_id": "wrela.tool.tier3.stage2_c_compiler",
+      "component_name": "Stage-2 Certified Self-Hosted Compiler (C.bin)",
+      "tier": "tier_3",
+      "subject_category": "compiler_and_proof_machinery",
+      "role": "admitted_replaceable_impl",
+      "observable_effects": [
+        "compile_level0_pure_specs_to_rv64im_binaries_under_admitted_soundness_theorem"
+      ],
+      "invariants": [
+        "soundness_progress_and_non_always_error_coverage_proved_under_incumbent_6_kernel_gate",
+        "never_self_certified_must_be_checked_by_independent_earlier_root",
+        "explicitly_identified_in_receipts_never_waives_production_quorum_policy"
+      ],
+      "state_transfer_mode": "append_only_immutable_snapshot",
+      "current_realization_ref": {
+        "path": "cas_seed/stage2/gen_c_compiler.py",
+        "kind": "cas_artifact",
+        "entry_point": "cas_seed/stage2/c_compiler.wrela.spec",
+        "pinned_digest": "b9c735f4ba3bafc41aabfa35f109d8f43f3366a8852bf4553c6a2a607520606c"
+      },
+      "verification_mode": "six_kernel_sandboxed_quorum",
+      "replacement_authority": "independent_activation_owner",
+      "trusted_inputs": [
+        "core_kernel_id:106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "wrela.tool.tier0a.six_kernel_comparator"
+      ],
+      "notes": "Certified Stage-2 compiler subject; always-error cheats are rejected by progress and coverage obligations."
+    },
+    {
+      "contract_id": "wrela.tool.tier3.stage2_k1_checker",
+      "component_name": "Stage-2 Certified Fast Checker (K1.bin)",
+      "tier": "tier_3",
+      "subject_category": "compiler_and_proof_machinery",
+      "role": "admitted_replaceable_impl",
+      "observable_effects": [
+        "fast_screen_and_check_level0_pure_derivations_within_checked_theorem_scope"
+      ],
+      "invariants": [
+        "checker_can_never_certify_itself_or_its_own_bootstrap",
+        "soundness_and_non_always_reject_coverage_proved_by_incumbent_6_kernel_gate",
+        "explicitly_bounded_to_checked_theorem_never_replaces_production_6_kernel_quorum"
+      ],
+      "state_transfer_mode": "append_only_immutable_snapshot",
+      "current_realization_ref": {
+        "path": "cas_seed/stage2/gen_k1_checker.py",
+        "kind": "cas_artifact",
+        "entry_point": "cas_seed/stage2/k1_checker.wrela.spec",
+        "pinned_digest": "a81b594ad338ba5c9f86c7c800905929a4f5b4fd2b0b9f397944cdc6d2a3e36f"
+      },
+      "verification_mode": "six_kernel_sandboxed_quorum",
+      "replacement_authority": "independent_activation_owner",
+      "trusted_inputs": [
+        "core_kernel_id:106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "wrela.tool.tier0a.six_kernel_comparator"
+      ],
+      "notes": "Certified fast checker; self-certification and always-reject substitutes are rejected fail-closed."
+    },
+    {
+      "contract_id": "wrela.tool.tier3.wasm_frame_adapter",
+      "component_name": "Admitted Wasm Private-Frame Host Adapter",
+      "tier": "tier_3",
+      "subject_category": "programs_and_representations",
+      "role": "admitted_replaceable_impl",
+      "observable_effects": [
+        "marshal_bounded_private_wasm_frames_between_tier1_host_and_wasm_guest"
+      ],
+      "invariants": [
+        "admitted_strictly_via_6_kernel_sandboxed_adapter_admission_under_wasm_target_cone",
+        "bounded_65536_code_bytes_and_2359296_mem_bytes_private_mode_only",
+        "zero_secret_leakage_or_unmodeled_host_imports"
+      ],
+      "state_transfer_mode": "f4_live_replacement_cut",
+      "current_realization_ref": {
+        "path": "cas_seed/targets/wasm/adapter/frame_adapter.wasm",
+        "kind": "cas_artifact",
+        "entry_point": "cas_seed/targets/wasm/adapter/frame_adapter.wasm",
+        "pinned_digest": "07905f28065c9649083a54be0dfcdc74cdf59043017c67f9e096bc5c7ecf66d9"
+      },
+      "verification_mode": "six_kernel_sandboxed_quorum",
+      "replacement_authority": "independent_activation_owner",
+      "trusted_inputs": [
+        "core_kernel_id:106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "target_cone_id:wasm_int:ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215",
+        "adapter_receipt:0912cc7785acb3cc52cfc61ad21f561e606a5b2e91d78a45a62be3688965173e"
+      ],
+      "notes": "Restricted host transport adapter admitted in CAS for wasm_int/wasm_simd128 execution."
+    },
+    {
+      "contract_id": "wrela.tool.tier3.proof_generator",
+      "component_name": "Untrusted Proof and Tactic Generator",
+      "tier": "tier_3",
+      "subject_category": "compiler_and_proof_machinery",
+      "role": "isolated_proposer",
+      "observable_effects": [
+        "generate_lean4_proof_terms_and_tactic_scripts_for_target_obligations_in_scratch"
+      ],
+      "invariants": [
+        "zero_soundness_trust_every_proof_checked_by_6_kernel_sandboxed_comparator",
+        "cannot_select_a_weaker_law_set_or_alter_challenge_theorem",
+        "bounded_wall_time_cpu_and_memory_under_supervisor"
+      ],
+      "state_transfer_mode": "job_boundary_fenced_drain",
+      "current_realization_ref": {
+        "path": "cas_seed/canonical/",
+        "kind": "cas_artifact",
+        "entry_point": "cas_seed/canonical/min_u64/Solution.lean",
+        "pinned_digest": null
+      },
+      "verification_mode": "isolated_quota_and_lineage_audit",
+      "replacement_authority": "fixed_supervisor_empirical_gate",
+      "trusted_inputs": [
+        "bwrap_seccomp_isolation_envelope",
+        "wrela.tool.tier0a.wrela_core"
+      ],
+      "notes": "Untrusted proof synthesis producer; any tactic strategy or neural/symbolic proposer may plug in without a trusted plugin class."
+    },
+    {
+      "contract_id": "wrela.tool.tier3.meta_miner",
+      "component_name": "Recursive Seed and Successor Meta-Miner",
+      "tier": "tier_3",
+      "subject_category": "search_itself",
+      "role": "isolated_proposer",
+      "observable_effects": [
+        "propose_application_implementations_tool_implementations_and_edits_to_its_own_search_program_data",
+        "emit_content_addressed_proposals_and_experimental_traces_strictly_outside_cas"
+      ],
+      "invariants": [
+        "operates_strictly_in_tier3_isolation_under_fixed_host_supervisor_quotas_and_privacy_policy",
+        "cannot_modify_owner_objectives_evaluator_quorum_quotas_sealed_panels_or_trusted_roots",
+        "must_pin_parent_generation_recovery_point_and_ledger_digest_across_transitions",
+        "cannot_manufacture_credit_by_forgetting_failed_work_or_resetting_spend"
+      ],
+      "state_transfer_mode": "job_boundary_fenced_drain",
+      "current_realization_ref": {
+        "path": "cas_seed/recursion/",
+        "kind": "cas_artifact",
+        "entry_point": "cas_seed/recursion/l1_fixtures/seed_miner_self_edit_proposal.json",
+        "pinned_digest": null
+      },
+      "verification_mode": "isolated_quota_and_lineage_audit",
+      "replacement_authority": "fixed_supervisor_empirical_gate",
+      "trusted_inputs": [
+        "fixed_supervisor_host_budget_envelope",
+        "wrela.tool.tier2a.wrela_policy.lineage",
+        "wrela.tool.tier2a.wrela_policy.ranking"
+      ],
+      "notes": "Self-improving search subject (M0 -> M1 -> M2); proposes structural, algorithmic, parameter, weight, and prooflib edits through the ordinary proposal interface."
+    },
+    {
+      "contract_id": "wrela.tool.tier3.screening_evaluator",
+      "component_name": "Untrusted Tier-3 Candidate Screener and Pre-Evaluator",
+      "tier": "tier_3",
+      "subject_category": "evaluation_and_operations",
+      "role": "isolated_proposer",
+      "observable_effects": [
+        "run_cheap_refutation_bounded_sandbox_benchmarks_and_pre_screening_outside_cas",
+        "emit_shortlist_estimates_and_sample_false_negatives_for_independent_6_kernel_admission"
+      ],
+      "invariants": [
+        "screening_verdicts_never_enter_cas_and_never_earn_proved_status",
+        "evaluator_candidate_always_graded_by_prior_independent_reference_evaluator",
+        "sealed_evaluation_panels_and_private_state_strictly_excluded_from_inputs"
+      ],
+      "state_transfer_mode": "job_boundary_fenced_drain",
+      "current_realization_ref": {
+        "path": "cas_seed/ir/verify_ir_rv64.py",
+        "kind": "python_tool",
+        "entry_point": "cas_seed/ir/verify_ir_rv64.py",
+        "pinned_digest": "a8a74c826229099eed24b0007b85f24ae0e54fce75da4deb02050116e62a31cb"
+      },
+      "verification_mode": "isolated_quota_and_lineage_audit",
+      "replacement_authority": "fixed_supervisor_empirical_gate",
+      "trusted_inputs": [
+        "bwrap_seccomp_isolation_envelope",
+        "independent_reference_evaluator_epoch"
+      ],
+      "notes": "Stage-1 untrusted screening evaluator; speeds up shortlisting before mandatory Tier 0A 6-kernel admission."
+    }
+  ]
+}

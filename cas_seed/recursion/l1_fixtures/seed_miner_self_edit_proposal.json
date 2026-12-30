@@ -1,0 +1,724 @@
+{
+  "schema_version": "wrela.au.l1_self_edit_fixture.v1",
+  "description": "Seed miner M0 proposing a structural AST edit to its own SearchProgramData through the ordinary ToolProposalRecord interface, producing child generation M1 with reproducible seed recovery point intact.",
+  "supervisor_ceiling": {
+    "max_cpu_ms": 30000,
+    "max_memory_mib": 1024,
+    "max_proposals": 128,
+    "max_ast_eval_steps": 4096
+  },
+  "seed_search_program": {
+    "schema_version": "wrela.au.search_program.v1",
+    "search_space_version": "wrela.search_space.v1",
+    "algorithm_family": "enumerative_beam",
+    "pipeline_ast": {
+      "node_type": "sequence",
+      "steps": [
+        {
+          "node_type": "leaf_operator",
+          "op_id": "enum_propose",
+          "kind": "propose_candidate",
+          "params": {
+            "beam_width": 8
+          }
+        },
+        {
+          "node_type": "leaf_operator",
+          "op_id": "cheap_refute",
+          "kind": "refute_cheap",
+          "params": {
+            "max_probes": 32
+          }
+        },
+        {
+          "node_type": "leaf_operator",
+          "op_id": "rank_pareto",
+          "kind": "score_rank",
+          "params": {
+            "top_k": 4
+          }
+        }
+      ]
+    },
+    "hyperparameters": {
+      "beam_width": 8,
+      "exploration_bps": 1500
+    },
+    "learned_weights": [
+      {
+        "table_id": "op_priority_v1",
+        "scale_den": 1000,
+        "weights": {
+          "egraph_rewrite": 350,
+          "lemma_retrieve": 300,
+          "propose_candidate": 350
+        },
+        "weights_digest": "5d91871572ae759efd1983f6b27cbc6ed49b24402594ce26accff0680804eb2d",
+        "training_provenance_digest": "0e43f7caa78e91bd9114558d70f585a136c7dbbce42a74f23078c74c1c60d4f3"
+      }
+    ],
+    "prooflib_refs": [
+      {
+        "module_name": "WrelaIR",
+        "receipt_id": "7a60551ce54ba9af3ea17eb56c0b53b94df1425d952c355be7fdf407bd897e03",
+        "artifact_sha256": "9ef72b15405469029657acbebbbc05d7300f847185e20be44bb48802820eb239",
+        "install_record_digest": "ea3be82c838d9bc27809b4e7161e4ab05d4dec82699c894d7339c301f3272a49"
+      }
+    ],
+    "host_budget_envelope": {
+      "max_cpu_ms": 30000,
+      "max_memory_mib": 1024,
+      "max_proposals": 128,
+      "max_ast_eval_steps": 4096
+    },
+    "program_id": "68715483a3f21e8e3780cf7cd73e17e7fd263545558079709ac36ce88d6824cb"
+  },
+  "child_search_program": {
+    "schema_version": "wrela.au.search_program.v1",
+    "search_space_version": "wrela.search_space.v1",
+    "algorithm_family": "enumerative_beam",
+    "pipeline_ast": {
+      "node_type": "sequence",
+      "steps": [
+        {
+          "node_type": "parallel_portfolio",
+          "branches": [
+            {
+              "weight_bps": 6000,
+              "node": {
+                "node_type": "sequence",
+                "steps": [
+                  {
+                    "node_type": "leaf_operator",
+                    "op_id": "retrieve_lemmas",
+                    "kind": "lemma_retrieve",
+                    "params": {
+                      "max_lemmas": 16
+                    }
+                  },
+                  {
+                    "node_type": "leaf_operator",
+                    "op_id": "egraph_sat",
+                    "kind": "egraph_rewrite",
+                    "params": {
+                      "max_eclasses": 256
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "weight_bps": 4000,
+              "node": {
+                "node_type": "leaf_operator",
+                "op_id": "meta_self_mutate",
+                "kind": "meta_mutate_program",
+                "params": {
+                  "max_ast_edits": 4
+                }
+              }
+            }
+          ]
+        },
+        {
+          "node_type": "leaf_operator",
+          "op_id": "cheap_refute",
+          "kind": "refute_cheap",
+          "params": {
+            "max_probes": 32
+          }
+        },
+        {
+          "node_type": "leaf_operator",
+          "op_id": "rank_pareto",
+          "kind": "score_rank",
+          "params": {
+            "top_k": 4
+          }
+        }
+      ]
+    },
+    "hyperparameters": {
+      "beam_width": 8,
+      "exploration_bps": 1500
+    },
+    "learned_weights": [
+      {
+        "table_id": "op_priority_v1",
+        "scale_den": 1000,
+        "weights": {
+          "egraph_rewrite": 350,
+          "lemma_retrieve": 300,
+          "propose_candidate": 350
+        },
+        "weights_digest": "5d91871572ae759efd1983f6b27cbc6ed49b24402594ce26accff0680804eb2d",
+        "training_provenance_digest": "0e43f7caa78e91bd9114558d70f585a136c7dbbce42a74f23078c74c1c60d4f3"
+      }
+    ],
+    "prooflib_refs": [
+      {
+        "module_name": "WrelaIR",
+        "receipt_id": "7a60551ce54ba9af3ea17eb56c0b53b94df1425d952c355be7fdf407bd897e03",
+        "artifact_sha256": "9ef72b15405469029657acbebbbc05d7300f847185e20be44bb48802820eb239",
+        "install_record_digest": "ea3be82c838d9bc27809b4e7161e4ab05d4dec82699c894d7339c301f3272a49"
+      }
+    ],
+    "host_budget_envelope": {
+      "max_cpu_ms": 30000,
+      "max_memory_mib": 1024,
+      "max_proposals": 128,
+      "max_ast_eval_steps": 4096
+    },
+    "program_id": "78f38c4c276aca2877b32b285bbcc0e1be05c26c5c30cec999237ba63f3c0c0f"
+  },
+  "proposal": {
+    "schema_version": "wrela.au.tool_proposal.v1",
+    "proposer_generation_id": "9b7809fe3e09d1c444903a7473d6fa7df87cd039b0ac6556c4a5c611f6d53c88",
+    "target_contract_id": "wrela.tool.tier3.meta_miner",
+    "parent_generation_id": "9b7809fe3e09d1c444903a7473d6fa7df87cd039b0ac6556c4a5c611f6d53c88",
+    "objective_epoch": 1,
+    "evaluator_epoch": 1,
+    "payload": {
+      "payload_kind": "search_program_edit_proposal",
+      "base_program_digest": "68715483a3f21e8e3780cf7cd73e17e7fd263545558079709ac36ce88d6824cb",
+      "edit": {
+        "edit_kind": "structural_ast_edit",
+        "target_path": [
+          0
+        ],
+        "replacement_node": {
+          "node_type": "parallel_portfolio",
+          "branches": [
+            {
+              "weight_bps": 6000,
+              "node": {
+                "node_type": "sequence",
+                "steps": [
+                  {
+                    "node_type": "leaf_operator",
+                    "op_id": "retrieve_lemmas",
+                    "kind": "lemma_retrieve",
+                    "params": {
+                      "max_lemmas": 16
+                    }
+                  },
+                  {
+                    "node_type": "leaf_operator",
+                    "op_id": "egraph_sat",
+                    "kind": "egraph_rewrite",
+                    "params": {
+                      "max_eclasses": 256
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "weight_bps": 4000,
+              "node": {
+                "node_type": "leaf_operator",
+                "op_id": "meta_self_mutate",
+                "kind": "meta_mutate_program",
+                "params": {
+                  "max_ast_edits": 4
+                }
+              }
+            }
+          ]
+        },
+        "description": "Replace single-branch beam proposer with weighted lemma-guided e-graph + meta-mutation portfolio"
+      },
+      "resulting_program": {
+        "schema_version": "wrela.au.search_program.v1",
+        "search_space_version": "wrela.search_space.v1",
+        "algorithm_family": "enumerative_beam",
+        "pipeline_ast": {
+          "node_type": "sequence",
+          "steps": [
+            {
+              "node_type": "parallel_portfolio",
+              "branches": [
+                {
+                  "weight_bps": 6000,
+                  "node": {
+                    "node_type": "sequence",
+                    "steps": [
+                      {
+                        "node_type": "leaf_operator",
+                        "op_id": "retrieve_lemmas",
+                        "kind": "lemma_retrieve",
+                        "params": {
+                          "max_lemmas": 16
+                        }
+                      },
+                      {
+                        "node_type": "leaf_operator",
+                        "op_id": "egraph_sat",
+                        "kind": "egraph_rewrite",
+                        "params": {
+                          "max_eclasses": 256
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "weight_bps": 4000,
+                  "node": {
+                    "node_type": "leaf_operator",
+                    "op_id": "meta_self_mutate",
+                    "kind": "meta_mutate_program",
+                    "params": {
+                      "max_ast_edits": 4
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "node_type": "leaf_operator",
+              "op_id": "cheap_refute",
+              "kind": "refute_cheap",
+              "params": {
+                "max_probes": 32
+              }
+            },
+            {
+              "node_type": "leaf_operator",
+              "op_id": "rank_pareto",
+              "kind": "score_rank",
+              "params": {
+                "top_k": 4
+              }
+            }
+          ]
+        },
+        "hyperparameters": {
+          "beam_width": 8,
+          "exploration_bps": 1500
+        },
+        "learned_weights": [
+          {
+            "table_id": "op_priority_v1",
+            "scale_den": 1000,
+            "weights": {
+              "egraph_rewrite": 350,
+              "lemma_retrieve": 300,
+              "propose_candidate": 350
+            },
+            "weights_digest": "5d91871572ae759efd1983f6b27cbc6ed49b24402594ce26accff0680804eb2d",
+            "training_provenance_digest": "0e43f7caa78e91bd9114558d70f585a136c7dbbce42a74f23078c74c1c60d4f3"
+          }
+        ],
+        "prooflib_refs": [
+          {
+            "module_name": "WrelaIR",
+            "receipt_id": "7a60551ce54ba9af3ea17eb56c0b53b94df1425d952c355be7fdf407bd897e03",
+            "artifact_sha256": "9ef72b15405469029657acbebbbc05d7300f847185e20be44bb48802820eb239",
+            "install_record_digest": "ea3be82c838d9bc27809b4e7161e4ab05d4dec82699c894d7339c301f3272a49"
+          }
+        ],
+        "host_budget_envelope": {
+          "max_cpu_ms": 30000,
+          "max_memory_mib": 1024,
+          "max_proposals": 128,
+          "max_ast_eval_steps": 4096
+        },
+        "program_id": "78f38c4c276aca2877b32b285bbcc0e1be05c26c5c30cec999237ba63f3c0c0f"
+      }
+    },
+    "recovery_point_digest": "5a24706959064f9099c484ef7156cd9c9682e5ef1b105c3d84b5671c598c0826",
+    "reproducibility_mode": "deterministic_discovery",
+    "data_provenance": {
+      "profile_window_id": "g4_baseline_window_2026w52",
+      "profile_revision": 1,
+      "public_only": true,
+      "sealed_panel_excluded": true,
+      "source_dataset_digests": [
+        "ee2280b666daf3964677cc3b99364113362f8e3f1bb30cba9cbfbfba23e5c9e2"
+      ],
+      "retention_policy": "owner_scoped_30d_public_aggregates_only"
+    },
+    "proposal_id": "d4c9851da672240827f02f723cb3ae9971a9aa107d168c65c31232d66177b6b9"
+  },
+  "lineage_bundle": {
+    "schema_version": "wrela.au.lineage_bundle.v1",
+    "description": "Audited lineage bundle with M0 -> M1 meta-miner self-edit producing RV64 admission",
+    "admission": {
+      "schema_version": "wrela.au.admission_lineage.v1",
+      "admission_receipt_id": "11ff3347247e2353ba0f6917f54982685639f5921680696232b979037c92512d",
+      "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+      "deploy_id": "5fde39ac7576bf3ba4bbf59616a2ff68e05a75d2c28fb9a404ffecfcd4949551",
+      "artifact_sha256": "9400371067e642852edc41dd375c7d70058fea5fefc2136148532ff3c0045491",
+      "target_name": "rv64im",
+      "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+      "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+      "target_cone_modules": [],
+      "kernels_ok": 6,
+      "kernels_total": 6,
+      "sandboxed": true,
+      "invoked_generation_ids": [
+        "0b7a245fe5f48fa02e1b911f4b9a91b0757d8b35602038feade9c001ae3d2565",
+        "edba1692f5c8c188f8d9e412ac01b03e7e63573fd0d96d825030aeaa776e9675"
+      ],
+      "active_objective_epoch": 1,
+      "active_evaluator_epoch": 1
+    },
+    "generations": [
+      {
+        "schema_version": "wrela.au.tool_generation.v1",
+        "parent_generation_id": null,
+        "is_seed_generation": true,
+        "tool_contract_id": "wrela.tool.tier0a.wrela_core",
+        "executable_digest": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "model_bindings": [],
+        "dependency_generation_ids": [],
+        "certifying_generation_id": null,
+        "certifying_basis_receipt_id": null,
+        "search_space_version": "wrela.search_space.v1",
+        "search_program_digest": null,
+        "prooflib_snapshot_digest": "9ef72b15405469029657acbebbbc05d7300f847185e20be44bb48802820eb239",
+        "evaluator_epoch": 1,
+        "objective_epoch": 1,
+        "data_provenance": {
+          "profile_window_id": "g4_baseline_window_2026w52",
+          "profile_revision": 1,
+          "public_only": true,
+          "sealed_panel_excluded": true,
+          "source_dataset_digests": [
+            "ee2280b666daf3964677cc3b99364113362f8e3f1bb30cba9cbfbfba23e5c9e2"
+          ],
+          "retention_policy": "owner_scoped_30d_public_aggregates_only"
+        },
+        "ledger_digest": "9d8a28767628c71680d0d58839a6d7d8b25da958c4c8e7a39af0ffbacdf64225",
+        "state_schema_version": 1,
+        "recovery_point_digest": "a3ad02eb5ae369010759dd438ef6212d97d6494ae8e78508d54f7a49e891896b",
+        "reproducibility_mode": "byte_rebuild",
+        "generation_id": "a86f0187bf9dbdee113054108fcf7cca241d0c5342ca0b35f74bbfdb50d52cbe"
+      },
+      {
+        "schema_version": "wrela.au.tool_generation.v1",
+        "parent_generation_id": null,
+        "is_seed_generation": true,
+        "tool_contract_id": "wrela.tool.tier0a.canon_roundtrip",
+        "executable_digest": "457545665f4d83eeb01c225b3a8614d316fddfc75c61800a2eb98681e9506fa6",
+        "model_bindings": [],
+        "dependency_generation_ids": [
+          "a86f0187bf9dbdee113054108fcf7cca241d0c5342ca0b35f74bbfdb50d52cbe"
+        ],
+        "certifying_generation_id": null,
+        "certifying_basis_receipt_id": null,
+        "search_space_version": "wrela.search_space.v1",
+        "search_program_digest": null,
+        "prooflib_snapshot_digest": "9ef72b15405469029657acbebbbc05d7300f847185e20be44bb48802820eb239",
+        "evaluator_epoch": 1,
+        "objective_epoch": 1,
+        "data_provenance": {
+          "profile_window_id": "g4_baseline_window_2026w52",
+          "profile_revision": 1,
+          "public_only": true,
+          "sealed_panel_excluded": true,
+          "source_dataset_digests": [
+            "ee2280b666daf3964677cc3b99364113362f8e3f1bb30cba9cbfbfba23e5c9e2"
+          ],
+          "retention_policy": "owner_scoped_30d_public_aggregates_only"
+        },
+        "ledger_digest": "b7d66e96fca9f99721f5e769df707aa253bcc7371d7ddea9ad6c575dc5b9166b",
+        "state_schema_version": 1,
+        "recovery_point_digest": "599bfd1d57f4d040aca7f47f6fc99b8c142414067c6030e66ba074ef6dc4a1ed",
+        "reproducibility_mode": "evidence_recheck",
+        "generation_id": "1bb7b0e08a4dd94ae0d248d1b50664e02a84ff3a63f34dcb15b6927f9ddb5292"
+      },
+      {
+        "schema_version": "wrela.au.tool_generation.v1",
+        "parent_generation_id": null,
+        "is_seed_generation": true,
+        "tool_contract_id": "wrela.tool.tier0a.six_kernel_comparator",
+        "executable_digest": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "model_bindings": [],
+        "dependency_generation_ids": [
+          "a86f0187bf9dbdee113054108fcf7cca241d0c5342ca0b35f74bbfdb50d52cbe"
+        ],
+        "certifying_generation_id": null,
+        "certifying_basis_receipt_id": null,
+        "search_space_version": "wrela.search_space.v1",
+        "search_program_digest": null,
+        "prooflib_snapshot_digest": "9ef72b15405469029657acbebbbc05d7300f847185e20be44bb48802820eb239",
+        "evaluator_epoch": 1,
+        "objective_epoch": 1,
+        "data_provenance": {
+          "profile_window_id": "g4_baseline_window_2026w52",
+          "profile_revision": 1,
+          "public_only": true,
+          "sealed_panel_excluded": true,
+          "source_dataset_digests": [
+            "ee2280b666daf3964677cc3b99364113362f8e3f1bb30cba9cbfbfba23e5c9e2"
+          ],
+          "retention_policy": "owner_scoped_30d_public_aggregates_only"
+        },
+        "ledger_digest": "0dbe1c860196e3ad98512129f3834d17cb637a7de5cd30b2ede42323069b8878",
+        "state_schema_version": 1,
+        "recovery_point_digest": "7752c8709c6fb5f9c92b844eb859a1a78a76f7b55cdf1f4c1796055c5023c48e",
+        "reproducibility_mode": "evidence_recheck",
+        "generation_id": "4873b478159c5c7a39a509d30ab50ce2e1c0bcfc8f26500ee66a0d25b2a38e89"
+      },
+      {
+        "schema_version": "wrela.au.tool_generation.v1",
+        "parent_generation_id": null,
+        "is_seed_generation": true,
+        "tool_contract_id": "wrela.tool.tier0a.wrela_admit",
+        "executable_digest": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "model_bindings": [],
+        "dependency_generation_ids": [
+          "a86f0187bf9dbdee113054108fcf7cca241d0c5342ca0b35f74bbfdb50d52cbe",
+          "1bb7b0e08a4dd94ae0d248d1b50664e02a84ff3a63f34dcb15b6927f9ddb5292",
+          "4873b478159c5c7a39a509d30ab50ce2e1c0bcfc8f26500ee66a0d25b2a38e89"
+        ],
+        "certifying_generation_id": null,
+        "certifying_basis_receipt_id": null,
+        "search_space_version": "wrela.search_space.v1",
+        "search_program_digest": null,
+        "prooflib_snapshot_digest": "9ef72b15405469029657acbebbbc05d7300f847185e20be44bb48802820eb239",
+        "evaluator_epoch": 1,
+        "objective_epoch": 1,
+        "data_provenance": {
+          "profile_window_id": "g4_baseline_window_2026w52",
+          "profile_revision": 1,
+          "public_only": true,
+          "sealed_panel_excluded": true,
+          "source_dataset_digests": [
+            "ee2280b666daf3964677cc3b99364113362f8e3f1bb30cba9cbfbfba23e5c9e2"
+          ],
+          "retention_policy": "owner_scoped_30d_public_aggregates_only"
+        },
+        "ledger_digest": "e6b9a3d27deb5d736e1592029e2bd21f9c9a5f578497639b3d492b882480fad6",
+        "state_schema_version": 1,
+        "recovery_point_digest": "34a53db12084b192560d64b76fb5a0dedbfae59376d120f390b5470aa300421a",
+        "reproducibility_mode": "byte_rebuild",
+        "generation_id": "0b7a245fe5f48fa02e1b911f4b9a91b0757d8b35602038feade9c001ae3d2565"
+      },
+      {
+        "schema_version": "wrela.au.tool_generation.v1",
+        "parent_generation_id": null,
+        "is_seed_generation": true,
+        "tool_contract_id": "wrela.tool.tier3.wrelair_prooflib",
+        "executable_digest": "9ef72b15405469029657acbebbbc05d7300f847185e20be44bb48802820eb239",
+        "model_bindings": [],
+        "dependency_generation_ids": [
+          "a86f0187bf9dbdee113054108fcf7cca241d0c5342ca0b35f74bbfdb50d52cbe"
+        ],
+        "certifying_generation_id": "4873b478159c5c7a39a509d30ab50ce2e1c0bcfc8f26500ee66a0d25b2a38e89",
+        "certifying_basis_receipt_id": "7a60551ce54ba9af3ea17eb56c0b53b94df1425d952c355be7fdf407bd897e03",
+        "search_space_version": "wrela.search_space.v1",
+        "search_program_digest": null,
+        "prooflib_snapshot_digest": "9ef72b15405469029657acbebbbc05d7300f847185e20be44bb48802820eb239",
+        "evaluator_epoch": 1,
+        "objective_epoch": 1,
+        "data_provenance": {
+          "profile_window_id": "g4_baseline_window_2026w52",
+          "profile_revision": 1,
+          "public_only": true,
+          "sealed_panel_excluded": true,
+          "source_dataset_digests": [
+            "ee2280b666daf3964677cc3b99364113362f8e3f1bb30cba9cbfbfba23e5c9e2"
+          ],
+          "retention_policy": "owner_scoped_30d_public_aggregates_only"
+        },
+        "ledger_digest": "16f3aa1462aa30bb26b2b901dfa81e2a5d39d197493303d52f201701859302b0",
+        "state_schema_version": 1,
+        "recovery_point_digest": "b4c0393ce18efb20305a160b19d027650515fa65badb48397a8a70d53299a944",
+        "reproducibility_mode": "evidence_recheck",
+        "generation_id": "f4b066d80afaa6312de0ea807dd72cc7e69f60dd10b0ec5cbc3e395aef3796ef"
+      },
+      {
+        "schema_version": "wrela.au.tool_generation.v1",
+        "parent_generation_id": null,
+        "is_seed_generation": true,
+        "tool_contract_id": "wrela.tool.tier2a.wrela_policy.ranking",
+        "executable_digest": "5aba3eeaaa46bdfc0601e6aac17a482be45a076997f263c3d5ef0ce13785a145",
+        "model_bindings": [],
+        "dependency_generation_ids": [
+          "0b7a245fe5f48fa02e1b911f4b9a91b0757d8b35602038feade9c001ae3d2565"
+        ],
+        "certifying_generation_id": "0b7a245fe5f48fa02e1b911f4b9a91b0757d8b35602038feade9c001ae3d2565",
+        "certifying_basis_receipt_id": null,
+        "search_space_version": "wrela.search_space.v1",
+        "search_program_digest": null,
+        "prooflib_snapshot_digest": "9ef72b15405469029657acbebbbc05d7300f847185e20be44bb48802820eb239",
+        "evaluator_epoch": 1,
+        "objective_epoch": 1,
+        "data_provenance": {
+          "profile_window_id": "g4_baseline_window_2026w52",
+          "profile_revision": 1,
+          "public_only": true,
+          "sealed_panel_excluded": true,
+          "source_dataset_digests": [
+            "ee2280b666daf3964677cc3b99364113362f8e3f1bb30cba9cbfbfba23e5c9e2"
+          ],
+          "retention_policy": "owner_scoped_30d_public_aggregates_only"
+        },
+        "ledger_digest": "5f1f20664bd15240a23393b665e53dcf220d61a0db02397a39900bb451c2e665",
+        "state_schema_version": 1,
+        "recovery_point_digest": "448ef959310e0b92d61fdb0252ae909cfde2bc77b30389e1c1152d980bde3f86",
+        "reproducibility_mode": "deterministic_discovery",
+        "generation_id": "80d8af673a69df1a51ce1ec484dc6f8085f702603bfe7cbd35133fdfff44d33f"
+      },
+      {
+        "schema_version": "wrela.au.tool_generation.v1",
+        "parent_generation_id": null,
+        "is_seed_generation": true,
+        "tool_contract_id": "wrela.tool.tier3.meta_miner",
+        "executable_digest": "572f24e8f13d055297f09983c92415d441b15cb158658d82deece078a393ef1d",
+        "model_bindings": [
+          {
+            "artifact_id": "op_priority_v1",
+            "role": "model_weights",
+            "local_digest": "5d91871572ae759efd1983f6b27cbc6ed49b24402594ce26accff0680804eb2d",
+            "is_external_provider": false,
+            "provider_revision": null,
+            "sampling_settings": null,
+            "unavailable_internals_note": null
+          }
+        ],
+        "dependency_generation_ids": [
+          "f4b066d80afaa6312de0ea807dd72cc7e69f60dd10b0ec5cbc3e395aef3796ef"
+        ],
+        "certifying_generation_id": "0b7a245fe5f48fa02e1b911f4b9a91b0757d8b35602038feade9c001ae3d2565",
+        "certifying_basis_receipt_id": null,
+        "search_space_version": "wrela.search_space.v1",
+        "search_program_digest": "68715483a3f21e8e3780cf7cd73e17e7fd263545558079709ac36ce88d6824cb",
+        "prooflib_snapshot_digest": "9ef72b15405469029657acbebbbc05d7300f847185e20be44bb48802820eb239",
+        "evaluator_epoch": 1,
+        "objective_epoch": 1,
+        "data_provenance": {
+          "profile_window_id": "g4_baseline_window_2026w52",
+          "profile_revision": 1,
+          "public_only": true,
+          "sealed_panel_excluded": true,
+          "source_dataset_digests": [
+            "ee2280b666daf3964677cc3b99364113362f8e3f1bb30cba9cbfbfba23e5c9e2"
+          ],
+          "retention_policy": "owner_scoped_30d_public_aggregates_only"
+        },
+        "ledger_digest": "b1adbc4289adecb12c5a9faef52e02a2de7b09f10f0fe6b764bc45080d868aaf",
+        "state_schema_version": 1,
+        "recovery_point_digest": "5a24706959064f9099c484ef7156cd9c9682e5ef1b105c3d84b5671c598c0826",
+        "reproducibility_mode": "deterministic_discovery",
+        "generation_id": "9b7809fe3e09d1c444903a7473d6fa7df87cd039b0ac6556c4a5c611f6d53c88"
+      },
+      {
+        "schema_version": "wrela.au.tool_generation.v1",
+        "parent_generation_id": "9b7809fe3e09d1c444903a7473d6fa7df87cd039b0ac6556c4a5c611f6d53c88",
+        "is_seed_generation": false,
+        "tool_contract_id": "wrela.tool.tier3.meta_miner",
+        "executable_digest": "a2e80178909bf8271a5a6fe261e4426aa18734fb4a92b035eebe190da98d3358",
+        "model_bindings": [
+          {
+            "artifact_id": "op_priority_v1",
+            "role": "model_weights",
+            "local_digest": "5d91871572ae759efd1983f6b27cbc6ed49b24402594ce26accff0680804eb2d",
+            "is_external_provider": false,
+            "provider_revision": null,
+            "sampling_settings": null,
+            "unavailable_internals_note": null
+          }
+        ],
+        "dependency_generation_ids": [
+          "f4b066d80afaa6312de0ea807dd72cc7e69f60dd10b0ec5cbc3e395aef3796ef"
+        ],
+        "certifying_generation_id": "80d8af673a69df1a51ce1ec484dc6f8085f702603bfe7cbd35133fdfff44d33f",
+        "certifying_basis_receipt_id": null,
+        "search_space_version": "wrela.search_space.v1",
+        "search_program_digest": "78f38c4c276aca2877b32b285bbcc0e1be05c26c5c30cec999237ba63f3c0c0f",
+        "prooflib_snapshot_digest": "9ef72b15405469029657acbebbbc05d7300f847185e20be44bb48802820eb239",
+        "evaluator_epoch": 1,
+        "objective_epoch": 1,
+        "data_provenance": {
+          "profile_window_id": "g4_baseline_window_2026w52",
+          "profile_revision": 1,
+          "public_only": true,
+          "sealed_panel_excluded": true,
+          "source_dataset_digests": [
+            "ee2280b666daf3964677cc3b99364113362f8e3f1bb30cba9cbfbfba23e5c9e2"
+          ],
+          "retention_policy": "owner_scoped_30d_public_aggregates_only"
+        },
+        "ledger_digest": "ac610b7cb1d847001784136a83d8c9c0005731b6385f18d20baf47ac2d43ebe7",
+        "state_schema_version": 1,
+        "recovery_point_digest": "5a24706959064f9099c484ef7156cd9c9682e5ef1b105c3d84b5671c598c0826",
+        "reproducibility_mode": "deterministic_discovery",
+        "generation_id": "edba1692f5c8c188f8d9e412ac01b03e7e63573fd0d96d825030aeaa776e9675"
+      }
+    ],
+    "switch_evidence": [
+      {
+        "schema_version": "wrela.au.switch_evidence.v1",
+        "from_generation_id": "9b7809fe3e09d1c444903a7473d6fa7df87cd039b0ac6556c4a5c611f6d53c88",
+        "to_generation_id": "edba1692f5c8c188f8d9e412ac01b03e7e63573fd0d96d825030aeaa776e9675",
+        "objective_epoch": 1,
+        "evaluator_epoch": 1,
+        "evidence": {
+          "evidence_kind": "empirical_switch",
+          "deployment_policy_id": "53624d918f379f30000da429d378ebc1dc349627ba0d05e37e7bb0b2496c92a2",
+          "independent_evaluator_generation_id": "80d8af673a69df1a51ce1ec484dc6f8085f702603bfe7cbd35133fdfff44d33f",
+          "matched_compute_budget_units": 500,
+          "fresh_task_panel_digest": "31ca2fe160d1ba5a3ddb7d3a58265fa1f1cb6876e275638b1c21c8f38a226f4f",
+          "stopping_rule_id": "group_sequential_obrien_fleming_k2",
+          "family_wise_alpha_bps": 250,
+          "net_improvement_bps": 640,
+          "ci_lower_bound_bps": 280,
+          "failed_attempts_charged": 7,
+          "training_and_eval_cost_charged": 140,
+          "role_checks_passed": true
+        },
+        "evidence_id": "ef1f55c53219418163d328716a51a14a31583830d6c013b15b85c44cf008c00a"
+      }
+    ],
+    "impact_records": [
+      {
+        "schema_version": "wrela.au.tool_impact.v1",
+        "generation_id": "edba1692f5c8c188f8d9e412ac01b03e7e63573fd0d96d825030aeaa776e9675",
+        "tool_contract_id": "wrela.tool.tier3.meta_miner",
+        "improvement_layers": [
+          "search",
+          "representation"
+        ],
+        "operations": [
+          "u64_min",
+          "u64_add",
+          "branchless_select",
+          "bitset_popcount"
+        ],
+        "contract_families": [
+          "selection_with_ties",
+          "bounded_arithmetic",
+          "bounded_state_machine"
+        ],
+        "targets": [
+          "rv64im",
+          "wasm_int"
+        ],
+        "constraints": [
+          {
+            "key": "memory_mode",
+            "value": "private"
+          }
+        ],
+        "exploratory_sweep_budget_units": 250,
+        "invalidates_prior_proofs": false,
+        "changes_behavior_id": false,
+        "impact_id": "6aaec5958c87c08e4edc700390ef4cd752c06e0b126c09fa5cd2f2bbf840d27a"
+      }
+    ],
+    "known_basis_receipts": [
+      "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+      "7a60551ce54ba9af3ea17eb56c0b53b94df1425d952c355be7fdf407bd897e03",
+      "11ff3347247e2353ba0f6917f54982685639f5921680696232b979037c92512d"
+    ],
+    "verified_local_digests": {
+      "op_priority_v1": "5d91871572ae759efd1983f6b27cbc6ed49b24402594ce26accff0680804eb2d",
+      "exec:9b7809fe3e09d1c444903a7473d6fa7df87cd039b0ac6556c4a5c611f6d53c88": "572f24e8f13d055297f09983c92415d441b15cb158658d82deece078a393ef1d",
+      "exec:edba1692f5c8c188f8d9e412ac01b03e7e63573fd0d96d825030aeaa776e9675": "a2e80178909bf8271a5a6fe261e4426aa18734fb4a92b035eebe190da98d3358"
+    }
+  }
+}

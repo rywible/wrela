@@ -8,6 +8,7 @@ pub mod bridge;
 pub mod cas_admin;
 pub mod challenge;
 pub mod intent;
+pub mod lineage;
 pub mod policy;
 pub mod procgen;
 pub mod scratch;
