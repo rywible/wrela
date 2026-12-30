@@ -1,0 +1,1011 @@
+{
+  "schema_version": "wrela.au.ownership_locks.v1",
+  "baseline_gate": "G4",
+  "baseline_commit_pin": "762bef7",
+  "plan_document": "docs/ARCHITECTURAL_UNIFICATION_PLAN.md",
+  "policy": {
+    "one_writer_per_shared_surface": true,
+    "shared_types_read_only_after_landing": true,
+    "track_pr_batching_allowed": true,
+    "foundation_independent_of_research": true,
+    "suite_registration_owner": "X"
+  },
+  "shared_surfaces": [
+    {
+      "path": "Cargo.toml",
+      "owner": "X",
+      "tier": "tier_0a_hashed",
+      "rule": "Serialized integration edit only; changes core_kernel_id. Reserve before coding."
+    },
+    {
+      "path": "Cargo.lock",
+      "owner": "X",
+      "tier": "tier_0a_hashed",
+      "rule": "Serialized integration edit only; changes core_kernel_id."
+    },
+    {
+      "path": ".cargo/config.toml",
+      "owner": "X",
+      "tier": "tier_0a_hashed",
+      "rule": "Portable workspace build config; changes core_kernel_id."
+    },
+    {
+      "path": "lakefile.toml",
+      "owner": "X",
+      "tier": "tier_0a_hashed",
+      "rule": "Lake library root registration; changes core_kernel_id."
+    },
+    {
+      "path": "lake-manifest.json",
+      "owner": "X",
+      "tier": "tier_0a_hashed",
+      "rule": "Pinned Lake manifest; changes core_kernel_id."
+    },
+    {
+      "path": "lean-toolchain",
+      "owner": "X",
+      "tier": "tier_0a_hashed",
+      "rule": "Pinned Lean toolchain version; changes core_kernel_id."
+    },
+    {
+      "path": "AGENTS.md",
+      "owner": "X",
+      "tier": "tier_2a",
+      "rule": "Architecture and trust-tier contract; updated only at integration gates."
+    },
+    {
+      "path": "wrela/GRAMMAR.md",
+      "owner": "X",
+      "tier": "tier_0a_hashed",
+      "rule": "Frozen canonical language epoch; changes core_kernel_id."
+    },
+    {
+      "path": "wrela/defaults.wrela",
+      "owner": "X",
+      "tier": "tier_0a_hashed",
+      "rule": "Ambient constitutional defaults; changes core_kernel_id and BehaviorId."
+    },
+    {
+      "path": "lean/core/WrelaCore.lean",
+      "owner": "X",
+      "tier": "tier_0a_hashed",
+      "rule": "WrelaCore root exports; coordinate Track R/T/E core module exports through X1/X2."
+    },
+    {
+      "path": "lean/ci/WrelaCI/All.lean",
+      "owner": "X",
+      "tier": "tier_2b",
+      "rule": "CI umbrella import root; registered at integration cutovers."
+    },
+    {
+      "path": "scripts/tcb_manifest.json",
+      "owner": "X",
+      "tier": "tier_2b",
+      "rule": "Trust-tier classification manifest; updated only by integration steward."
+    },
+    {
+      "path": "scripts/check_tcb_boundaries.py",
+      "owner": "X",
+      "tier": "tier_2b",
+      "rule": "Mechanical TCB firewall; never relaxed by track PRs."
+    },
+    {
+      "path": "tcb/wrela-admit/src/challenge.rs",
+      "owner": "X",
+      "tier": "tier_0a_hashed",
+      "rule": "Shared challenge dispatch and mandatory theorem name lists; coordinate through X1/X2."
+    },
+    {
+      "path": "tcb/wrela-admit/src/main.rs",
+      "owner": "X",
+      "tier": "tier_0a_hashed",
+      "rule": "Shared admission binary CLI dispatch; coordinate through X1/X2."
+    },
+    {
+      "path": "runtime/wrela-serve-core/src/lib.rs",
+      "owner": "X",
+      "tier": "tier_1_hashed",
+      "rule": "Shared Tier 1 runner main loop and module exports; coordinate through X3/X4."
+    },
+    {
+      "path": "runtime/wrela-serve-core/src/main.rs",
+      "owner": "X",
+      "tier": "tier_1_hashed",
+      "rule": "Shared Tier 1 runner CLI dispatch; coordinate through X3/X4."
+    },
+    {
+      "path": "tooling/wrela-cli/src/main.rs",
+      "owner": "X",
+      "tier": "tier_2a",
+      "rule": "Public CLI subcommand dispatch; coordinate through X2/X3/X4."
+    },
+    {
+      "path": "tooling/wrela-cli/src/cli.rs",
+      "owner": "X",
+      "tier": "tier_2a",
+      "rule": "Public CLI help text and flag grammar; coordinate through X2/X3/X4."
+    },
+    {
+      "path": "verify.sh",
+      "owner": "X",
+      "tier": "tier_2b",
+      "rule": "Single owner for all 12 AU suite registrations (including Y gates) and pillar wiring."
+    },
+    {
+      "path": ".audit/architectural-unification/index.json",
+      "owner": "X",
+      "tier": "tier_2b",
+      "rule": "Shared gate ledger index aggregating per-package evidence fragment digests."
+    }
+  ],
+  "tracks": {
+    "00": {
+      "name": "Wave 0 — Lean Baseline & Track Unlock",
+      "category": "foundation",
+      "exclusive_write_surface": [
+        "scripts/au_complexity_ledger.py",
+        "scripts/au_baseline_inventory.py",
+        "scripts/au_build_g4_cas_fixture.py",
+        "scripts/au_dag_check.py",
+        "scripts/au_verify_f0.py",
+        "docs/unification/**",
+        ".audit/architectural-unification/au-00.json"
+      ],
+      "handed_interface": "Pinned G4 baseline, complexity ledger & ceilings, PX carryover reconciliation, minimal cross-track vectors, ownership locks, O3 DAG spec, G4 CAS fixture builder, and repository DAG gate."
+    },
+    "R": {
+      "name": "Refinement and Language Distillation",
+      "category": "foundation",
+      "exclusive_write_surface": [
+        "lean/core/WrelaCore/Refinement/**",
+        "lean/targets/WrelaTargets/Domains/Linearizability.lean",
+        "cas_seed/refinement/**",
+        "stdlib/**"
+      ],
+      "handed_interface": "Composition laws, typed observation and obligation interfaces, concurrent history & paired-run/distributional preservation, and distilled domain theories."
+    },
+    "T": {
+      "name": "Machine Neutrality and Bootstrap",
+      "category": "foundation",
+      "exclusive_write_surface": [
+        "lean/core/WrelaCore/TargetMachine.lean",
+        "lean/targets/WrelaTargets/Isa/**",
+        "cas_seed/stage2/**",
+        "cas_seed/targets/**"
+      ],
+      "handed_interface": "Neutral target interfaces, RV64/Wasm instance proofs, non-register witness, and explicit acyclic bootstrap provenance."
+    },
+    "E": {
+      "name": "Graph, Admission, and Store Evolution",
+      "category": "foundation",
+      "exclusive_write_surface": [
+        "tcb/wrela-admit/src/cas/**",
+        "tcb/wrela-admit/src/cas_write.rs",
+        "tcb/wrela-admit/src/evidence/**",
+        "tooling/wrela-policy/src/evidence_index/**"
+      ],
+      "handed_interface": "Canonical graph records, structural realization IDs, bounded closure validator, decomposed admission obligations, and journaled G4 store upgrade."
+    },
+    "A": {
+      "name": "Suppliers and Residual Trust",
+      "category": "foundation",
+      "exclusive_write_surface": [
+        "lean/core/WrelaCore/Assumptions/**",
+        "tooling/wrela-spec/src/assumptions/**",
+        "tooling/wrela-cli/src/explain/**",
+        "cas_seed/assumptions/**"
+      ],
+      "handed_interface": "Typed port obligation descriptors, assume-guarantee supplier discharge proofs, deterministic residual trust report, and activation policy inputs."
+    },
+    "I": {
+      "name": "Interaction Profiles",
+      "category": "foundation",
+      "exclusive_write_surface": [
+        "lean/targets/WrelaTargets/Domains/Interactions.lean",
+        "runtime/wrela-serve-core/src/profiles/**",
+        "runtime/wrela-serve-core/src/outbox.rs",
+        "tooling/wrela-sidecars/src/profiles/**",
+        "cas_seed/interactions/**"
+      ],
+      "handed_interface": "Closed profile registry (durable, supersedable, best-effort, expiring), Observe->Transition->Commit->Interact boundary, and isolated loopback receiver."
+    },
+    "H": {
+      "name": "Lifetime Refinement and Replacement",
+      "category": "foundation",
+      "exclusive_write_surface": [
+        "lean/targets/WrelaTargets/Domains/Handoff/**",
+        "runtime/wrela-serve-core/src/handoff/**",
+        "runtime/wrela-serve-core/src/checkpoint.rs",
+        "cas_seed/handoff/**"
+      ],
+      "handed_interface": "Directional Replaceable(A,B,boundary) judgment, cut descriptor, linear class-factorized transfer proofs, bounded cut validator, and fenced activation protocol."
+    },
+    "O": {
+      "name": "Continuing Population of Realizations",
+      "category": "research",
+      "exclusive_write_surface": [
+        "tooling/wrela-policy/src/search/**",
+        "tooling/wrela-policy/src/ranking/**",
+        "tooling/wrela-policy/src/distill/**",
+        "cas_seed/prooflib_distill/**"
+      ],
+      "handed_interface": "Producer job protocol, compatibility-aware Pareto/MAP-Elites ranking API, and O3 typed proof DAG wake/sleep distillation."
+    },
+    "S": {
+      "name": "Automatic Synthesis Program",
+      "category": "research",
+      "exclusive_write_surface": [
+        "scripts/au_synthesis_eval/**",
+        "cas_seed/synthesis/**"
+      ],
+      "handed_interface": "Blinded benchmark generator/splits (S1/S3 evaluator isolated from S2 author), noninteractive bounded two-target producer, and sealed scorecards."
+    },
+    "M": {
+      "name": "Production Mining",
+      "category": "research",
+      "exclusive_write_surface": [
+        "tooling/wrela-sidecars/src/mining/**",
+        "tooling/wrela-policy/src/mining/**",
+        "scripts/au_mining_soak/**"
+      ],
+      "handed_interface": "Host-enforced compute supervisor, privacy-scoped public profile sidecar, payback allocator, stop controller, private fleet lease client, and soak harness."
+    },
+    "L": {
+      "name": "Recursive Toolchain Improvement",
+      "category": "research",
+      "exclusive_write_surface": [
+        "tooling/wrela-policy/src/lineage/**",
+        "lean/targets/WrelaTargets/Domains/SwitchUtility.lean",
+        "cas_seed/recursion/**",
+        "scripts/au_recursion_eval/**"
+      ],
+      "handed_interface": "Replaceable toolchain contract map, optional AU-L2 finite switch utility theory, isolated meta-producer, tool mining subjects, generation manager, and consumer transfer."
+    },
+    "P": {
+      "name": "Permanent Research Experiments",
+      "category": "research",
+      "exclusive_write_surface": [
+        "scripts/au_experiments/p0_dashboard/**",
+        "scripts/au_experiments/p1_scaling/**",
+        "scripts/au_experiments/p2_knowledge/**",
+        "scripts/au_experiments/p3_self_search/**",
+        "scripts/au_experiments/p4_proof_cost/**",
+        "scripts/au_experiments/p5_replacement_cost/**",
+        "scripts/au_experiments/p6_mining_economics/**",
+        "scripts/au_experiments/p7_foundation_scale/**",
+        "scripts/au_experiments/p8_representation/**",
+        "scripts/au_experiments/p9_self_hosting/**"
+      ],
+      "handed_interface": "Reproducible costed experiment harnesses, longitudinal computational economics dashboard, controls, failures, and regressions strictly in Tier 2B."
+    },
+    "X": {
+      "name": "Foundation & Offline RSI Integration Gates",
+      "category": "integration",
+      "exclusive_write_surface": [
+        "verify.sh",
+        "docs/unification/handoff_f5.json",
+        ".audit/architectural-unification/index.json"
+      ],
+      "handed_interface": "Serialized shared cutovers (F1, F2, F3, F4, F5, R3), suite registration across all 12 AU suites, and clean foundation handoff."
+    },
+    "Y": {
+      "name": "Research Qualification & Combined Improvement Gates",
+      "category": "integration",
+      "exclusive_write_surface": [
+        "docs/unification/handoff_r4.json",
+        "scripts/au_qualification/**"
+      ],
+      "handed_interface": "Independent R1, R2, and R4 qualification reports and causal end-to-end improvement handoff (shared verify.sh registration coordinated through X)."
+    }
+  },
+  "suites": [
+    {
+      "suite": "au-refinement",
+      "contributing_tracks": ["R"],
+      "registration_owner": "X",
+      "release_scope": "foundation"
+    },
+    {
+      "suite": "au-targets",
+      "contributing_tracks": ["T"],
+      "registration_owner": "X",
+      "release_scope": "foundation"
+    },
+    {
+      "suite": "au-evidence",
+      "contributing_tracks": ["E"],
+      "registration_owner": "X",
+      "release_scope": "foundation"
+    },
+    {
+      "suite": "au-assumptions",
+      "contributing_tracks": ["A"],
+      "registration_owner": "X",
+      "release_scope": "foundation"
+    },
+    {
+      "suite": "au-interactions",
+      "contributing_tracks": ["I"],
+      "registration_owner": "X",
+      "release_scope": "foundation"
+    },
+    {
+      "suite": "au-handoff",
+      "contributing_tracks": ["H"],
+      "registration_owner": "X",
+      "release_scope": "foundation"
+    },
+    {
+      "suite": "au-search",
+      "contributing_tracks": ["O"],
+      "registration_owner": "X",
+      "release_scope": "research"
+    },
+    {
+      "suite": "au-synthesis",
+      "contributing_tracks": ["S"],
+      "registration_owner": "X",
+      "release_scope": "research"
+    },
+    {
+      "suite": "au-mining",
+      "contributing_tracks": ["M"],
+      "registration_owner": "X",
+      "release_scope": "research"
+    },
+    {
+      "suite": "au-recursion",
+      "contributing_tracks": ["L"],
+      "registration_owner": "X",
+      "release_scope": "research"
+    },
+    {
+      "suite": "au-experiments",
+      "contributing_tracks": ["P"],
+      "registration_owner": "X",
+      "release_scope": "research"
+    },
+    {
+      "suite": "au-integration",
+      "contributing_tracks": ["X", "Y"],
+      "registration_owner": "X",
+      "release_scope": "foundation_and_research"
+    }
+  ],
+  "package_owners": {
+    "AU-00": {
+      "track": "00",
+      "owner": "integration_steward",
+      "gate": "F0",
+      "suite": "au-integration",
+      "write_surface": ["scripts/au_*.py", "docs/unification/**", ".audit/architectural-unification/au-00.json"],
+      "sibling_lock": "Wave 0 solo baseline gate; read-only on Tier 0A, Tier 0B, Tier 1."
+    },
+    "AU-R1": {
+      "track": "R",
+      "owner": "refinement_core_owner",
+      "gate": null,
+      "suite": "au-refinement",
+      "write_surface": ["lean/core/WrelaCore/Refinement/Basic.lean", "lean/core/WrelaCore/Refinement/Composition.lean", "cas_seed/refinement/r1/**"],
+      "sibling_lock": "Owns base refinement calculus and composition."
+    },
+    "AU-R2": {
+      "track": "R",
+      "owner": "refinement_histories_owner",
+      "gate": null,
+      "suite": "au-refinement",
+      "write_surface": ["lean/core/WrelaCore/Refinement/Histories.lean", "lean/targets/WrelaTargets/Domains/Linearizability.lean", "cas_seed/refinement/r2/**"],
+      "sibling_lock": "R2 owns histories and concurrent linearizability; disjoint from R3."
+    },
+    "AU-R3": {
+      "track": "R",
+      "owner": "refinement_coupling_owner",
+      "gate": null,
+      "suite": "au-refinement",
+      "write_surface": ["lean/core/WrelaCore/Refinement/CoupledRuns.lean", "lean/core/WrelaCore/Refinement/Distributions.lean", "cas_seed/refinement/r3/**"],
+      "sibling_lock": "R3 owns paired-run and distributional coupling; disjoint from R2."
+    },
+    "AU-R4": {
+      "track": "R",
+      "owner": "refinement_distillation_owner",
+      "gate": null,
+      "suite": "au-refinement",
+      "write_surface": ["lean/targets/WrelaTargets/Domains/Theories/**", "stdlib/**", "cas_seed/refinement/r4/**"],
+      "sibling_lock": "Coordinates shared WrelaCore export edits through X1."
+    },
+    "AU-T1": {
+      "track": "T",
+      "owner": "targets_interface_owner",
+      "gate": null,
+      "suite": "au-targets",
+      "write_surface": ["lean/core/WrelaCore/TargetMachine/Interface.lean", "lean/targets/WrelaTargets/Isa/CombinationalStream.lean", "scripts/au_targets_dep_audit.py"],
+      "sibling_lock": "Owns target-neutral interface audit and non-register witness; no RV64 decoder move."
+    },
+    "AU-T2": {
+      "track": "T",
+      "owner": "targets_instances_owner",
+      "gate": null,
+      "suite": "au-targets",
+      "write_surface": ["lean/targets/WrelaTargets/Isa/WasmTarget.lean", "lean/core/WrelaCore/TargetMachine/Rv64Instance.lean", "cas_seed/targets/t2/**"],
+      "sibling_lock": "T2 owns application instances; disjoint from T3 bootstrap chain."
+    },
+    "AU-T3": {
+      "track": "T",
+      "owner": "targets_bootstrap_owner",
+      "gate": null,
+      "suite": "au-targets",
+      "write_surface": ["cas_seed/stage2/**", "scripts/au_bootstrap_chain.py"],
+      "sibling_lock": "T3 owns bootstrap chain and checker provenance; disjoint from T2."
+    },
+    "AU-E1": {
+      "track": "E",
+      "owner": "evidence_codec_owner",
+      "gate": null,
+      "suite": "au-evidence",
+      "write_surface": ["tcb/wrela-admit/src/evidence/records.rs", "tcb/wrela-admit/src/evidence/codec.rs", "docs/unification/vectors/evidence_e1/**"],
+      "sibling_lock": "Owns canonical graph records and structural realization IDs."
+    },
+    "AU-E2": {
+      "track": "E",
+      "owner": "evidence_traversal_owner",
+      "gate": null,
+      "suite": "au-evidence",
+      "write_surface": ["tcb/wrela-admit/src/evidence/closure.rs", "tooling/wrela-policy/src/evidence_index/**"],
+      "sibling_lock": "E2 owns bounded closure traversal & Tier 2A reverse index; disjoint from E3."
+    },
+    "AU-E3": {
+      "track": "E",
+      "owner": "evidence_obligations_owner",
+      "gate": null,
+      "suite": "au-evidence",
+      "write_surface": ["tcb/wrela-admit/src/evidence/obligations.rs", "cas_seed/evidence/e3/**"],
+      "sibling_lock": "E3 owns obligation builders & dual-derivation proofs; disjoint from E2."
+    },
+    "AU-E4": {
+      "track": "E",
+      "owner": "evidence_migration_owner",
+      "gate": null,
+      "suite": "au-evidence",
+      "write_surface": ["tooling/wrela-cli/src/migrate_store.rs", "tcb/wrela-admit/src/evidence/commit.rs", "cas_seed/evidence/e4/**"],
+      "sibling_lock": "Owns Tier 2A upgrade journal and Tier 0A verified commit."
+    },
+    "AU-A1": {
+      "track": "A",
+      "owner": "assumptions_schema_owner",
+      "gate": null,
+      "suite": "au-assumptions",
+      "write_surface": ["lean/core/WrelaCore/Assumptions/PortObligation.lean", "tooling/wrela-spec/src/assumptions/schema.rs", "cas_seed/assumptions/a1/**"],
+      "sibling_lock": "Owns canonical port obligation descriptors and projections."
+    },
+    "AU-A2": {
+      "track": "A",
+      "owner": "assumptions_discharge_owner",
+      "gate": null,
+      "suite": "au-assumptions",
+      "write_surface": ["lean/core/WrelaCore/Assumptions/Discharge.lean", "cas_seed/assumptions/a2/**"],
+      "sibling_lock": "Owns assume-guarantee supplier discharge proofs and residual computation."
+    },
+    "AU-A3": {
+      "track": "A",
+      "owner": "assumptions_explain_owner",
+      "gate": null,
+      "suite": "au-assumptions",
+      "write_surface": ["tooling/wrela-cli/src/explain/**", "tooling/wrela-policy/src/residual_policy.rs"],
+      "sibling_lock": "Owns wrela explain and residual policy inputs; X3 owns shared CLI/runner dispatch."
+    },
+    "AU-I1": {
+      "track": "I",
+      "owner": "interactions_laws_owner",
+      "gate": null,
+      "suite": "au-interactions",
+      "write_surface": ["lean/targets/WrelaTargets/Domains/Interactions.lean", "runtime/wrela-serve-core/src/profiles/registry.rs", "cas_seed/interactions/i1/**"],
+      "sibling_lock": "Owns closed profile registry and mixed-decision laws."
+    },
+    "AU-I2": {
+      "track": "I",
+      "owner": "interactions_durable_owner",
+      "gate": null,
+      "suite": "au-interactions",
+      "write_surface": ["runtime/wrela-serve-core/src/profiles/durable.rs", "cas_seed/interactions/i2/**"],
+      "sibling_lock": "I2 owns durable profile module; disjoint from I3 and I4."
+    },
+    "AU-I3": {
+      "track": "I",
+      "owner": "interactions_streams_owner",
+      "gate": null,
+      "suite": "au-interactions",
+      "write_surface": ["runtime/wrela-serve-core/src/profiles/supersedable.rs", "runtime/wrela-serve-core/src/profiles/best_effort.rs", "tooling/wrela-sidecars/src/profiles/streams.rs", "cas_seed/interactions/i3/**"],
+      "sibling_lock": "I3 owns supersedable & best-effort profile modules; disjoint from I2 and I4."
+    },
+    "AU-I4": {
+      "track": "I",
+      "owner": "interactions_expiring_owner",
+      "gate": null,
+      "suite": "au-interactions",
+      "write_surface": ["runtime/wrela-serve-core/src/profiles/expiring.rs", "tooling/wrela-sidecars/src/profiles/loopback_receiver.rs", "cas_seed/interactions/i4/**"],
+      "sibling_lock": "I4 owns expiring command profile & loopback receiver; disjoint from I2 and I3."
+    },
+    "AU-H1": {
+      "track": "H",
+      "owner": "handoff_judgment_owner",
+      "gate": null,
+      "suite": "au-handoff",
+      "write_surface": ["lean/targets/WrelaTargets/Domains/Handoff/Cut.lean", "runtime/wrela-serve-core/src/handoff/descriptor.rs", "cas_seed/handoff/h1/**"],
+      "sibling_lock": "Owns Replaceable judgment and cut descriptor."
+    },
+    "AU-H2": {
+      "track": "H",
+      "owner": "handoff_transfer_owner",
+      "gate": null,
+      "suite": "au-handoff",
+      "write_surface": ["lean/targets/WrelaTargets/Domains/Handoff/Transfer.lean", "cas_seed/handoff/h2/**"],
+      "sibling_lock": "H2 owns export/transfer/linear class proofs; disjoint from H3 mixed-history theorems."
+    },
+    "AU-H3": {
+      "track": "H",
+      "owner": "handoff_mixed_history_owner",
+      "gate": null,
+      "suite": "au-handoff",
+      "write_surface": ["lean/targets/WrelaTargets/Domains/Handoff/MixedHistory.lean", "cas_seed/handoff/h3/**"],
+      "sibling_lock": "H3 owns temporal/paired-run/distributional handoff theorems; disjoint from H2."
+    },
+    "AU-H4": {
+      "track": "H",
+      "owner": "handoff_cut_check_owner",
+      "gate": null,
+      "suite": "au-handoff",
+      "write_surface": ["tcb/wrela-admit/src/evidence/handoff.rs", "runtime/wrela-serve-core/src/handoff/cut_check.rs", "cas_seed/handoff/h4/**"],
+      "sibling_lock": "Owns flat bounded activation record and executable cut validator."
+    },
+    "AU-H5": {
+      "track": "H",
+      "owner": "handoff_fenced_activation_owner",
+      "gate": null,
+      "suite": "au-handoff",
+      "write_surface": ["runtime/wrela-serve-core/src/handoff/fenced_activation.rs", "cas_seed/handoff/h5/**"],
+      "sibling_lock": "Built in parallel with X2-X3; X4 owns shared dispatch cutover."
+    },
+    "AU-O1": {
+      "track": "O",
+      "owner": "search_protocol_owner",
+      "gate": null,
+      "suite": "au-search",
+      "write_surface": ["tooling/wrela-policy/src/search/**"],
+      "sibling_lock": "Owns bounded search/proposal protocol and experimental/verified storage split."
+    },
+    "AU-O2": {
+      "track": "O",
+      "owner": "search_ranking_owner",
+      "gate": null,
+      "suite": "au-search",
+      "write_surface": ["tooling/wrela-policy/src/ranking/**"],
+      "sibling_lock": "O2 owns eligibility & Pareto/MAP-Elites ranking; disjoint from O3."
+    },
+    "AU-O3": {
+      "track": "O",
+      "owner": "search_distill_owner",
+      "gate": null,
+      "suite": "au-search",
+      "write_surface": ["tooling/wrela-policy/src/distill/**", "cas_seed/prooflib_distill/**"],
+      "sibling_lock": "O3 owns prooflib DAG wake/sleep distillation; disjoint from O2."
+    },
+    "AU-M1": {
+      "track": "M",
+      "owner": "mining_supervisor_owner",
+      "gate": null,
+      "suite": "au-mining",
+      "write_surface": ["tooling/wrela-sidecars/src/mining/supervisor.rs", "tooling/wrela-policy/src/mining/policy.rs"],
+      "sibling_lock": "M1 owns host compute reservation & enforcement; disjoint from M2/M3/M4."
+    },
+    "AU-M2": {
+      "track": "M",
+      "owner": "mining_profiles_owner",
+      "gate": null,
+      "suite": "au-mining",
+      "write_surface": ["tooling/wrela-sidecars/src/mining/profile_observer.rs"],
+      "sibling_lock": "M2 owns privacy-scoped profile sidecar; distinct from policy engine & sealed evaluator."
+    },
+    "AU-M3": {
+      "track": "M",
+      "owner": "mining_allocator_owner",
+      "gate": null,
+      "suite": "au-mining",
+      "write_surface": ["tooling/wrela-policy/src/mining/allocator.rs", "tooling/wrela-sidecars/src/mining/stop_controller.rs"],
+      "sibling_lock": "M3 owns payback allocator & independent stop controller; disjoint from M1/M2/M4."
+    },
+    "AU-M4": {
+      "track": "M",
+      "owner": "mining_fleet_owner",
+      "gate": null,
+      "suite": "au-mining",
+      "write_surface": ["tooling/wrela-sidecars/src/mining/fleet.rs", "tooling/wrela-policy/src/mining/leases.rs"],
+      "sibling_lock": "M4 owns private fleet coordinator & lease client; disjoint from M1/M2/M3."
+    },
+    "AU-M5": {
+      "track": "M",
+      "owner": "mining_funnel_owner",
+      "gate": null,
+      "suite": "au-mining",
+      "write_surface": ["tooling/wrela-policy/src/mining/funnel.rs", "cas_seed/mining/m5/**"],
+      "sibling_lock": "Owns two-stage conventional mining funnel over O1/O2/X2."
+    },
+    "AU-M6": {
+      "track": "M",
+      "owner": "mining_integration_owner",
+      "gate": null,
+      "suite": "au-mining",
+      "write_surface": ["scripts/au_mining_soak/m6_harness/**"],
+      "sibling_lock": "M6 owns integrated workload harness; Y2 owns the qualifying 24-hour soak."
+    },
+    "AU-S1": {
+      "track": "S",
+      "owner": "independent_synthesis_evaluator",
+      "gate": null,
+      "suite": "au-synthesis",
+      "write_surface": ["scripts/au_synthesis_eval/s1_benchmark/**"],
+      "sibling_lock": "Evaluator wall: S1/S3 evaluator MUST NOT author S2 producer."
+    },
+    "AU-S2": {
+      "track": "S",
+      "owner": "synthesis_producer_author",
+      "gate": null,
+      "suite": "au-synthesis",
+      "write_surface": ["cas_seed/synthesis/s2_producer/**"],
+      "sibling_lock": "Producer wall: zero access to S1/S3 sealed holdout panels or reference scorer."
+    },
+    "AU-S3": {
+      "track": "S",
+      "owner": "independent_synthesis_evaluator",
+      "gate": null,
+      "suite": "au-synthesis",
+      "write_surface": ["scripts/au_synthesis_eval/s3_scorecard/**"],
+      "sibling_lock": "Evaluator wall: same independent owner as S1, isolated from S2."
+    },
+    "AU-L1": {
+      "track": "L",
+      "owner": "recursion_contracts_owner",
+      "gate": null,
+      "suite": "au-recursion",
+      "write_surface": ["tooling/wrela-policy/src/lineage/contracts.rs", "docs/unification/toolchain_contracts_l1.json"],
+      "sibling_lock": "Owns replaceable toolchain inventory and generation schema."
+    },
+    "AU-L2": {
+      "track": "L",
+      "owner": "recursion_utility_theory_owner",
+      "gate": null,
+      "suite": "au-recursion",
+      "write_surface": ["lean/targets/WrelaTargets/Domains/SwitchUtility.lean", "cas_seed/recursion/l2_utility/**"],
+      "sibling_lock": "Optional research endpoint; zero release dependency; disjoint from L3/L4."
+    },
+    "AU-L3": {
+      "track": "L",
+      "owner": "recursion_meta_producer_owner",
+      "gate": null,
+      "suite": "au-recursion",
+      "write_surface": ["cas_seed/recursion/l3_meta_producer/**"],
+      "sibling_lock": "L3 owns meta-search producer; P3 owns independent comparisons."
+    },
+    "AU-L4": {
+      "track": "L",
+      "owner": "recursion_tool_subjects_owner",
+      "gate": null,
+      "suite": "au-recursion",
+      "write_surface": ["cas_seed/recursion/l4_tool_subjects/**"],
+      "sibling_lock": "L4 owns tool mining subjects separate from live bootstrap dispatch."
+    },
+    "AU-L5": {
+      "track": "L",
+      "owner": "recursion_generation_manager_owner",
+      "gate": null,
+      "suite": "au-recursion",
+      "write_surface": ["tooling/wrela-policy/src/lineage/manager.rs", "cas_seed/recursion/l5_generations/**"],
+      "sibling_lock": "Owns M0->M1->M2 job-boundary generation manager; X5 owns offline economic qualification."
+    },
+    "AU-L6": {
+      "track": "L",
+      "owner": "independent_transfer_evaluator",
+      "gate": null,
+      "suite": "au-recursion",
+      "write_surface": ["tooling/wrela-policy/src/lineage/impact.rs", "scripts/au_recursion_eval/l6_transfer/**"],
+      "sibling_lock": "Independent evaluator owns transfer panel disjoint from X5 and Y4 panels."
+    },
+    "AU-P0": {
+      "track": "P",
+      "owner": "independent_measurement_team",
+      "gate": null,
+      "suite": "au-experiments",
+      "write_surface": ["scripts/au_experiments/p0_dashboard/**"],
+      "sibling_lock": "P0 owns longitudinal dashboard aggregation only; consumes immutable fragments."
+    },
+    "AU-P1": {
+      "track": "P",
+      "owner": "exp1_synthesis_scaling_lab",
+      "gate": null,
+      "suite": "au-experiments",
+      "write_surface": ["scripts/au_experiments/p1_scaling/**"],
+      "sibling_lock": "Isolated Tier 2B experiment directory; read-only vectors only."
+    },
+    "AU-P2": {
+      "track": "P",
+      "owner": "exp2_knowledge_compounding_lab",
+      "gate": null,
+      "suite": "au-experiments",
+      "write_surface": ["scripts/au_experiments/p2_knowledge/**"],
+      "sibling_lock": "Isolated Tier 2B experiment directory; read-only vectors only."
+    },
+    "AU-P3": {
+      "track": "P",
+      "owner": "exp3_self_search_lab",
+      "gate": null,
+      "suite": "au-experiments",
+      "write_surface": ["scripts/au_experiments/p3_self_search/**"],
+      "sibling_lock": "P3 owns matched-continuation comparisons; L3 owns meta-producer."
+    },
+    "AU-P4": {
+      "track": "P",
+      "owner": "exp4_proof_economics_lab",
+      "gate": null,
+      "suite": "au-experiments",
+      "write_surface": ["scripts/au_experiments/p4_proof_cost/**"],
+      "sibling_lock": "Isolated Tier 2B experiment directory."
+    },
+    "AU-P5": {
+      "track": "P",
+      "owner": "exp5_interruption_lab",
+      "gate": null,
+      "suite": "au-experiments",
+      "write_surface": ["scripts/au_experiments/p5_replacement_cost/**"],
+      "sibling_lock": "Isolated Tier 2B experiment directory."
+    },
+    "AU-P6": {
+      "track": "P",
+      "owner": "exp6_mining_economics_lab",
+      "gate": null,
+      "suite": "au-experiments",
+      "write_surface": ["scripts/au_experiments/p6_mining_economics/**"],
+      "sibling_lock": "Isolated Tier 2B experiment directory; not the production scheduler."
+    },
+    "AU-P7": {
+      "track": "P",
+      "owner": "exp7_foundation_scale_lab",
+      "gate": null,
+      "suite": "au-experiments",
+      "write_surface": ["scripts/au_experiments/p7_foundation_scale/**"],
+      "sibling_lock": "Isolated Tier 2B graph stress & invalidation oracle directory."
+    },
+    "AU-P8": {
+      "track": "P",
+      "owner": "exp8_representation_lab",
+      "gate": null,
+      "suite": "au-experiments",
+      "write_surface": ["scripts/au_experiments/p8_representation/**"],
+      "sibling_lock": "P8 owns representation experiments; disjoint from P9."
+    },
+    "AU-P9": {
+      "track": "P",
+      "owner": "exp9_self_hosting_lab",
+      "gate": null,
+      "suite": "au-experiments",
+      "write_surface": ["scripts/au_experiments/p9_self_hosting/**"],
+      "sibling_lock": "P9 owns bounded expression simplifier & seed generator; disjoint from P8."
+    },
+    "AU-X1": {
+      "track": "X",
+      "owner": "integration_steward",
+      "gate": "F1",
+      "suite": "au-integration",
+      "write_surface": ["lean/core/WrelaCore.lean", "tcb/wrela-admit/src/challenge.rs", "verify.sh", ".audit/architectural-unification/au-x1.json"],
+      "sibling_lock": "F1 shared cutover with R/T."
+    },
+    "AU-X2": {
+      "track": "X",
+      "owner": "integration_steward",
+      "gate": "F2",
+      "suite": "au-integration",
+      "write_surface": ["tcb/wrela-admit/src/main.rs", "tooling/wrela-cli/src/main.rs", "verify.sh", ".audit/architectural-unification/au-x2.json"],
+      "sibling_lock": "F2 shared cutover with E; owns offline export and direct proposal interface independently of O1."
+    },
+    "AU-X3": {
+      "track": "X",
+      "owner": "integration_steward",
+      "gate": "F3",
+      "suite": "au-integration",
+      "write_surface": ["runtime/wrela-serve-core/src/lib.rs", "tooling/wrela-cli/src/cli.rs", "verify.sh", ".audit/architectural-unification/au-x3.json"],
+      "sibling_lock": "F3 shared cutover with A/I."
+    },
+    "AU-X4": {
+      "track": "X",
+      "owner": "integration_steward",
+      "gate": "F4",
+      "suite": "au-integration",
+      "write_surface": ["runtime/wrela-serve-core/src/lib.rs", "runtime/wrela-serve-core/src/main.rs", "verify.sh", ".audit/architectural-unification/au-x4.json"],
+      "sibling_lock": "F4 shared cutover with H (wires F3 + H5)."
+    },
+    "AU-X5": {
+      "track": "X",
+      "owner": "independent_continuation_evaluator",
+      "gate": "R3",
+      "suite": "au-integration",
+      "write_surface": ["scripts/au_qualification/r3_offline_rsi/**", ".audit/architectural-unification/au-x5.json"],
+      "sibling_lock": "R3 offline RSI gate; disjoint fresh panel from L6 and Y4; X owns verify.sh registration."
+    },
+    "AU-X6": {
+      "track": "X",
+      "owner": "integration_steward",
+      "gate": "F5",
+      "suite": "au-integration",
+      "write_surface": ["docs/unification/handoff_f5.json", "verify.sh", ".audit/architectural-unification/au-x6.json"],
+      "sibling_lock": "F5 Foundation handoff with independent extension author; zero research dependencies."
+    },
+    "AU-Y1": {
+      "track": "Y",
+      "owner": "synthesis_evaluation_steward",
+      "gate": "R1",
+      "suite": "au-integration",
+      "write_surface": ["scripts/au_qualification/r1_synthesis/**", ".audit/architectural-unification/au-y1.json"],
+      "sibling_lock": "R1 synthesis & knowledge gate; independent of R2 and R3; X owns verify.sh registration."
+    },
+    "AU-Y2": {
+      "track": "Y",
+      "owner": "production_evaluation_steward",
+      "gate": "R2",
+      "suite": "au-integration",
+      "write_surface": ["scripts/au_qualification/r2_mining_soak/**", ".audit/architectural-unification/au-y2.json"],
+      "sibling_lock": "R2 live production mining soak; independent of R1 and R3; X owns verify.sh registration."
+    },
+    "AU-Y4": {
+      "track": "Y",
+      "owner": "improvement_release_steward",
+      "gate": "R4",
+      "suite": "au-integration",
+      "write_surface": ["docs/unification/handoff_r4.json", "scripts/au_qualification/r4_combined/**", ".audit/architectural-unification/au-y4.json"],
+      "sibling_lock": "R4 combined causal improvement handoff joining F5 + R1 + R2 + R3 + L4 + P0 + P9; fresh panel disjoint from L6 and X5."
+    }
+  },
+  "evidence_fragment_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Wrela Architectural Unification Per-Package Evidence Fragment",
+    "path_pattern": ".audit/architectural-unification/au-<lowercase-id>.json",
+    "type": "object",
+    "required": [
+      "schema_version",
+      "package_id",
+      "gate",
+      "track",
+      "owner",
+      "status",
+      "base_sha",
+      "candidate_sha",
+      "branch",
+      "timestamp_utc",
+      "depends_on",
+      "blocked_by",
+      "changed_files",
+      "public_interfaces",
+      "vector_digests",
+      "positive_fixtures",
+      "negative_fixtures",
+      "commands",
+      "proof_scope",
+      "complexity_delta",
+      "resource_samples",
+      "unresolved_assumptions",
+      "host_context"
+    ],
+    "properties": {
+      "schema_version": { "const": "wrela.au.evidence_fragment.v1" },
+      "package_id": { "type": "string", "pattern": "^AU-[A-Z0-9]+$" },
+      "gate": { "type": ["string", "null"] },
+      "track": { "type": "string" },
+      "owner": { "type": "string" },
+      "status": { "enum": ["passed", "failed", "blocked"] },
+      "base_sha": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+      "candidate_sha": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+      "branch": { "type": "string" },
+      "timestamp_utc": { "type": "string" },
+      "depends_on": { "type": "array", "items": { "type": "string" } },
+      "blocked_by": { "type": "array", "items": { "type": "string" } },
+      "changed_files": { "type": "array", "items": { "type": "string" } },
+      "public_interfaces": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["name", "path", "sha256"],
+          "properties": {
+            "name": { "type": "string" },
+            "path": { "type": "string" },
+            "sha256": { "type": "string" }
+          }
+        }
+      },
+      "vector_digests": {
+        "type": "object",
+        "additionalProperties": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      },
+      "positive_fixtures": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["id", "command", "expected", "observed", "passed"],
+          "properties": {
+            "id": { "type": "string" },
+            "command": { "type": "string" },
+            "expected": { "type": "string" },
+            "observed": { "type": "string" },
+            "passed": { "type": "boolean" }
+          }
+        }
+      },
+      "negative_fixtures": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "expected_first_rejection_boundary",
+            "observed_first_rejection_boundary",
+            "rejected",
+            "diagnostic"
+          ],
+          "properties": {
+            "id": { "type": "string" },
+            "expected_first_rejection_boundary": { "type": "string" },
+            "observed_first_rejection_boundary": { "type": "string" },
+            "rejected": { "type": "boolean" },
+            "diagnostic": { "type": "string" }
+          }
+        }
+      },
+      "commands": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["command", "exit_code", "wall_seconds"],
+          "properties": {
+            "command": { "type": "string" },
+            "exit_code": { "type": "integer" },
+            "wall_seconds": { "type": "number" },
+            "peak_rss_mib": { "type": ["number", "null"] }
+          }
+        }
+      },
+      "proof_scope": {
+        "type": "object",
+        "required": ["core_kernel_id", "runtime_id", "core_kernel_id_unchanged", "runtime_id_unchanged", "axioms_allowed", "notes"],
+        "properties": {
+          "core_kernel_id": { "type": "string" },
+          "runtime_id": { "type": "string" },
+          "core_kernel_id_unchanged": { "type": "boolean" },
+          "runtime_id_unchanged": { "type": "boolean" },
+          "axioms_allowed": { "type": "array", "items": { "type": "string" } },
+          "notes": { "type": "string" }
+        }
+      },
+      "complexity_delta": {
+        "type": "object",
+        "required": ["tier_0a_rust_non_test_delta", "tier_0a_lean_defs_delta", "tier_0b_lean_defs_delta", "tier_1_rust_non_test_delta", "within_budget"],
+        "properties": {
+          "tier_0a_rust_non_test_delta": { "type": "integer" },
+          "tier_0a_lean_defs_delta": { "type": "integer" },
+          "tier_0b_lean_defs_delta": { "type": "integer" },
+          "tier_1_rust_non_test_delta": { "type": "integer" },
+          "within_budget": { "type": "boolean" }
+        }
+      },
+      "resource_samples": { "type": "array", "items": { "type": "object" } },
+      "unresolved_assumptions": { "type": "array", "items": { "type": "string" } },
+      "host_context": {
+        "type": "object",
+        "required": ["vm_class", "vcpus", "ram_gib", "os", "lean_toolchain", "cache_state"],
+        "properties": {
+          "vm_class": { "type": "string" },
+          "vcpus": { "type": "integer" },
+          "ram_gib": { "type": "number" },
+          "os": { "type": "string" },
+          "lean_toolchain": { "type": "string" },
+          "cache_state": { "type": "string" }
+        }
+      }
+    }
+  }
+}

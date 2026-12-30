@@ -1,0 +1,288 @@
+{
+  "schema_version": "wrela.au.minimal_vectors.v1",
+  "baseline_gate": "G4",
+  "pinned_g4_commit": "762bef7",
+  "pinned_identities": {
+    "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09"
+  },
+  "scope_note": "Minimal cross-track deterministic vectors for Gate F0. Covers G4-executable subsets with live independent reference oracles and explicitly marks unsupported future cases as future obligations for owning tracks (AU-R1, AU-A1, AU-I1, AU-H1).",
+  "producer_independence_vectors": [
+    {
+      "id": "vec_direct_submit_rv64_min_u64_no_miner",
+      "status": "g4_live_covered",
+      "description": "Direct submission of RV64IM bytes + Lean proof without WrelaIR, miner, RSI, policy queue, or Hub.",
+      "inputs": {
+        "spec": "cas_seed/canonical/min_u64/spec.wrela",
+        "binary": "cas_seed/canonical/min_u64/prog.bin",
+        "cost_file": "cas_seed/canonical/min_u64/cost.txt",
+        "solution_lean": "cas_seed/canonical/min_u64/Solution.lean",
+        "target": "rv64im"
+      },
+      "expected": {
+        "admitted": true,
+        "kernels_ok": 6,
+        "kernels_total": 6,
+        "sandboxed": true,
+        "miner_required": false,
+        "hub_required": false,
+        "wrela_ir_required": false
+      },
+      "reference_oracle": {
+        "oracle_id": "oracle_min_u64",
+        "formula": "min(a, b) over U64",
+        "cases": [
+          { "a": 0, "b": 0, "expected_result": 0 },
+          { "a": 7, "b": 3, "expected_result": 3 },
+          { "a": 3, "b": 7, "expected_result": 3 },
+          { "a": 18446744073709551615, "b": 42, "expected_result": 42 }
+        ]
+      }
+    },
+    {
+      "id": "vec_direct_submit_wasm_add_u64_no_miner",
+      "status": "g4_live_covered",
+      "description": "Direct submission of raw wasm_int module bytes + Lean proof without WrelaIR, miner, RSI, or Hub.",
+      "inputs": {
+        "spec": "cas_seed/targets/wasm/smoke/smoke_add_u64.wrela",
+        "binary": "cas_seed/targets/wasm/smoke/smoke_add_u64.wasm",
+        "cost": "0,11,0,3,0,2,0,0",
+        "challenge_lean": "cas_seed/targets/wasm/smoke/smoke_add_u64_challenge.lean",
+        "solution_lean": "cas_seed/targets/wasm/smoke/smoke_add_u64_solution.lean",
+        "target": "wasm_int"
+      },
+      "expected": {
+        "admitted": true,
+        "kernels_ok": 6,
+        "kernels_total": 6,
+        "sandboxed": true,
+        "target_cone_modules": ["WrelaTargets.Isa.Wasm", "WrelaTargets.Isa.WasmTarget"],
+        "miner_required": false,
+        "hub_required": false
+      },
+      "reference_oracle": {
+        "oracle_id": "oracle_add_u64",
+        "formula": "a + b where a <= U64_MAX - b",
+        "cases": [
+          { "a": 0, "b": 0, "expected_result": 0 },
+          { "a": 7, "b": 35, "expected_result": 42 },
+          { "a": 1000000, "b": 234567, "expected_result": 1234567 }
+        ]
+      }
+    },
+    {
+      "id": "vec_direct_submit_tampered_binary_rejected",
+      "status": "g4_live_covered",
+      "description": "Altering 1 byte of prog.bin while submitting the original Solution.lean MUST fail closed with zero .cas/ writes.",
+      "inputs": {
+        "spec": "cas_seed/canonical/min_u64/spec.wrela",
+        "binary_mutation": "flip_bit_0_of_cas_seed/canonical/min_u64/prog.bin",
+        "solution_lean": "cas_seed/canonical/min_u64/Solution.lean"
+      },
+      "expected": {
+        "admitted": false,
+        "first_rejection_boundary": "admission",
+        "cas_writes": 0
+      }
+    }
+  ],
+  "public_vs_private_state_projections": [
+    {
+      "id": "vec_secret_auction_projection",
+      "status": "g4_live_covered",
+      "spec_path": "specs/machines/secret_auction.wrela",
+      "behavior_id": "4cda75fc264f0e41c46cc0730749318a66f40385eb17bc635ef2b3f781b12da9",
+      "public_durable_fields": ["status", "winner_id", "clearing_price", "bid_count"],
+      "private_secret_fields": ["bid0", "bid1", "bid2", "bid3"],
+      "authorized_releases": [
+        { "name": "winner_on_close", "handler": "close", "condition": "old(status) == 1", "revealed": "next(winner_id)" },
+        { "name": "price_on_close", "handler": "close", "condition": "old(status) == 1", "revealed": "next(clearing_price)" }
+      ],
+      "isolation_invariants": [
+        "Secret state words live strictly in 0600 isolated <state_file>.secret (SECRET_STATE_BASE).",
+        "Public checkpoint JSON, TCP replies, --out-log, telemetry, and sidecar frames MUST contain 0 secret canary bytes.",
+        "Losing bids (e.g. bid0=100 when bid1=250 wins) remain hidden even after close()."
+      ],
+      "reference_oracle_trace": [
+        { "step": 1, "handler": "open", "args": [], "expected_ok": true, "expected_reply": 1, "expected_public_state": { "status": 1, "winner_id": 0, "clearing_price": 0, "bid_count": 0 }, "secret_released": false },
+        { "step": 2, "handler": "submit_bid", "args": [0, 100], "expected_ok": true, "expected_reply": 1, "expected_public_state": { "status": 1, "winner_id": 0, "clearing_price": 0, "bid_count": 1 }, "secret_released": false },
+        { "step": 3, "handler": "submit_bid", "args": [1, 250], "expected_ok": true, "expected_reply": 2, "expected_public_state": { "status": 1, "winner_id": 0, "clearing_price": 0, "bid_count": 2 }, "secret_released": false },
+        { "step": 4, "handler": "close", "args": [], "expected_ok": true, "expected_reply": 1, "expected_public_state": { "status": 2, "winner_id": 1, "clearing_price": 250, "bid_count": 2 }, "secret_released": true, "released_values": { "winner_id": 1, "clearing_price": 250 }, "still_hidden": ["bid0=100", "bid2=0", "bid3=0"] },
+        { "step": 5, "handler": "reveal_winner", "args": [], "expected_ok": true, "expected_reply": 1, "expected_public_state": { "status": 2, "winner_id": 1, "clearing_price": 250, "bid_count": 2 }, "secret_released": false }
+      ],
+      "future_extension_obligations": [
+        { "owner": "AU-H3", "obligation": "Reject a secret-conditioned live replacement selector across mixed auction histories even if each candidate binary is safe alone." }
+      ]
+    }
+  ],
+  "behavior_vs_deployment_edit_rules": [
+    {
+      "id": "edit_rule_1_comment_and_whitespace",
+      "status": "g4_live_covered",
+      "category": "formatting_only",
+      "base_spec": "cas_seed/canonical/min_u64/spec.wrela",
+      "mutation": "prepend_comment_and_extra_blank_lines",
+      "expected_behavior_id_equal": true,
+      "expected_deploy_id_equal": true,
+      "rule": "Comments and whitespace outside string literals are stripped by lexCanon and change neither BehaviorId nor DeployId."
+    },
+    {
+      "id": "edit_rule_2_target_and_mem_deployment_only",
+      "status": "g4_live_covered",
+      "category": "deployment_only",
+      "spec_a": "cas_seed/targets/wasm/smoke/smoke_add_u64.wrela",
+      "spec_b": "cas_seed/targets/wasm/smoke/smoke_add_u64_rv64.wrela",
+      "expected_behavior_id_equal": true,
+      "expected_deploy_id_equal": false,
+      "rule": "Changing deploy target (wasm_int <-> rv64im) and max_mem_bytes preserves BehaviorId bit-for-bit while producing a distinct DeployId."
+    },
+    {
+      "id": "edit_rule_3_step_budget_deployment_only",
+      "status": "g4_live_covered",
+      "category": "deployment_only",
+      "base_spec": "cas_seed/canonical/min_u64/spec.wrela",
+      "mutation": "replace '0*n^2 + 64;' with '0*n^2 + 48;'",
+      "expected_behavior_id_equal": true,
+      "expected_deploy_id_equal": false,
+      "rule": "Tightening numeric step budget changes DeployId only; BehaviorId stays identical. (F2 AU-E3 adds functional refinement reuse when existing proved bound <= new budget, and insufficient-evidence reporting when below proved bound.)"
+    },
+    {
+      "id": "edit_rule_4_tie_policy_behavior_changing",
+      "status": "g4_live_covered",
+      "category": "behavior_changing",
+      "base_spec": "cas_seed/canonical/min_u64/spec.wrela",
+      "mutation": "replace 'tie smallest;' with 'tie any;'",
+      "expected_behavior_id_equal": false,
+      "expected_deploy_id_equal": false,
+      "rule": "Changing observable tie-breaking policy (smallest -> any) alters behavioral semantics and MUST produce both a new BehaviorId and a new DeployId."
+    },
+    {
+      "id": "edit_rule_5_domain_or_ensure_behavior_changing",
+      "status": "g4_live_covered",
+      "category": "behavior_changing",
+      "base_spec": "cas_seed/canonical/min_u64/spec.wrela",
+      "mutation": "replace 'dom true;' with 'dom (a <= 1000);'",
+      "expected_behavior_id_equal": false,
+      "expected_deploy_id_equal": false,
+      "rule": "Changing declared input domain or postcondition alters behavioral semantics and MUST produce a new BehaviorId and DeployId."
+    }
+  ],
+  "failure_categories_and_rejection_boundaries": [
+    {
+      "id": "fail_source_vacuous_spec",
+      "status": "g4_live_covered",
+      "category": "source_vacuity",
+      "expected_first_rejection_boundary": "source",
+      "fixture": "cas_seed/cheats/vacuous_spec.wrela",
+      "command_kind": "wrela check-spec",
+      "expected_diagnostic_tokens": ["dead", "contradictory", "unsatisfiable", "vacuous"]
+    },
+    {
+      "id": "fail_source_zero_budget",
+      "status": "g4_live_covered",
+      "category": "source_invalid_deploy_budget",
+      "expected_first_rejection_boundary": "source",
+      "fixture": "cas_seed/cheats/zero_budget.wrela",
+      "command_kind": "wrela check-spec",
+      "expected_diagnostic_tokens": ["budget", "at least 1", "zero", "invalid"]
+    },
+    {
+      "id": "fail_source_canonical_float_literal",
+      "status": "g4_live_covered",
+      "category": "source_forbidden_float",
+      "expected_first_rejection_boundary": "source",
+      "inline_canonical_source": "canonical\npure bad_float(a : U64) -> U64 {\n  dom true;\n  accept iff true;\n  ensure (result == 3.14);\n  tie smallest;\n}\n",
+      "command_kind": "wrela-admit verify-canonical",
+      "expected_diagnostic_tokens": ["float", "invalid", "literal", "unexpected", "parse", "lex"]
+    },
+    {
+      "id": "fail_admission_tampered_binary",
+      "status": "g4_live_covered",
+      "category": "admission_binary_proof_mismatch",
+      "expected_first_rejection_boundary": "admission",
+      "fixture": "cas_seed/canonical/min_u64/prog.bin (1-byte flip)",
+      "command_kind": "wrela admit",
+      "expected_diagnostic_tokens": ["reject", "fail", "mismatch", "error", "kernel"]
+    },
+    {
+      "id": "fail_admission_refuted_spec",
+      "status": "g4_live_covered",
+      "category": "admission_mathematically_impossible",
+      "expected_first_rejection_boundary": "admission",
+      "fixture": "specs/algorithms/rle_impossible_1024_512.wrela",
+      "command_kind": "wrela admit",
+      "expected_diagnostic_tokens": ["refut", "reject", "fail", "error", "mismatch"]
+    },
+    {
+      "id": "fail_installation_unauthorized_official_stdlib",
+      "status": "g4_live_covered",
+      "category": "installation_unauthorized_namespace",
+      "expected_first_rejection_boundary": "installation",
+      "fixture": "stdlib/ without --official-policy",
+      "command_kind": "wrela stdlib install",
+      "expected_diagnostic_tokens": ["UnauthorizedNamespace", "official-policy", "policy", "unauthorized"]
+    },
+    {
+      "id": "fail_installation_corrupt_cas_object",
+      "status": "g4_live_covered",
+      "category": "installation_corrupt_object_digest",
+      "expected_first_rejection_boundary": "installation",
+      "fixture": "truncated .cas/objects/<sha256> during interrupted restore",
+      "command_kind": "wrela gc / wrela inspect",
+      "expected_diagnostic_tokens": ["corrupt", "digest", "mismatch", "CorruptObject"]
+    },
+    {
+      "id": "fail_activation_unsupported_simd_mandatory",
+      "status": "g4_live_covered",
+      "category": "activation_host_feature_missing",
+      "expected_first_rejection_boundary": "activation",
+      "fixture": "wrela select --target wasm_simd128 --no-simd128",
+      "command_kind": "wrela select",
+      "expected_diagnostic_tokens": ["simd128", "incompatible", "reject", "no compatible", "not found"]
+    },
+    {
+      "id": "fail_interaction_capability_denied",
+      "status": "g4_live_covered",
+      "category": "interaction_capability_violation",
+      "expected_first_rejection_boundary": "interaction",
+      "fixture": "runtime/wrela-serve-core/tests/serve_core_tests.rs::serve_core_standalone_binary_tcp_and_capability_denial_work_end_to_end",
+      "command_kind": "wrela-serve-core",
+      "expected_diagnostic_tokens": ["CapabilityDenied", "allowed_effects"]
+    },
+    {
+      "id": "fail_recovery_missing_head_orphan_receipt",
+      "status": "g4_live_covered",
+      "category": "recovery_missing_head_guard",
+      "expected_first_rejection_boundary": "recovery",
+      "fixture": "deleted .cas/heads/candidates/<bid> with live receipt",
+      "command_kind": "wrela gc",
+      "expected_diagnostic_tokens": ["RecoveryRequired", "recovery", "missing", "orphan"]
+    }
+  ],
+  "future_obligations": [
+    {
+      "id": "fut_r1_unified_contract_refinement_and_r2_concurrent_histories",
+      "owner": "AU-R1 / AU-R2 / AU-R3",
+      "status": "future_obligation",
+      "description": "Three-step composed refinement proofs with observation-map composition, bounded concurrent register linearizability histories (overlapping clients + contended key), and paired-run/two-draw conditional probability laws."
+    },
+    {
+      "id": "fut_a1_port_obligations_and_supplier_discharge",
+      "owner": "AU-A1 / AU-A2 / AU-A3",
+      "status": "future_obligation",
+      "description": "Content-addressed port obligation descriptors (buyer auth, storage flush, receiver dedup, tick advancement), non-circular assume-guarantee supplier chains, and wrela explain --receipt --json."
+    },
+    {
+      "id": "fut_i1_four_profile_mixed_interactions",
+      "owner": "AU-I1 / AU-I2 / AU-I3 / AU-I4",
+      "status": "future_obligation",
+      "description": "Single bounded service mixing durable receipts, supersedable public frames, best-effort public samples with explicit drops, and expiring leased commands validated at an isolated loopback receiver."
+    },
+    {
+      "id": "fut_h1_replaceable_cuts_and_fenced_activation",
+      "owner": "AU-H1 / AU-H2 / AU-H3 / AU-H4 / AU-H5",
+      "status": "future_obligation",
+      "description": "Directional Replaceable(A,B,boundary) theorems, linear N+N seats export/import factorization across 12 ordered pairs, code-only zero-copy swap across 100x state sizes, secret-conditioned switch refusal, correlated lottery remainder preservation, and bounded incremental catch-up."
+    }
+  ]
+}

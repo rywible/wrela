@@ -1,0 +1,224 @@
+{
+  "schema_version": "wrela.au.g4_cas_fixture_manifest.v1",
+  "release_gate": "G4",
+  "builder_script": "scripts/au_build_g4_cas_fixture.py",
+  "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+  "records": {
+    "spec_stdlib": {
+      "receipt_id": "d3ba7d884be69bbf4f44e331381503996cbed217d9b5499c770e9a40822c4e7a",
+      "package_count": 6,
+      "resolved_closure_count": 3,
+      "closure_semantic_digest": "0b36d82f1a38efce00e8c6b964ff1a0dee4a10d8f5e8c37dd265a87606b5dfcb"
+    },
+    "prooflib_wrelair": {
+      "receipt_id": "7a60551ce54ba9af3ea17eb56c0b53b94df1425d952c355be7fdf407bd897e03",
+      "install_record_digest": "ea3be82c838d9bc27809b4e7161e4ab05d4dec82699c894d7339c301f3272a49",
+      "module": "WrelaIR",
+      "kernels": "6/6",
+      "sandboxed": true
+    },
+    "rv64_min_u64": {
+      "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+      "deploy_id": "5fde39ac7576bf3ba4bbf59616a2ff68e05a75d2c28fb9a404ffecfcd4949551",
+      "receipt_id": "11ff3347247e2353ba0f6917f54982685639f5921680696232b979037c92512d",
+      "artifact_sha256": "9400371067e642852edc41dd375c7d70058fea5fefc2136148532ff3c0045491",
+      "isa_profile": "rv64im"
+    },
+    "rv64_seats_bitset": {
+      "behavior_id": "cd40097a2c7c90cb39940def93e0a2936b4bf1eb3fa35e15945b57265ceb3979",
+      "deploy_id": "03c137f7be8b159bc05e15bdfb180655f9abecaecd3bcdce8e34dc99627d2c9f",
+      "receipt_id": "16933c4e290aa4b0993393328007e136e111be535071ffc6c1117c640b238e11",
+      "artifact_sha256": "62ad8689b4f5c8777e962f0a4eb3f35ad35d71b2f25d9be52bd052c30e1ab549",
+      "isa_profile": "rv64im"
+    },
+    "dual_target_add_u64": {
+      "shared_behavior_id": "0e60593575629b9332c97ef29154957c3f9064505ebc05348020244a68201df0",
+      "wasm_int": {
+        "deploy_id": "dc720e5c98bdc8d9ea45fc3e613b1d6044f7a55a532f7e4f4551cb596b8b4a15",
+        "receipt_id": "6d84bb057d1e1ff550b0ea492d11a0fb65e85e5542a746a60643716020103821",
+        "artifact_sha256": "fe776c12725eac8e9b328d09f5bb9036319e84766e743c8cf0be25d357a81e18",
+        "target_cone_id": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215",
+        "target_modules": [
+          "WrelaTargets.Isa.Wasm",
+          "WrelaTargets.Isa.WasmTarget"
+        ]
+      },
+      "rv64im": {
+        "deploy_id": "d45019e251a631b9c2d5e2d3f4ecf50210d961a9429d1dc515d48cb8e4446ecc",
+        "receipt_id": "68f69e642feb0828bdb61a5bb94e85353ffce4fbe74aa330532e905ad8b1adcd",
+        "artifact_sha256": "39dd378fd04dabb9deac4afdf3d661d7e83d76f728b4ffbf90590e2c2848225b",
+        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "target_modules": []
+      }
+    },
+    "wasm_frame_adapter": {
+      "receipt_id": "0912cc7785acb3cc52cfc61ad21f561e606a5b2e91d78a45a62be3688965173e",
+      "adapter_sha256": "07905f28065c9649083a54be0dfcdc74cdf59043017c67f9e096bc5c7ecf66d9",
+      "slot": "adapter/07905f28065c9649083a54be0dfcdc74cdf59043017c67f9e096bc5c7ecf66d9",
+      "target_cone_id": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215"
+    },
+    "refutation_rle_impossible_1024_512": {
+      "behavior_id": "8b43c614ee8a910ea6936d93379ef059ea108a0bc70917189bddba0122c5d66b",
+      "receipt_id": "521342493e7aeaf448bccc6a4b415bcc3e87ee5aad9c3f31bd5c50eb15c56909",
+      "record_digest": "63c70f3a0d32f3d6ce3bd30bae9bd1623143061f89efc9d464822fd1d67f2ff7",
+      "kernels": "6/6",
+      "sandboxed": true,
+      "binary_admission_rejected": true,
+      "binary_admission_rejection_diagnostic": "error: comparator rejected candidate (sandboxed=true, kernels=5/6, stage=Some(\"compare_statements\")): Const not found in solution: 'candidate_words_exact'"
+    }
+  },
+  "layout": {
+    "top_level_entries": [
+      "heads",
+      "lock",
+      "objects",
+      "receipts"
+    ],
+    "receipt_count": 8,
+    "receipt_kinds_count": {
+      "adapter_admission": 1,
+      "app_admission": 4,
+      "prooflib_admission": 1,
+      "refutation_admission": 1,
+      "spec_stdlib_admission": 1
+    },
+    "object_count": 67,
+    "zstd_export_count": 13,
+    "head_slots": [
+      "adapter/07905f28065c9649083a54be0dfcdc74cdf59043017c67f9e096bc5c7ecf66d9",
+      "archive/0e60593575629b9332c97ef29154957c3f9064505ebc05348020244a68201df0",
+      "archive/1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+      "archive/cd40097a2c7c90cb39940def93e0a2936b4bf1eb3fa35e15945b57265ceb3979",
+      "candidates/0e60593575629b9332c97ef29154957c3f9064505ebc05348020244a68201df0",
+      "candidates/1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+      "candidates/cd40097a2c7c90cb39940def93e0a2936b4bf1eb3fa35e15945b57265ceb3979",
+      "prooflib",
+      "refutation/8b43c614ee8a910ea6936d93379ef059ea108a0bc70917189bddba0122c5d66b",
+      "stdlib"
+    ],
+    "receipts": [
+      {
+        "receipt_id": "0912cc7785acb3cc52cfc61ad21f561e606a5b2e91d78a45a62be3688965173e",
+        "kind": "adapter_admission",
+        "behavior_id": null,
+        "deploy_id": null,
+        "isa_profile": "wasm_frame_adapter",
+        "memory_mode": "private",
+        "artifact_sha256": "07905f28065c9649083a54be0dfcdc74cdf59043017c67f9e096bc5c7ecf66d9",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "target_cone_id": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215",
+        "sandboxed": true,
+        "kernels_ok": 6,
+        "kernels_total": 6
+      },
+      {
+        "receipt_id": "11ff3347247e2353ba0f6917f54982685639f5921680696232b979037c92512d",
+        "kind": "app_admission",
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "deploy_id": "5fde39ac7576bf3ba4bbf59616a2ff68e05a75d2c28fb9a404ffecfcd4949551",
+        "isa_profile": "rv64im",
+        "memory_mode": "private",
+        "artifact_sha256": "9400371067e642852edc41dd375c7d70058fea5fefc2136148532ff3c0045491",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "sandboxed": true,
+        "kernels_ok": 6,
+        "kernels_total": 6
+      },
+      {
+        "receipt_id": "16933c4e290aa4b0993393328007e136e111be535071ffc6c1117c640b238e11",
+        "kind": "app_admission",
+        "behavior_id": "cd40097a2c7c90cb39940def93e0a2936b4bf1eb3fa35e15945b57265ceb3979",
+        "deploy_id": "03c137f7be8b159bc05e15bdfb180655f9abecaecd3bcdce8e34dc99627d2c9f",
+        "isa_profile": "rv64im",
+        "memory_mode": "private",
+        "artifact_sha256": "62ad8689b4f5c8777e962f0a4eb3f35ad35d71b2f25d9be52bd052c30e1ab549",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "sandboxed": true,
+        "kernels_ok": 6,
+        "kernels_total": 6
+      },
+      {
+        "receipt_id": "68f69e642feb0828bdb61a5bb94e85353ffce4fbe74aa330532e905ad8b1adcd",
+        "kind": "app_admission",
+        "behavior_id": "0e60593575629b9332c97ef29154957c3f9064505ebc05348020244a68201df0",
+        "deploy_id": "d45019e251a631b9c2d5e2d3f4ecf50210d961a9429d1dc515d48cb8e4446ecc",
+        "isa_profile": "rv64im",
+        "memory_mode": "private",
+        "artifact_sha256": "39dd378fd04dabb9deac4afdf3d661d7e83d76f728b4ffbf90590e2c2848225b",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "sandboxed": true,
+        "kernels_ok": 6,
+        "kernels_total": 6
+      },
+      {
+        "receipt_id": "6d84bb057d1e1ff550b0ea492d11a0fb65e85e5542a746a60643716020103821",
+        "kind": "app_admission",
+        "behavior_id": "0e60593575629b9332c97ef29154957c3f9064505ebc05348020244a68201df0",
+        "deploy_id": "dc720e5c98bdc8d9ea45fc3e613b1d6044f7a55a532f7e4f4551cb596b8b4a15",
+        "isa_profile": "wasm_int",
+        "memory_mode": "private",
+        "artifact_sha256": "fe776c12725eac8e9b328d09f5bb9036319e84766e743c8cf0be25d357a81e18",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "target_cone_id": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215",
+        "sandboxed": true,
+        "kernels_ok": 6,
+        "kernels_total": 6
+      },
+      {
+        "receipt_id": "7a60551ce54ba9af3ea17eb56c0b53b94df1425d952c355be7fdf407bd897e03",
+        "kind": "prooflib_admission",
+        "behavior_id": null,
+        "deploy_id": null,
+        "isa_profile": "",
+        "memory_mode": "private",
+        "artifact_sha256": "9ef72b15405469029657acbebbbc05d7300f847185e20be44bb48802820eb239",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "sandboxed": true,
+        "kernels_ok": 6,
+        "kernels_total": 6
+      },
+      {
+        "receipt_id": "521342493e7aeaf448bccc6a4b415bcc3e87ee5aad9c3f31bd5c50eb15c56909",
+        "kind": "refutation_admission",
+        "behavior_id": "8b43c614ee8a910ea6936d93379ef059ea108a0bc70917189bddba0122c5d66b",
+        "deploy_id": null,
+        "isa_profile": "",
+        "memory_mode": "private",
+        "artifact_sha256": "47d5571859a2909a64e75f3669dcd819d5968e022c6fdcbb1f83727399982d03",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "sandboxed": true,
+        "kernels_ok": 6,
+        "kernels_total": 6
+      },
+      {
+        "receipt_id": "d3ba7d884be69bbf4f44e331381503996cbed217d9b5499c770e9a40822c4e7a",
+        "kind": "spec_stdlib_admission",
+        "behavior_id": null,
+        "deploy_id": null,
+        "isa_profile": "",
+        "memory_mode": "private",
+        "artifact_sha256": "4a0179a3192ba735944f97a231d7720d26a66acb93a7cbedc13f2b5acbb3a60c",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "sandboxed": false,
+        "kernels_ok": 0,
+        "kernels_total": 0
+      }
+    ]
+  },
+  "timings_seconds": {
+    "stdlib_install_s": 0.097,
+    "prooflib_wrelair_s": 4.377,
+    "admit_rv64_min_u64_s": 16.401,
+    "admit_rv64_seats_s": 22.522,
+    "admit_wasm_add_u64_s": 20.169,
+    "admit_rv64_add_u64_s": 16.09,
+    "admit_wasm_adapter_s": 9.488,
+    "refute_rle_impossible_s": 11.495
+  }
+}

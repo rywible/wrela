@@ -1,0 +1,298 @@
+{
+  "schema_version": "wrela.au.o3_proof_dag.v1",
+  "status": "initial_working_representation_for_AU_O3",
+  "producer_independence_rule": "WrelaIR and this typed proof DAG are initial working representations for AU-O3 wake/sleep distillation, NOT mandatory intermediates. Any producer may bypass both and submit machine code with direct six-kernel Lean evidence.",
+  "design_rules": {
+    "acyclic": true,
+    "canonical_binder_normalization": "de_bruijn_with_name_hints",
+    "premise_slot_typing": "strict_exact_proposition_match_and_explicit_side_conditions",
+    "cross_unit_cost_addition_forbidden": true,
+    "mdl_accounting_rule": "Net description length MUST charge the distilled library node bytes, all rewritten consumer proof bytes, and all new cross-node reference bytes; hiding dependency bytes or counting duplicated behaviors twice is rejected.",
+    "trust_boundary": "Tier 2A/3 representation only; every distilled lemma and rewritten consumer proof MUST pass ordinary six-kernel sandboxed Tier 0A verification before promotion."
+  },
+  "json_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "O3 Typed WrelaIR/Refinement Proof DAG",
+    "type": "object",
+    "required": ["schema_version", "dag_id", "root_node_id", "subject_behavior_ids", "nodes"],
+    "properties": {
+      "schema_version": { "const": "wrela.au.o3_proof_dag.v1" },
+      "dag_id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+      "root_node_id": { "type": "string" },
+      "subject_behavior_ids": {
+        "type": "array",
+        "items": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      },
+      "nodes": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "required": [
+            "node_id",
+            "node_digest",
+            "stable_operator",
+            "typed_binders",
+            "preconditions",
+            "postconditions",
+            "frames",
+            "invariant",
+            "representation_relation",
+            "costs",
+            "premise_slots",
+            "child_edges"
+          ],
+          "properties": {
+            "node_id": { "type": "string" },
+            "node_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "stable_operator": {
+              "enum": [
+                "refines_step",
+                "refines_trans",
+                "refines_init",
+                "frame_closed",
+                "conserves_quantity",
+                "loop_invariant_step",
+                "representation_abstraction",
+                "cost_bound_compose",
+                "ni_paired_run",
+                "pushforward_measure",
+                "supplier_discharge",
+                "handoff_cut_compose",
+                "anti_unified_lemma"
+              ]
+            },
+            "typed_binders": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["debruijn_index", "name_hint", "type_expr", "role"],
+                "properties": {
+                  "debruijn_index": { "type": "integer", "minimum": 0 },
+                  "name_hint": { "type": "string" },
+                  "type_expr": { "type": "string" },
+                  "role": { "enum": ["state", "input", "output", "param", "index", "oracle", "proof_var"] },
+                  "bounds": { "type": ["string", "null"] }
+                }
+              }
+            },
+            "preconditions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["pred_id", "expr", "kind"],
+                "properties": {
+                  "pred_id": { "type": "string" },
+                  "expr": { "type": "string" },
+                  "kind": { "enum": ["domain", "accept_guard", "invariant", "side_condition", "env_assumption"] }
+                }
+              }
+            },
+            "postconditions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["pred_id", "expr", "kind"],
+                "properties": {
+                  "pred_id": { "type": "string" },
+                  "expr": { "type": "string" },
+                  "kind": { "enum": ["result_rel", "next_state", "effect_order", "rejection_preserve", "release_projection"] }
+                }
+              }
+            },
+            "frames": {
+              "type": "object",
+              "required": ["reads", "writes", "unmodified_preserved", "disjoint_regions"],
+              "properties": {
+                "reads": { "type": "array", "items": { "type": "string" } },
+                "writes": { "type": "array", "items": { "type": "string" } },
+                "unmodified_preserved": { "type": "boolean" },
+                "disjoint_regions": { "type": "array", "items": { "type": "string" } }
+              }
+            },
+            "invariant": {
+              "type": ["object", "null"],
+              "required": ["predicate", "termination_measure"],
+              "properties": {
+                "predicate": { "type": "string" },
+                "termination_measure": { "type": ["string", "null"] }
+              }
+            },
+            "representation_relation": {
+              "type": ["object", "null"],
+              "required": ["relation_id", "abstract_schema", "concrete_schema", "abstraction_fn"],
+              "properties": {
+                "relation_id": { "type": "string" },
+                "abstract_schema": { "type": "string" },
+                "concrete_schema": { "type": "string" },
+                "abstraction_fn": { "type": "string" }
+              }
+            },
+            "costs": {
+              "type": "object",
+              "required": ["cost_model", "unit_domain", "axes"],
+              "properties": {
+                "cost_model": {
+                  "enum": ["target_neutral_ir_ops", "rv64_4axis_cost", "wasm_5axis_cost", "wasm_simd_6axis_cost", "wasm_shared_regions_6axis_cost"]
+                },
+                "unit_domain": { "type": "string" },
+                "axes": {
+                  "type": "object",
+                  "additionalProperties": { "type": "string" }
+                }
+              }
+            },
+            "premise_slots": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["slot_index", "slot_name", "expected_operator", "expected_proposition", "side_conditions"],
+                "properties": {
+                  "slot_index": { "type": "integer", "minimum": 0 },
+                  "slot_name": { "type": "string" },
+                  "expected_operator": { "type": "string" },
+                  "expected_proposition": { "type": "string" },
+                  "side_conditions": { "type": "array", "items": { "type": "string" } }
+                }
+              }
+            },
+            "child_edges": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["premise_slot_index", "child_node_id", "child_node_digest", "edge_kind", "substitutions"],
+                "properties": {
+                  "premise_slot_index": { "type": "integer", "minimum": 0 },
+                  "child_node_id": { "type": "string" },
+                  "child_node_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                  "edge_kind": { "enum": ["direct_premise", "trans_left", "trans_right", "instantiated_lemma", "frame_witness"] },
+                  "substitutions": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "illustrative_example": {
+    "description": "Minimal typed proof DAG sketch for a bounded smallest-free-seat bitset scan composing representation abstraction with loop-invariant preservation (for AU-O3 anti-unification input).",
+    "schema_version": "wrela.au.o3_proof_dag.v1",
+    "root_node_id": "n_seats_reserve_refines",
+    "nodes": [
+      {
+        "node_id": "n_seats_reserve_refines",
+        "stable_operator": "refines_trans",
+        "typed_binders": [
+          { "debruijn_index": 0, "name_hint": "taken", "type_expr": "BitVec<64>", "role": "state", "bounds": "popcount(taken) <= 64" },
+          { "debruijn_index": 1, "name_hint": "seat", "type_expr": "U64", "role": "output", "bounds": "seat < 64" }
+        ],
+        "preconditions": [
+          { "pred_id": "p_dom", "expr": "popcount(#0) <= 64", "kind": "domain" },
+          { "pred_id": "p_acc", "expr": "popcount(#0) < 64", "kind": "accept_guard" }
+        ],
+        "postconditions": [
+          { "pred_id": "q_min", "expr": "(!bit(#0, #1)) && forall (j in 0..#1 : bit(#0, j))", "kind": "result_rel" },
+          { "pred_id": "q_next", "expr": "next(taken) == set_bit(#0, #1)", "kind": "next_state" }
+        ],
+        "frames": {
+          "reads": ["taken"],
+          "writes": ["taken"],
+          "unmodified_preserved": true,
+          "disjoint_regions": ["state.taken", "out.reply"]
+        },
+        "invariant": null,
+        "representation_relation": {
+          "relation_id": "bitset64_to_finset64",
+          "abstract_schema": "Set<U64>[64]",
+          "concrete_schema": "BitVec<64>",
+          "abstraction_fn": "fun mask => { i < 64 | bit(mask, i) }"
+        },
+        "costs": {
+          "cost_model": "target_neutral_ir_ops",
+          "unit_domain": "ir_abstract_steps",
+          "axes": { "loop_iters": "64", "state_reads": "1", "state_writes": "1" }
+        },
+        "premise_slots": [
+          {
+            "slot_index": 0,
+            "slot_name": "scan_loop_correct",
+            "expected_operator": "loop_invariant_step",
+            "expected_proposition": "forall (mask : BitVec<64>), popcount(mask) < 64 -> scan_zero_bit(mask) = smallest_clear(mask)",
+            "side_conditions": ["cap == 64"]
+          }
+        ],
+        "child_edges": [
+          {
+            "premise_slot_index": 0,
+            "child_node_id": "n_bitset_scan_loop",
+            "edge_kind": "direct_premise",
+            "substitutions": { "cap": "64" }
+          }
+        ]
+      },
+      {
+        "node_id": "n_bitset_scan_loop",
+        "stable_operator": "loop_invariant_step",
+        "typed_binders": [
+          { "debruijn_index": 0, "name_hint": "mask", "type_expr": "BitVec<64>", "role": "param", "bounds": "popcount(mask) < 64" },
+          { "debruijn_index": 1, "name_hint": "i", "type_expr": "U64", "role": "index", "bounds": "0 <= i <= 64" }
+        ],
+        "preconditions": [
+          { "pred_id": "p_prefix_full", "expr": "forall (j in 0..#1 : bit(#0, j))", "kind": "invariant" }
+        ],
+        "postconditions": [
+          { "pred_id": "q_found", "expr": "(!bit(#0, #1)) && forall (j in 0..#1 : bit(#0, j))", "kind": "result_rel" }
+        ],
+        "frames": {
+          "reads": ["mask", "i"],
+          "writes": ["i"],
+          "unmodified_preserved": true,
+          "disjoint_regions": []
+        },
+        "invariant": {
+          "predicate": "i <= 64 && forall (j in 0..i : bit(mask, j))",
+          "termination_measure": "64 - i"
+        },
+        "representation_relation": null,
+        "costs": {
+          "cost_model": "target_neutral_ir_ops",
+          "unit_domain": "ir_abstract_steps",
+          "axes": { "loop_iters": "64" }
+        },
+        "premise_slots": [],
+        "child_edges": []
+      }
+    ]
+  },
+  "mandatory_negative_cases": [
+    {
+      "id": "o3_neg_cycle",
+      "description": "Child edge creates a cycle in the proof DAG (distinct from logical recursion inside a proved invariant).",
+      "expected_rejection": "acyclic_dag_violation"
+    },
+    {
+      "id": "o3_neg_slot_mismatch",
+      "description": "Child node proposition does not match parent premise_slot expected_proposition under substitution.",
+      "expected_rejection": "premise_slot_type_mismatch"
+    },
+    {
+      "id": "o3_neg_dropped_side_condition",
+      "description": "Anti-unified lemma drops a required side condition (e.g. cap > 0 or divisor != 0).",
+      "expected_rejection": "missing_side_condition"
+    },
+    {
+      "id": "o3_neg_cross_unit_cost",
+      "description": "Node attempts to sum rv64_4axis_cost and wasm_5axis_cost directly without unit separation.",
+      "expected_rejection": "incompatible_cost_unit_domain"
+    },
+    {
+      "id": "o3_neg_hidden_mdl_bytes",
+      "description": "Compression report omits library module bytes or reference bytes from net description length.",
+      "expected_rejection": "mdl_accounting_incomplete"
+    }
+  ]
+}
