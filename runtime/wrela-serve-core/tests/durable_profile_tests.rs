@@ -34,8 +34,8 @@ use wrela_serve_core::profiles::durable::{
     DurableReceiver, ReceiverOutcome, ResidentDeltaOutcome,
 };
 use wrela_serve_core::profiles::registry::{
-    BoundaryObs, BoundaryPhase, DeploymentBinding, ObservableProfileLaw, PortDescriptor,
-    ProfileKind, ProfileRegistry, ProposedEffect, VisibilityClass,
+    BoundaryObs, BoundaryPhase, DeploymentBinding, ObligationStatus, ObservableProfileLaw,
+    PortDescriptor, ProfileKind, ProfileRegistry, ProposedEffect, VisibilityClass,
 };
 use wrela_serve_core::*;
 
@@ -2008,4 +2008,791 @@ fn measure_zero_full_state_copy_and_zero_mandatory_sidecar_wait() {
     stop_peer.store(true, Ordering::SeqCst);
     let _ = peer.join();
     let _ = fs::remove_dir_all(&root);
+}
+
+// ===========================================================================
+// 8. Adversarial Audit Regression Probes (PROBE1..PROBE4 + Polish Items)
+// ===========================================================================
+
+fn make_resident_fixture(
+    dir: &std::path::Path,
+    bid: BehaviorId,
+    epoch: u64,
+) -> (PathBuf, PathBuf, PathBuf, ResumeBinding, ResidentDeltaStore) {
+    let cas_root = dir.join("cas");
+    fs::create_dir_all(&cas_root).unwrap();
+    let binding = ResumeBinding {
+        behavior_id: bid,
+        target_id: TargetId(sha256(b"rv64im")),
+        receipt_id: sha256(b"au-i2:probe:receipt"),
+        repr_id: "direct_kv_65k".into(),
+        core_kernel_id: CoreKernelId(sha256(b"au-i2:kernel")),
+        schema_version: RESIDENT_DEFAULT_SCHEMA_VERSION,
+        epoch,
+    };
+    let snap_path = dir.join("resident.snap");
+    let wal_path = delta_wal_path(&snap_path);
+    let ow_path = outbox_wal_path(&snap_path);
+    let snap = ResidentSnapshot::build(binding.clone(), 0, Vec::new(), BTreeMap::new()).unwrap();
+    atomic_write_private(&snap_path, &snap.encode_bytes().unwrap()).unwrap();
+    atomic_write_private(&wal_path, &[]).unwrap();
+    let store = ResidentDeltaStore::open_existing(
+        &snap_path,
+        &cas_root,
+        binding.clone(),
+        MAX_RESIDENT_KV_KEYS,
+        BTreeSet::new(),
+    )
+    .unwrap();
+    (snap_path, wal_path, ow_path, binding, store)
+}
+
+#[test]
+fn probe1_secret_leak_rejected_pre_commit_and_subword_payload_preserved() {
+    let dir = temp_dir("probe1_secret_leak");
+    let bid = BehaviorId::new(sha256(b"au-i2:probe1_secret_leak"));
+    let (_snap, wal_path, ow_path, _binding, mut store) = make_resident_fixture(&dir, bid, 1);
+    let rx_file = dir.join("rx.log");
+
+    let mut reg = ProfileRegistry::default();
+    reg_durable_port(
+        &mut reg,
+        "vault_secret",
+        VisibilityClass::ScopedSecretIsolated,
+    );
+    reg_durable_port(&mut reg, "kv_audit", VisibilityClass::PublicOnly);
+    let caps = make_caps(&["vault_secret", "kv_audit"]);
+
+    let deliveries = Arc::new(Mutex::new(Vec::new()));
+    let rx = DiskIdempotentReceiver::new(rx_file.clone(), &["vault_secret", "kv_audit"]);
+    let apply_count = Arc::clone(&rx.apply_count);
+    let mut disp = DurableProfileDispatcher {
+        behavior_id: bid,
+        owner_epoch: 1,
+        registry: reg,
+        dedup: DedupAssumption::UniqueEffectId,
+        obs: default_obs(1),
+        deliveries: Arc::clone(&deliveries),
+        receiver: rx,
+    };
+
+    let secret_canary: u64 = 0x5EC7_E700_DEAD_BEEF;
+    let wal_len_before = fs::metadata(&wal_path).unwrap().len();
+    let ow_existed_before = ow_path.exists();
+
+    // Mixed batch containing a valid public durable effect AND a ScopedSecretIsolated durable
+    // effect with secret_present = true MUST fail closed atomically pre-commit!
+    let effs = vec![
+        ProposedEffect {
+            effect_id: 1,
+            port_name: "kv_audit".into(),
+            record: EffectRecord {
+                tag: 1,
+                arg0: 42,
+                arg1: 99,
+                arg2: 0,
+            },
+            payload_bytes: 16,
+            initialized: true,
+            epoch_deadline: None,
+            secret_present: false,
+            expected_law: None,
+        },
+        ProposedEffect {
+            effect_id: 2,
+            port_name: "vault_secret".into(),
+            record: EffectRecord {
+                tag: 2,
+                arg0: secret_canary,
+                arg1: 7,
+                arg2: 0,
+            },
+            payload_bytes: 16,
+            initialized: true,
+            epoch_deadline: None,
+            secret_present: true,
+            expected_law: None,
+        },
+    ];
+
+    let out = disp
+        .commit_resident_delta(&mut store, &caps, (10, 777, effs, true))
+        .unwrap();
+    match out {
+        ResidentDeltaOutcome::Rejected(seq, reason, phases) => {
+            assert_eq!(seq, 0);
+            assert!(
+                reason.contains("secret") && reason.contains("vault_secret"),
+                "expected secret rejection reason, got: {reason}"
+            );
+            assert_eq!(phases, &[BoundaryPhase::Observe, BoundaryPhase::Transition]);
+        }
+        other => panic!("PROBE1_SECRET_LEAK: expected Rejected, got {other:?}"),
+    }
+
+    // Zero state mutation, zero bytes written to delta.wal/outbox.wal, zero receiver calls!
+    assert_eq!(store.active_seq(), 0);
+    assert_eq!(store.get(10), None);
+    assert!(store.pending_outbox().is_empty());
+    assert_eq!(fs::metadata(&wal_path).unwrap().len(), wal_len_before);
+    assert_eq!(ow_path.exists(), ow_existed_before);
+    assert_no_canary("delta.wal", &fs::read(&wal_path).unwrap(), secret_canary);
+    if ow_path.exists() {
+        assert_no_canary("outbox.wal", &fs::read(&ow_path).unwrap(), secret_canary);
+    }
+    assert_eq!(apply_count.load(Ordering::SeqCst), 0);
+    assert!(deliveries.lock().unwrap().is_empty());
+    assert!(!rx_file.exists());
+
+    // Polish check: sub-word payload_bytes in 1..=7 (e.g. 4 bytes) preserves arg0 via div_ceil(8)!
+    let subword = vec![ProposedEffect {
+        effect_id: 3,
+        port_name: "kv_audit".into(),
+        record: EffectRecord {
+            tag: 9,
+            arg0: 0xABCD_1234,
+            arg1: 0x9999,
+            arg2: 0,
+        },
+        payload_bytes: 4,
+        initialized: true,
+        epoch_deadline: None,
+        secret_present: false,
+        expected_law: None,
+    }];
+    let ok = disp
+        .commit_resident_delta(&mut store, &caps, (10, 777, subword, true))
+        .unwrap();
+    assert!(
+        matches!(ok, ResidentDeltaOutcome::Committed(rep, ids, _, _) if rep.seq == 1 && ids.len() == 1)
+    );
+    assert_eq!(store.pending_outbox().len(), 1);
+    assert_eq!(
+        store.pending_outbox()[0].effects[0].args,
+        vec![0xABCD_1234],
+        "sub-word payload_bytes=4 must retain 1 word (arg0) via div_ceil(8)"
+    );
+    let delivered = disp.dispatch_resident_outbox(&mut store).unwrap();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(apply_count.load(Ordering::SeqCst), 1);
+
+    drop(store);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn probe2_silent_required_drop_rejected_and_optional_best_effort_accounted() {
+    let dir = temp_dir("probe2_silent_required_drop");
+    let bid = BehaviorId::new(sha256(b"au-i2:probe2_silent_required"));
+    let (_snap, wal_path, _ow_path, _binding, mut store) = make_resident_fixture(&dir, bid, 1);
+    let rx_file = dir.join("rx.log");
+
+    let mut reg = ProfileRegistry::default();
+    reg_durable_port(&mut reg, "kv_audit", VisibilityClass::PublicOnly);
+    reg_best_effort_port(&mut reg, "kv_metrics");
+
+    // Register a Required Expiring port and a Required Supersedable port.
+    let exp_law = ObservableProfileLaw::canonical(ProfileKind::Expiring);
+    assert_eq!(exp_law.status, ObligationStatus::Required);
+    reg.register(PortDescriptor {
+        port_name: "deadline_cmd".into(),
+        law: exp_law,
+        deployment: DeploymentBinding {
+            label: "exp-deadline".into(),
+            endpoint: "loopback://deadline_cmd".into(),
+            buffer_capacity: 8,
+            physical_sla_ticks: 16,
+        },
+    })
+    .unwrap();
+    let sup_law = ObservableProfileLaw::canonical(ProfileKind::Supersedable);
+    assert_eq!(sup_law.status, ObligationStatus::Required);
+    reg.register(PortDescriptor {
+        port_name: "live_frame".into(),
+        law: sup_law,
+        deployment: DeploymentBinding {
+            label: "sup-frame".into(),
+            endpoint: "shm://live_frame".into(),
+            buffer_capacity: 2,
+            physical_sla_ticks: 16,
+        },
+    })
+    .unwrap();
+
+    let caps = make_caps(&["kv_audit", "kv_metrics", "deadline_cmd", "live_frame"]);
+    let disp = DurableProfileDispatcher {
+        behavior_id: bid,
+        owner_epoch: 1,
+        registry: reg,
+        dedup: DedupAssumption::UniqueEffectId,
+        obs: default_obs(1), // clock_epoch=1, clock_tick=10
+        deliveries: Arc::new(Mutex::new(Vec::new())),
+        // Even if the receiver claims to have the non-durable port names, durable dispatcher
+        // MUST reject Required non-durable effects pre-commit!
+        receiver: DiskIdempotentReceiver::new(rx_file, &["kv_audit", "deadline_cmd", "live_frame"]),
+    };
+
+    let wal_len_before = fs::metadata(&wal_path).unwrap().len();
+
+    // 1. Mixed transition with Required Expiring port (valid deadline) MUST reject atomically!
+    let effs_exp = vec![
+        ProposedEffect {
+            effect_id: 10,
+            port_name: "kv_audit".into(),
+            record: EffectRecord {
+                tag: 1,
+                arg0: 1,
+                arg1: 100,
+                arg2: 0,
+            },
+            payload_bytes: 16,
+            initialized: true,
+            epoch_deadline: None,
+            secret_present: false,
+            expected_law: None,
+        },
+        ProposedEffect {
+            effect_id: 11,
+            port_name: "deadline_cmd".into(),
+            record: EffectRecord {
+                tag: 2,
+                arg0: 7,
+                arg1: 0,
+                arg2: 0,
+            },
+            payload_bytes: 8,
+            initialized: true,
+            epoch_deadline: Some((1, 20)),
+            secret_present: false,
+            expected_law: Some(exp_law),
+        },
+    ];
+    let rej_exp = disp
+        .commit_resident_delta(&mut store, &caps, (1, 100, effs_exp, true))
+        .unwrap();
+    match rej_exp {
+        ResidentDeltaOutcome::Rejected(seq, reason, phases) => {
+            assert_eq!(seq, 0);
+            assert!(
+                reason.contains("deadline_cmd"),
+                "expected deadline_cmd rejection reason, got: {reason}"
+            );
+            assert_eq!(phases, &[BoundaryPhase::Observe, BoundaryPhase::Transition]);
+        }
+        other => panic!("PROBE2: expected Rejected for Required Expiring, got {other:?}"),
+    }
+    assert_eq!(store.active_seq(), 0);
+    assert_eq!(store.get(1), None);
+    assert!(store.pending_outbox().is_empty());
+    assert_eq!(fs::metadata(&wal_path).unwrap().len(), wal_len_before);
+
+    // 2. Mixed transition with Required Supersedable port MUST reject atomically!
+    let effs_sup = vec![ProposedEffect {
+        effect_id: 12,
+        port_name: "live_frame".into(),
+        record: EffectRecord {
+            tag: 3,
+            arg0: 5,
+            arg1: 0,
+            arg2: 0,
+        },
+        payload_bytes: 8,
+        initialized: true,
+        epoch_deadline: None,
+        secret_present: false,
+        expected_law: Some(sup_law),
+    }];
+    let rej_sup = disp
+        .commit_resident_delta(&mut store, &caps, (1, 100, effs_sup, true))
+        .unwrap();
+    assert!(matches!(
+        rej_sup,
+        ResidentDeltaOutcome::Rejected(0, ref r, &[BoundaryPhase::Observe, BoundaryPhase::Transition])
+            if r.contains("live_frame")
+    ));
+    assert_eq!(store.active_seq(), 0);
+    assert_eq!(fs::metadata(&wal_path).unwrap().len(), wal_len_before);
+
+    // 3. Mixed transition with Durable + Optional BestEffort commits durable work AND explicitly
+    //    accounts for the dropped Optional BestEffort effect even when tx.optional_sink_ready=true!
+    for (idx, opt_flag) in [(1u64, true), (2u64, false)] {
+        let effs_opt = vec![
+            ProposedEffect {
+                effect_id: idx * 10,
+                port_name: "kv_audit".into(),
+                record: EffectRecord {
+                    tag: 1,
+                    arg0: idx,
+                    arg1: idx * 50,
+                    arg2: 0,
+                },
+                payload_bytes: 16,
+                initialized: true,
+                epoch_deadline: None,
+                secret_present: false,
+                expected_law: None,
+            },
+            ProposedEffect {
+                effect_id: idx * 10 + 1,
+                port_name: "kv_metrics".into(),
+                record: EffectRecord {
+                    tag: 4,
+                    arg0: idx,
+                    arg1: 0,
+                    arg2: 0,
+                },
+                payload_bytes: 8,
+                initialized: true,
+                epoch_deadline: None,
+                secret_present: false,
+                expected_law: None,
+            },
+        ];
+        let res = disp
+            .commit_resident_delta(&mut store, &caps, (idx, idx * 50, effs_opt, opt_flag))
+            .unwrap();
+        match res {
+            ResidentDeltaOutcome::Committed(rep, ids, drops, _) => {
+                assert_eq!(rep.seq, idx);
+                assert_eq!(ids.len(), 1);
+                assert_eq!(
+                    drops.len(),
+                    1,
+                    "Optional BestEffort must be explicitly accounted in dropped_optional (opt={opt_flag})"
+                );
+                assert_eq!(drops[0].0, idx * 10 + 1);
+                assert_eq!(drops[0].1, "kv_metrics");
+            }
+            other => panic!("expected Committed with accounted optional drop, got {other:?}"),
+        }
+    }
+    assert_eq!(store.pending_outbox().len(), 2);
+    assert!(
+        store
+            .pending_outbox()
+            .iter()
+            .all(|e| e.effects.len() == 1 && e.effects[0].port == "kv_audit")
+    );
+
+    drop(store);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn probe3_tight_bound_durable_port_and_exact_denied_effect_attribution() {
+    let dir = temp_dir("probe3_tight_bound");
+    let cas = CasStore::new(dir.join("cas"));
+    let bid = BehaviorId::new(sha256(b"au-i2:probe3_tight_bound"));
+    let did = DeployId::new(sha256(b"au-i2:probe3_tight_bound:deploy"));
+    let kid = CoreKernelId::new(sha256(b"au-i2:kernel"));
+    let words = read_rv64_words_from_bin("cas_seed/corpus_core/bins/funded_ledger.bin");
+    admit_rv64_fixture(&cas, bid, did, kid, &words, 1);
+
+    let sf = dir.join("ledger.state.json");
+    let rx_file = dir.join("receiver.log");
+
+    // Register a tighter 256-byte durable port ("transferred") with fixed_initialized = false!
+    let mut reg256 = ProfileRegistry::default();
+    let mut law256 = ObservableProfileLaw::canonical(ProfileKind::Durable);
+    law256.visibility = VisibilityClass::PublicOnly;
+    law256.max_payload_bytes = 256;
+    law256.fixed_initialized = false;
+    reg256
+        .register(PortDescriptor {
+            port_name: "transferred".into(),
+            law: law256,
+            deployment: DeploymentBinding {
+                label: "durable-256".into(),
+                endpoint: "file://receiver/transferred".into(),
+                buffer_capacity: 16,
+                physical_sla_ticks: 100,
+            },
+        })
+        .unwrap();
+
+    let caps = make_caps(&["transferred"]);
+    let obs = default_obs(9);
+    let deliveries = Arc::new(Mutex::new(Vec::new()));
+    let rx = DiskIdempotentReceiver::new(rx_file.clone(), &["transferred"]);
+    let apply_count = Arc::clone(&rx.apply_count);
+
+    let mut rt = ServeCoreRuntime::load(
+        funded_ledger_meta(bid, did),
+        caps.clone(),
+        &cas,
+        kid,
+        ServeCoreConfig {
+            state_file: Some(sf.clone()),
+            ..ServeCoreConfig::default()
+        },
+    )
+    .unwrap();
+    rt.set_effect_dispatcher(Box::new(DurableProfileDispatcher {
+        behavior_id: bid,
+        owner_epoch: 9,
+        registry: reg256,
+        dedup: DedupAssumption::UniqueEffectId,
+        obs: Arc::clone(&obs),
+        deliveries: Arc::clone(&deliveries),
+        receiver: rx,
+    }));
+
+    // Live funded_ledger.bin transfer(0, 1, 250) (3 args = 24B <= 256B) MUST succeed cleanly!
+    let ok = rt.process_command(0, [0, 1, 250]).unwrap();
+    match ok {
+        EventOutcome::Accepted {
+            reply,
+            durable_seq,
+            effects,
+            ..
+        } => {
+            assert_eq!(reply, 250);
+            assert_eq!(durable_seq, 1);
+            assert_eq!(effects.len(), 1);
+            assert_eq!(effects[0].port, "transferred");
+        }
+        other => panic!("PROBE3: expected Accepted on 256B durable port, got {other:?}"),
+    }
+    assert_eq!(rt.state(), &[750, 1250, 1000, 1000]);
+    assert_eq!(apply_count.load(Ordering::SeqCst), 1);
+
+    // Now tighten max_payload_bytes to 16B: 3-arg transfer (24B > 16B) MUST fail closed pre-commit!
+    let mut reg16 = ProfileRegistry::default();
+    let mut law16 = ObservableProfileLaw::canonical(ProfileKind::Durable);
+    law16.visibility = VisibilityClass::PublicOnly;
+    law16.max_payload_bytes = 16;
+    reg16
+        .register(PortDescriptor {
+            port_name: "transferred".into(),
+            law: law16,
+            deployment: DeploymentBinding {
+                label: "durable-16".into(),
+                endpoint: "file://receiver/transferred".into(),
+                buffer_capacity: 16,
+                physical_sla_ticks: 100,
+            },
+        })
+        .unwrap();
+    rt.set_effect_dispatcher(Box::new(DurableProfileDispatcher {
+        behavior_id: bid,
+        owner_epoch: 9,
+        registry: reg16,
+        dedup: DedupAssumption::UniqueEffectId,
+        obs: Arc::clone(&obs),
+        deliveries: Arc::clone(&deliveries),
+        receiver: DiskIdempotentReceiver::new(rx_file.clone(), &["transferred"]),
+    }));
+    let too_big = rt.process_command(0, [0, 1, 100]).unwrap();
+    match too_big {
+        EventOutcome::CapabilityDenied {
+            denied_effect,
+            reason,
+            durable_seq,
+        } => {
+            assert_eq!(denied_effect, "transferred");
+            assert_eq!(durable_seq, 1);
+            assert!(
+                reason.contains("payload exceeds bound"),
+                "expected payload exceeds bound, got: {reason}"
+            );
+        }
+        other => panic!("PROBE3: expected CapabilityDenied for 24B > 16B, got {other:?}"),
+    }
+    assert_eq!(rt.state(), &[750, 1250, 1000, 1000]);
+
+    // Polish check: preflight_all attributes denied_effect to the ACTUAL offending port (2nd eff)!
+    let mut multi_reg = ProfileRegistry::default();
+    let mut l_ok = ObservableProfileLaw::canonical(ProfileKind::Durable);
+    l_ok.visibility = VisibilityClass::PublicOnly;
+    l_ok.max_payload_bytes = 256;
+    let mut l_tiny = l_ok;
+    l_tiny.max_payload_bytes = 16;
+    for (name, law) in [
+        ("port_ok", l_ok),
+        ("port_tiny", l_tiny),
+        ("port_no_rx", l_ok),
+    ] {
+        multi_reg
+            .register(PortDescriptor {
+                port_name: name.into(),
+                law,
+                deployment: DeploymentBinding {
+                    label: name.into(),
+                    endpoint: format!("file://{name}"),
+                    buffer_capacity: 8,
+                    physical_sla_ticks: 10,
+                },
+            })
+            .unwrap();
+    }
+    reg_best_effort_port(&mut multi_reg, "port_lossy");
+    let mut exp_1b = ObservableProfileLaw::canonical(ProfileKind::Expiring);
+    exp_1b.max_payload_bytes = 1;
+    multi_reg
+        .register(PortDescriptor {
+            port_name: "port_exp".into(),
+            law: exp_1b,
+            deployment: DeploymentBinding {
+                label: "port_exp".into(),
+                endpoint: "loopback://port_exp".into(),
+                buffer_capacity: 8,
+                physical_sla_ticks: 10,
+            },
+        })
+        .unwrap();
+
+    let multi_caps = make_caps(&[
+        "port_ok",
+        "port_tiny",
+        "port_no_rx",
+        "port_lossy",
+        "port_exp",
+    ]);
+    let multi_disp = DurableProfileDispatcher {
+        behavior_id: bid,
+        owner_epoch: 9,
+        registry: multi_reg,
+        dedup: DedupAssumption::UniqueEffectId,
+        obs,
+        deliveries,
+        receiver: DiskIdempotentReceiver::new(
+            rx_file,
+            &["port_ok", "port_tiny", "port_lossy", "port_exp"],
+        ),
+    };
+    let ok_eff = DispatchedEffect {
+        seq: 2,
+        index: 0,
+        tag: 0,
+        port: "port_ok".into(),
+        args: vec![1, 2],
+        secret_arg_mask: 0,
+    };
+    for (bad_port, bad_args, expected_substr) in [
+        ("port_tiny", vec![1, 2, 3], "payload exceeds bound"),
+        ("port_lossy", vec![1], "LossySubstituteForRequired"),
+        ("port_exp", vec![1], "ProfileLawMismatch"),
+        ("port_no_rx", vec![1], "missing durable"),
+    ] {
+        let bad_eff = DispatchedEffect {
+            seq: 2,
+            index: 1,
+            tag: 1,
+            port: bad_port.into(),
+            args: bad_args,
+            secret_arg_mask: 0,
+        };
+        let err = multi_disp
+            .preflight_all(&[ok_eff.clone(), bad_eff], &multi_caps)
+            .expect_err("second effect must fail preflight_all");
+        assert_eq!(
+            err.0, bad_port,
+            "denied_effect must attribute to actual offending port '{bad_port}', got {:?}",
+            err
+        );
+        assert!(
+            err.1.contains(expected_substr),
+            "expected '{expected_substr}' in reason, got: {}",
+            err.1
+        );
+    }
+
+    drop(rt);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn probe4_bypasses_behavior_authority_epoch_uncommitted_seq_and_unregistered_port() {
+    let dir = temp_dir("probe4_bypasses");
+    let bid_a = BehaviorId::new(sha256(b"au-i2:probe4_behavior_a"));
+    let bid_b = BehaviorId::new(sha256(b"au-i2:probe4_behavior_b"));
+    let (_snap_a, wal_a, _ow_a, _bind_a, mut store_a) = make_resident_fixture(&dir, bid_a, 5);
+    let dir_b = dir.join("store_b");
+    fs::create_dir_all(&dir_b).unwrap();
+    let (_snap_b, wal_b, _ow_b, _bind_b, mut store_b) = make_resident_fixture(&dir_b, bid_b, 5);
+
+    let rx_file = dir.join("rx.log");
+    let mut reg = ProfileRegistry::default();
+    reg_durable_port(&mut reg, "kv_audit", VisibilityClass::PublicOnly);
+    let caps = make_caps(&["kv_audit"]);
+    let obs = default_obs(5);
+    let deliveries = Arc::new(Mutex::new(Vec::new()));
+    let rx = DiskIdempotentReceiver::new(rx_file.clone(), &["kv_audit"]);
+    let apply_count = Arc::clone(&rx.apply_count);
+
+    let mut disp = DurableProfileDispatcher {
+        behavior_id: bid_a,
+        owner_epoch: 5,
+        registry: reg,
+        dedup: DedupAssumption::UniqueEffectId,
+        obs: Arc::clone(&obs),
+        deliveries: Arc::clone(&deliveries),
+        receiver: rx,
+    };
+
+    let mk_prop = |id: u64| ProposedEffect {
+        effect_id: id,
+        port_name: "kv_audit".into(),
+        record: EffectRecord {
+            tag: 1,
+            arg0: id,
+            arg1: 100,
+            arg2: 0,
+        },
+        payload_bytes: 16,
+        initialized: true,
+        epoch_deadline: None,
+        secret_present: false,
+        expected_law: None,
+    };
+    let mk_disp_eff = |seq: u64, port: &str| DispatchedEffect {
+        seq,
+        index: 0,
+        tag: 1,
+        port: port.into(),
+        args: vec![1, 2],
+        secret_arg_mask: 0,
+    };
+
+    // 1. Wrong behavior_id: commit_resident_delta rejects pre-commit, dispatch_resident_outbox Err!
+    let wal_b_before = fs::metadata(&wal_b).unwrap().len();
+    let wrong_bid_commit = disp
+        .commit_resident_delta(&mut store_b, &caps, (1, 10, vec![mk_prop(1)], false))
+        .unwrap();
+    assert!(matches!(
+        wrong_bid_commit,
+        ResidentDeltaOutcome::Rejected(0, _, &[BoundaryPhase::Observe])
+    ));
+    assert_eq!(store_b.active_seq(), 0);
+    assert_eq!(fs::metadata(&wal_b).unwrap().len(), wal_b_before);
+
+    // Commit a valid entry into store_b using a matching dispatcher for bid_b, then attempt to
+    // dispatch store_b's outbox via bid_a's dispatcher -> MUST fail with Err and 0 deliveries!
+    let mut disp_b_reg = ProfileRegistry::default();
+    reg_durable_port(&mut disp_b_reg, "kv_audit", VisibilityClass::PublicOnly);
+    let disp_b = DurableProfileDispatcher {
+        behavior_id: bid_b,
+        owner_epoch: 5,
+        registry: disp_b_reg,
+        dedup: DedupAssumption::UniqueEffectId,
+        obs: default_obs(5),
+        deliveries: Arc::new(Mutex::new(Vec::new())),
+        receiver: DiskIdempotentReceiver::new(dir_b.join("rx_b.log"), &["kv_audit"]),
+    };
+    assert!(matches!(
+        disp_b
+            .commit_resident_delta(&mut store_b, &caps, (1, 10, vec![mk_prop(1)], false))
+            .unwrap(),
+        ResidentDeltaOutcome::Committed(..)
+    ));
+    assert_eq!(store_b.pending_outbox().len(), 1);
+    assert!(disp.dispatch_resident_outbox(&mut store_b).is_err());
+    assert_eq!(store_b.pending_outbox().len(), 1);
+    assert_eq!(apply_count.load(Ordering::SeqCst), 0);
+
+    // Commit one valid entry into store_a (active_seq = 1, 1 pending outbox entry).
+    assert!(matches!(
+        disp.commit_resident_delta(&mut store_a, &caps, (1, 111, vec![mk_prop(2)], false))
+            .unwrap(),
+        ResidentDeltaOutcome::Committed(rep, _, _, _) if rep.seq == 1
+    ));
+    let wal_a_after_seq1 = fs::metadata(&wal_a).unwrap().len();
+
+    // 2. authority_valid = false: commit_resident_delta, dispatch_resident_outbox, dispatch_single
+    //    MUST ALL fail closed without mutating WAL, acking outbox, or calling receiver!
+    obs.lock().unwrap().authority_valid = false;
+    assert!(matches!(
+        disp.commit_resident_delta(&mut store_a, &caps, (2, 222, vec![mk_prop(3)], false))
+            .unwrap(),
+        ResidentDeltaOutcome::Rejected(1, _, &[BoundaryPhase::Observe])
+    ));
+    assert_eq!(fs::metadata(&wal_a).unwrap().len(), wal_a_after_seq1);
+    assert!(disp.dispatch_resident_outbox(&mut store_a).is_err());
+    assert_eq!(store_a.pending_outbox().len(), 1);
+    assert!(disp.dispatch_single(&mk_disp_eff(1, "kv_audit")).is_err());
+    assert_eq!(apply_count.load(Ordering::SeqCst), 0);
+    obs.lock().unwrap().authority_valid = true;
+
+    // 3. Wrong owner_epoch (obs.owner_epoch != disp.owner_epoch): ALL THREE fail closed!
+    obs.lock().unwrap().owner_epoch = 99;
+    assert!(matches!(
+        disp.commit_resident_delta(&mut store_a, &caps, (2, 222, vec![mk_prop(4)], false))
+            .unwrap(),
+        ResidentDeltaOutcome::Rejected(1, _, &[BoundaryPhase::Observe])
+    ));
+    assert!(disp.dispatch_resident_outbox(&mut store_a).is_err());
+    assert_eq!(store_a.pending_outbox().len(), 1);
+    assert!(disp.dispatch_single(&mk_disp_eff(1, "kv_audit")).is_err());
+    assert_eq!(apply_count.load(Ordering::SeqCst), 0);
+    obs.lock().unwrap().owner_epoch = 5;
+
+    // Also test store binding epoch != dispatcher owner_epoch (epoch 6 vs dispatcher epoch 5).
+    let dir_ep = dir.join("store_epoch6");
+    fs::create_dir_all(&dir_ep).unwrap();
+    let (_snap_e, _wal_e, _ow_e, _bind_e, mut store_ep6) = make_resident_fixture(&dir_ep, bid_a, 6);
+    assert!(matches!(
+        disp.commit_resident_delta(&mut store_ep6, &caps, (1, 10, vec![mk_prop(5)], false))
+            .unwrap(),
+        ResidentDeltaOutcome::Rejected(0, _, &[BoundaryPhase::Observe])
+    ));
+    assert!(disp.dispatch_resident_outbox(&mut store_ep6).is_err());
+
+    // 4. Unregistered port in dispatch_single AND in outbox entry for dispatch_resident_outbox!
+    assert!(disp.dispatch_single(&mk_disp_eff(1, "ghost_port")).is_err());
+    assert_eq!(apply_count.load(Ordering::SeqCst), 0);
+
+    // Drain legitimate seq=1 cleanly first, then commit a raw delta with an unregistered port
+    // directly into store_a to verify dispatch_resident_outbox refuses it without acking!
+    let drained_1 = disp.dispatch_resident_outbox(&mut store_a).unwrap();
+    assert_eq!(drained_1.len(), 1);
+    assert!(store_a.pending_outbox().is_empty());
+    assert_eq!(apply_count.load(Ordering::SeqCst), 1);
+
+    let raw_delta =
+        encode_canonical_map_delta(RESIDENT_DEFAULT_SCHEMA_VERSION, 5, 2, 2, 222).to_vec();
+    store_a
+        .append_delta(
+            2,
+            Some(222),
+            None,
+            raw_delta,
+            vec![mk_disp_eff(2, "ghost_port")],
+        )
+        .unwrap();
+    assert_eq!(store_a.active_seq(), 2);
+    assert_eq!(store_a.pending_outbox().len(), 1);
+    assert!(
+        disp.dispatch_resident_outbox(&mut store_a).is_err(),
+        "dispatch_resident_outbox must fail closed on unregistered port without acking"
+    );
+    assert_eq!(store_a.pending_outbox().len(), 1);
+    assert_eq!(apply_count.load(Ordering::SeqCst), 1);
+    store_a.ack_outbox_seq(2).unwrap();
+
+    // 5. Uncommitted entry (entry.seq > store.active_seq()) MUST NEVER be dispatched or acked!
+    let staged_seq = store_a
+        .stage_uncommitted_outbox_for_test(vec![mk_disp_eff(3, "kv_audit")])
+        .unwrap();
+    assert_eq!(staged_seq, 3);
+    assert_eq!(store_a.active_seq(), 2);
+    assert_eq!(store_a.pending_outbox().len(), 1);
+    assert!(
+        disp.dispatch_resident_outbox(&mut store_a).is_err(),
+        "dispatch_resident_outbox must refuse uncommitted entry.seq > active_seq"
+    );
+    assert_eq!(
+        store_a.pending_outbox().len(),
+        1,
+        "uncommitted outbox entry must NOT be acked"
+    );
+    assert_eq!(
+        apply_count.load(Ordering::SeqCst),
+        1,
+        "uncommitted outbox entry must NEVER be delivered to receiver"
+    );
+
+    drop(store_a);
+    drop(store_b);
+    drop(store_ep6);
+    let _ = fs::remove_dir_all(&dir);
 }
