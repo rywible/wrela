@@ -1,0 +1,110 @@
+{
+  "schema_version": "wrela.au.interactions.i3_stream_scenarios.v1",
+  "package_id": "AU-I3",
+  "design_contract": "D",
+  "supersedable_frame_scenarios": [
+    {
+      "id": "pos_4worker_out_of_order_join_and_supersede",
+      "port_name": "public_frame",
+      "total_bytes": 64,
+      "workers": 4,
+      "completion_order": [3, 1, 0, 2],
+      "generations": [1, 2, 3],
+      "present_only_after_last_generation": true,
+      "expected_published_count": 3,
+      "expected_superseded_count": 2,
+      "expected_presented_generations": [3],
+      "expected_out_of_order_slices_min": 6
+    },
+    {
+      "id": "neg_mid_generation_cancel_retains_last_complete",
+      "port_name": "public_frame",
+      "total_bytes": 64,
+      "workers": 4,
+      "committed_generation": 1,
+      "cancelled_generation": 2,
+      "cancel_after_slices": 2,
+      "expected_last_published_gen": 1,
+      "expected_cancelled_joins_min": 1,
+      "expected_partial_frames_published": 0
+    },
+    {
+      "id": "neg_uninitialized_padding_overlap_secret_and_regression",
+      "port_name": "public_frame",
+      "total_bytes": 32,
+      "workers": 2,
+      "expected_rejections": [
+        "InvalidPartition",
+        "UninitializedOrPadding",
+        "DuplicateSlice",
+        "RegionMismatch",
+        "SecretBytesForbidden",
+        "JoinCancelled",
+        "LifetimeExpired",
+        "NonMonotonicGeneration",
+        "CapabilityDenied"
+      ]
+    }
+  ],
+  "best_effort_sample_scenarios": [
+    {
+      "id": "pos_bounded_ring_overflow_and_pause_drops",
+      "port_name": "public_sample",
+      "ring_capacity": 8,
+      "total_emitted_attempts": 40,
+      "pause_during_attempts": [20, 30],
+      "secret_word_indices": [1, 3],
+      "secret_canaries_hex": [
+        "deadbeefcafebabe",
+        "0123456789abcdef"
+      ],
+      "expected_max_queue_len_le": 8,
+      "expected_dropped_overflow_min": 1,
+      "expected_dropped_paused_min": 10,
+      "expected_secret_leaks": 0
+    },
+    {
+      "id": "neg_secret_tagged_and_unmasked_canary_rejected",
+      "port_name": "public_sample",
+      "ring_capacity": 4,
+      "secret_canaries_hex": [
+        "feedfacec0ffee99"
+      ],
+      "expected_dropped_secret_min": 2,
+      "expected_enqueued_count": 0
+    }
+  ],
+  "adversarial_live_stress_scenario": {
+    "id": "adv_saturated_frozen_stopped_consumers_with_secret_durable_recovery",
+    "durable_port": "booking_receipt",
+    "frame_port": "public_frame",
+    "sample_port": "public_sample",
+    "durable_tx_count": 64,
+    "frame_payload_bytes": 4096,
+    "frame_workers": 4,
+    "sample_ring_capacity": 16,
+    "secret_word_indices": [2, 3],
+    "secret_canaries_hex": [
+      "9a8b7c6d5e4f3a2b",
+      "cafe0123babe4567"
+    ],
+    "faults_injected": [
+      "saturate_and_freeze_both_os_consumers",
+      "cancel_in_flight_parallel_join_mid_generation",
+      "inject_out_of_order_worker_completions",
+      "inject_stale_generation_late_slices",
+      "inject_uninitialized_and_secret_slices",
+      "abruptly_terminate_both_os_consumers",
+      "restart_and_recover_durable_wal_and_0600_secret_state"
+    ],
+    "required_invariants": {
+      "partial_frames_published": 0,
+      "leaked_secret_bytes": 0,
+      "lost_durable_transactions": 0,
+      "nonzero_superseded_count": true,
+      "nonzero_sample_drops": true,
+      "nonzero_cancelled_joins": true,
+      "nonzero_out_of_order_slices": true
+    }
+  }
+}
