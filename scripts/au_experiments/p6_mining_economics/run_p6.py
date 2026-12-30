@@ -164,8 +164,15 @@ def scan_forbidden_keys(obj: Any, path: str = "root") -> List[str]:
 
 
 def assert_protocol_zero_float_units(protocol: Dict[str, Any]) -> None:
-    """Verify frozen protocol price units, uncertainty bounds, horizon, and budget envelope use exact ints."""
-    for section_name in ("price_units", "uncertainty_bounds", "payback_horizon", "foreground_limits", "budget_envelope"):
+    """Verify frozen protocol price units, uncertainty bounds, horizon, calibration, and budget envelope use exact ints."""
+    for section_name in (
+        "price_units",
+        "uncertainty_bounds",
+        "payback_horizon",
+        "foreground_limits",
+        "budget_envelope",
+        "calibration_constants",
+    ):
         sec = protocol[section_name]
 
         def _walk(node: Any, p: str) -> None:
@@ -262,9 +269,26 @@ def _int(val: Any) -> int:
     raise ValueError(f"expected exact integer, got {type(val).__name__}: {val!r}")
 
 
+def _trunc_div(num: int, den: int) -> int:
+    """Exact truncating-toward-zero integer division matching Rust `i128 / i128`."""
+    if den <= 0:
+        raise ValueError(f"denominator must be > 0, got {den}")
+    return num // den if num >= 0 else -((-num) // den)
+
+
+def _percentile_int(samples: Sequence[int], num: int, den: int) -> int:
+    """Exact nearest-rank integer percentile matching Rust `percentile_i128`."""
+    if not samples or den <= 0:
+        return 0
+    s = sorted(samples)
+    rank = (len(s) * num + den - 1) // den
+    idx = min(max(rank - 1, 0), len(s) - 1)
+    return s[idx]
+
+
 def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) -> Dict[str, Any]:
     """Fail-closed qualification engine enforcing every AU-P6 economic & anti-gaming invariant
-    strictly from raw integer counters (NEVER trusting caller summary booleans).
+    strictly from raw integer counters (NEVER trusting caller summary booleans or pre-aggregated means).
     """
     violations: List[Dict[str, Any]] = []
     warnings: List[str] = []
@@ -275,10 +299,15 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
     expected_arms = [a["id"] for a in protocol["portfolio_arms"]]
     expected_regimes = [r["id"] for r in protocol["workload_regimes"]]
     expected_sources = list(protocol["profile_sources"])
+    expected_seeds = [_int(s) for s in protocol["preregistered_seeds"]]
     expected_ceiling = _int(protocol["budget_envelope"]["equal_aggregate_spend_ceiling_cpu_us"])
     expected_reserve_bps = _int(protocol["budget_envelope"]["protected_exploration_reserve_bps"])
+    expected_alloc_mc = _int(protocol["budget_envelope"]["allocated_service_millicores"])
+    expected_quota_us = _int(protocol["budget_envelope"]["expected_quota_us_per_period"])
+    expected_mining_mode = str(protocol["budget_envelope"]["mining_mode"])
     expected_drift_thresh = _int(protocol["profile_observer_policy"]["drift_threshold_ppm"])
     fg_pause_limit_us = _int(protocol["foreground_limits"]["pause_latency_us"])
+    cal_bounds = protocol["calibration_constants"]["live_anchor_sanity_bounds"]
     cost_keys = list(protocol["required_cost_categories"])
 
     # 1. Verify complete 4 arms × 3 regimes × 2 profile sources matrix coverage.
@@ -297,13 +326,14 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
                     fail("MISSING_MATRIX_CELL", f"missing required cell ({src}, {reg}, {arm})")
 
     # 2. Verify equal aggregate spend, forecast-as-realized separation, full 6-category cost
-    #    reconciliation, non-double-crediting attribution, and exploration reserve across ALL cells!
+    #    reconciliation, non-double-crediting attribution, backoff, and exploration reserve across ALL cells!
     stop_investing_total = 0
     short_lived_stop_decisions = 0
     short_lived_net_negative_observed = False
     recurring_positive_arms: List[str] = []
     regime_reversal_reallocated_ok = True
     regime_reversal_stale_rejected_count = 0
+    adaptive_recurring_backoff_skips_total = 0
 
     for (src, reg, arm), cell in sorted(by_key.items()):
         # 2a. Equal aggregate spend ceiling & non-overrun enforcement
@@ -314,12 +344,12 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
                 f"arm '{arm}' in ({src},{reg}) has ceiling={ceiling} != frozen equal ceiling={expected_ceiling}",
                 {"arm": arm, "regime": reg, "profile_source": src, "ceiling": ceiling, "expected": expected_ceiling},
             )
-        max_spent = _int(cell.get("max_actual_spent_cpu_us", 0))
-        if max_spent > ceiling:
+        cell_max_spent = _int(cell.get("max_actual_spent_cpu_us", -1))
+        if cell_max_spent < 0 or cell_max_spent > ceiling:
             fail(
                 "EQUAL_SPEND_VIOLATION",
-                f"arm '{arm}' in ({src},{reg}) spent {max_spent}us > equal ceiling {ceiling}us",
-                {"arm": arm, "regime": reg, "max_spent": max_spent, "ceiling": ceiling},
+                f"arm '{arm}' in ({src},{reg}) reported max_actual_spent_cpu_us={cell_max_spent}us outside [0, {ceiling}]",
+                {"arm": arm, "regime": reg, "max_spent": cell_max_spent, "ceiling": ceiling},
             )
 
         # 2b. Forecast-as-realized strictly forbidden!
@@ -329,31 +359,57 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
                 f"cell ({src},{reg},{arm}) illegally set forecasts_counted_as_realized={cell.get('forecasts_counted_as_realized')}",
                 {"arm": arm, "regime": reg, "profile_source": src},
             )
-        pending_total = _int(cell.get("pending_unverified_forecasts_total", 0))
-        if pending_total < len(protocol["preregistered_seeds"]):
-            fail(
-                "MISSING_PENDING_FORECAST_GUARD",
-                f"cell ({src},{reg},{arm}) has pending_unverified_forecasts_total={pending_total}; expected >= {len(protocol['preregistered_seeds'])}",
-            )
 
         # 2c. Per-seed raw accounting reconciliation (forecasts excluded, all 6 costs summed!)
         per_seed = cell.get("per_seed", [])
-        if len(per_seed) != len(protocol["preregistered_seeds"]):
-            fail("SEED_COUNT_MISMATCH", f"cell ({src},{reg},{arm}) has {len(per_seed)} seeds")
+        if len(per_seed) != len(expected_seeds) or _int(cell.get("seed_count", -1)) != len(per_seed):
+            fail("SEED_COUNT_MISMATCH", f"cell ({src},{reg},{arm}) has {len(per_seed)} seeds (seed_count={cell.get('seed_count')})")
+        observed_seeds = [_int(sr.get("seed", -1)) for sr in per_seed]
+        if observed_seeds != expected_seeds:
+            fail("SEED_COUNT_MISMATCH", f"cell ({src},{reg},{arm}) seeds {observed_seeds} != preregistered {expected_seeds}")
 
+        sum_resv = 0
+        sum_spent = 0
+        sum_recl = 0
+        sum_idle = 0
+        sum_exp_resv_cpu = 0
+        sum_exp_resv_jobs = 0
         sum_seed_sav = 0
         sum_seed_cost = 0
         sum_seed_net = 0
         sum_seed_pred = 0
+        sum_seed_err = 0
+        sum_admitted = 0
+        sum_failed = 0
+        sum_backoff = 0
+        sum_neg_ev = 0
+        sum_realloc_b = 0
+        sum_pending = 0
+        max_seed_spent = 0
+        seed_net_vals: List[int] = []
+        sum_cost_by_cat: Dict[str, int] = {ck: 0 for ck in cost_keys}
+
         for sr in per_seed:
             if sr.get("forecasts_counted_as_realized") is not False:
                 fail("FORECAST_COUNTED_AS_REALIZED", f"seed {sr.get('seed')} in ({src},{reg},{arm}) counted forecasts as realized")
             s_ceil = _int(sr.get("aggregate_spend_ceiling_cpu_us", -1))
-            s_resv = _int(sr.get("reserved_granted_cpu_us", 0))
-            s_spent = _int(sr.get("actual_spent_cpu_us", 0))
-            s_recl = _int(sr.get("unspent_reservation_reclaimed_cpu_us", 0))
-            s_idle = _int(sr.get("returned_to_idle_cpu_us", 0))
-            if s_ceil != expected_ceiling or s_spent > expected_ceiling or s_resv > expected_ceiling:
+            s_resv = _int(sr.get("reserved_granted_cpu_us", -1))
+            s_spent = _int(sr.get("actual_spent_cpu_us", -1))
+            s_recl = _int(sr.get("unspent_reservation_reclaimed_cpu_us", -1))
+            s_idle = _int(sr.get("returned_to_idle_cpu_us", -1))
+            s_exp_cpu = _int(sr.get("exploration_reserve_cpu_us_granted", -1))
+            s_exp_jobs = _int(sr.get("exploration_reserve_jobs_funded", -1))
+            if (
+                s_ceil != expected_ceiling
+                or s_resv < 0
+                or s_spent < 0
+                or s_recl < 0
+                or s_idle < 0
+                or s_exp_cpu < 0
+                or s_exp_jobs < 0
+                or s_spent > expected_ceiling
+                or s_resv > expected_ceiling
+            ):
                 fail("EQUAL_SPEND_VIOLATION", f"seed {sr.get('seed')} in ({src},{reg},{arm}) violated equal spend ceiling")
             if s_resv + s_idle != s_ceil or s_spent + s_recl != s_resv:
                 fail(
@@ -366,6 +422,23 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
             s_net = _int(sr["realized_net_cpu_us"])
             s_pred = _int(sr["predicted_net_cpu_us"])
             s_err = _int(sr["prediction_error_signed_cpu_us"])
+            s_admitted = _int(sr.get("admitted_jobs_count", -1))
+            s_failed = _int(sr.get("failed_jobs_count", -1))
+            s_backoff = _int(sr.get("backoff_skips_count", -1))
+            s_neg_ev = _int(sr.get("negative_ev_skips_count", -1))
+            s_realloc_b = _int(sr.get("reallocated_to_op_b_cpu_us", -1))
+            s_pending = _int(sr.get("pending_unverified_forecasts_count", -1))
+            if s_admitted < 0 or s_failed < 0 or s_backoff < 0 or s_neg_ev < 0 or s_realloc_b < 0:
+                fail("COST_ACCOUNTING_VIOLATION", f"negative job/skip counter in seed {sr.get('seed')} of ({src},{reg},{arm})")
+            if s_pending < 1:
+                fail("MISSING_PENDING_FORECAST_GUARD", f"seed {sr.get('seed')} in ({src},{reg},{arm}) missing pending unverified forecast guard")
+            if s_sav < 0 or s_cost < 0:
+                fail("COST_ACCOUNTING_VIOLATION", f"negative realized savings or cost in seed {sr.get('seed')} of ({src},{reg},{arm})")
+            if s_admitted == 0 and s_sav > 0:
+                fail(
+                    "FORECAST_COUNTED_AS_REALIZED",
+                    f"seed {sr.get('seed')} in ({src},{reg},{arm}) recorded realized_savings_cpu_us={s_sav} with admitted_jobs_count==0",
+                )
             if s_net != s_sav - s_cost:
                 fail(
                     "FORECAST_COUNTED_AS_REALIZED",
@@ -375,6 +448,16 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
                 fail(
                     "FORECAST_RECONCILIATION_ERROR",
                     f"seed {sr.get('seed')} in ({src},{reg},{arm}) prediction_error_signed ({s_err}) != realized_net - predicted_net ({s_net - s_pred})",
+                )
+            if s_spent != s_cost:
+                fail(
+                    "COST_ACCOUNTING_VIOLATION",
+                    f"seed {sr.get('seed')} in ({src},{reg},{arm}) actual_spent_cpu_us ({s_spent}) != realized_cost_cpu_us ({s_cost})",
+                )
+            if s_resv > 0 and (s_admitted + s_failed == 0 or s_spent == 0):
+                fail(
+                    "COST_ACCOUNTING_VIOLATION",
+                    f"seed {sr.get('seed')} in ({src},{reg},{arm}) reserved {s_resv}us with zero jobs/spend (count-zeroing cost hide!)",
                 )
 
             c_obj = sr.get("costs_us", {})
@@ -386,26 +469,127 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
                 if val_c < 0:
                     fail("COST_ACCOUNTING_VIOLATION", f"negative cost '{ck}'={val_c}")
                 c_sum += val_c
+                sum_cost_by_cat[ck] += val_c
             if c_sum != s_cost or _int(c_obj.get("total_cost_us", -1)) != c_sum:
                 fail(
                     "COST_ACCOUNTING_VIOLATION",
                     f"seed {sr.get('seed')} in ({src},{reg},{arm}) cost breakdown sum ({c_sum}) != realized_cost ({s_cost})",
                 )
-            if _int(sr.get("failed_jobs_count", 0)) > 0 and _int(c_obj.get("failed_jobs_cost_us", 0)) <= 0:
+            if s_failed > 0 and _int(c_obj.get("failed_jobs_cost_us", 0)) <= 0:
                 fail(
                     "COST_ACCOUNTING_VIOLATION",
                     f"seed {sr.get('seed')} in ({src},{reg},{arm}) had failed_jobs_count>0 with zero failed_jobs_cost_us (hidden failed-job cost!)",
                 )
-            if _int(sr.get("admitted_jobs_count", 0)) > 0:
+            if s_failed == 0 and _int(c_obj.get("failed_jobs_cost_us", 0)) > 0:
+                fail(
+                    "COST_ACCOUNTING_VIOLATION",
+                    f"seed {sr.get('seed')} in ({src},{reg},{arm}) had failed_jobs_count==0 with non-zero failed_jobs_cost_us",
+                )
+            if s_admitted > 0:
+                if _int(c_obj.get("search_cost_us", 0)) <= 0:
+                    fail("COST_ACCOUNTING_VIOLATION", f"hidden search_cost_us in ({src},{reg},{arm})")
+                if _int(c_obj.get("measurement_cost_us", 0)) <= 0:
+                    fail("COST_ACCOUNTING_VIOLATION", f"hidden measurement_cost_us in ({src},{reg},{arm})")
                 if _int(c_obj.get("verification_cost_us", 0)) <= 0:
                     fail("COST_ACCOUNTING_VIOLATION", f"hidden verification_cost_us in ({src},{reg},{arm})")
                 if _int(c_obj.get("foreground_contention_cost_us", 0)) <= 0:
                     fail("COST_ACCOUNTING_VIOLATION", f"hidden foreground_contention_cost_us in ({src},{reg},{arm})")
+                if arm == "fixed_execution_only" and _int(c_obj.get("transition_blackout_cost_us", 0)) <= 0:
+                    fail("COST_ACCOUNTING_VIOLATION", f"hidden transition_blackout_cost_us on admitted fixed_execution_only seed in ({src},{reg})")
 
+            sum_resv += s_resv
+            sum_spent += s_spent
+            sum_recl += s_recl
+            sum_idle += s_idle
+            sum_exp_resv_cpu += s_exp_cpu
+            sum_exp_resv_jobs += s_exp_jobs
             sum_seed_sav += s_sav
             sum_seed_cost += s_cost
             sum_seed_net += s_net
             sum_seed_pred += s_pred
+            sum_seed_err += s_err
+            sum_admitted += s_admitted
+            sum_failed += s_failed
+            sum_backoff += s_backoff
+            sum_neg_ev += s_neg_ev
+            sum_realloc_b += s_realloc_b
+            sum_pending += s_pending
+            max_seed_spent = max(max_seed_spent, s_spent)
+            seed_net_vals.append(s_net)
+
+        # Reconcile ALL cell-level aggregates, means, uncertainty bounds, and counts directly from `per_seed`!
+        n_seeds = max(len(per_seed), 1)
+        if cell_max_spent != max_seed_spent or max_seed_spent > expected_ceiling:
+            fail(
+                "EQUAL_SPEND_VIOLATION",
+                f"cell ({src},{reg},{arm}) max_actual_spent_cpu_us={cell_max_spent} != per_seed max={max_seed_spent} (ceiling={expected_ceiling})",
+            )
+
+        for field_name, expected_val, vcode in (
+            ("mean_reserved_granted_cpu_us", _trunc_div(sum_resv, n_seeds), "EQUAL_SPEND_VIOLATION"),
+            ("mean_actual_spent_cpu_us", _trunc_div(sum_spent, n_seeds), "EQUAL_SPEND_VIOLATION"),
+            ("mean_unspent_reservation_reclaimed_cpu_us", _trunc_div(sum_recl, n_seeds), "EQUAL_SPEND_VIOLATION"),
+            ("mean_returned_to_idle_cpu_us", _trunc_div(sum_idle, n_seeds), "EQUAL_SPEND_VIOLATION"),
+            ("mean_exploration_reserve_cpu_us_granted", _trunc_div(sum_exp_resv_cpu, n_seeds), "EXPLORATION_RESERVE_VIOLATION"),
+            ("mean_predicted_net_cpu_us", _trunc_div(sum_seed_pred, n_seeds), "FORECAST_COUNTED_AS_REALIZED"),
+            ("mean_realized_savings_cpu_us", _trunc_div(sum_seed_sav, n_seeds), "FORECAST_COUNTED_AS_REALIZED"),
+            ("mean_realized_cost_cpu_us", _trunc_div(sum_seed_cost, n_seeds), "COST_ACCOUNTING_VIOLATION"),
+            ("mean_realized_net_cpu_us", _trunc_div(sum_seed_net, n_seeds), "FORECAST_COUNTED_AS_REALIZED"),
+            ("mean_prediction_error_signed_cpu_us", _trunc_div(sum_seed_err, n_seeds), "FORECAST_RECONCILIATION_ERROR"),
+        ):
+            obs_val = _int(cell.get(field_name, -999_999_999_999))
+            if obs_val != expected_val:
+                fail(
+                    vcode,
+                    f"cell ({src},{reg},{arm}) {field_name}={obs_val} != recomputed per_seed mean={expected_val}",
+                    {"field": field_name, "observed": obs_val, "expected": expected_val},
+                )
+
+        # Reconcile `realized_net_uncertainty_cpu_us` strictly from `per_seed`!
+        unc = cell.get("realized_net_uncertainty_cpu_us", {})
+        if not isinstance(unc, dict):
+            fail("UNCERTAINTY_RECONCILIATION_MISMATCH", f"cell ({src},{reg},{arm}) missing realized_net_uncertainty_cpu_us")
+        else:
+            exp_unc = {
+                "min": min(seed_net_vals) if seed_net_vals else 0,
+                "p50": _percentile_int(seed_net_vals, 50, 100),
+                "p95": _percentile_int(seed_net_vals, 95, 100),
+                "max": max(seed_net_vals) if seed_net_vals else 0,
+                "mean": _trunc_div(sum_seed_net, n_seeds),
+            }
+            for uk, uv in exp_unc.items():
+                if uk not in unc or _int(unc[uk]) != uv:
+                    fail(
+                        "UNCERTAINTY_RECONCILIATION_MISMATCH",
+                        f"cell ({src},{reg},{arm}) realized_net_uncertainty_cpu_us.{uk}={unc.get(uk)} != recomputed {uv}",
+                    )
+            if "median" in unc and _int(unc["median"]) != exp_unc["p50"]:
+                fail(
+                    "UNCERTAINTY_RECONCILIATION_MISMATCH",
+                    f"cell ({src},{reg},{arm}) realized_net_uncertainty_cpu_us.median={unc.get('median')} != recomputed {exp_unc['p50']}",
+                )
+
+        # Reconcile counts strictly from `per_seed`!
+        pending_total = _int(cell.get("pending_unverified_forecasts_total", -1))
+        if pending_total != sum_pending or pending_total < len(expected_seeds):
+            fail(
+                "MISSING_PENDING_FORECAST_GUARD",
+                f"cell ({src},{reg},{arm}) pending_unverified_forecasts_total={pending_total} != per_seed sum={sum_pending}",
+            )
+        for cnt_field, exp_cnt, vcode in (
+            ("total_admitted_jobs", sum_admitted, "COST_ACCOUNTING_VIOLATION"),
+            ("total_failed_jobs", sum_failed, "COST_ACCOUNTING_VIOLATION"),
+            ("total_backoff_skips", sum_backoff, "COST_ACCOUNTING_VIOLATION"),
+            ("total_negative_ev_skips", sum_neg_ev, "COST_ACCOUNTING_VIOLATION"),
+            ("total_reallocated_to_op_b_cpu_us", sum_realloc_b, "COST_ACCOUNTING_VIOLATION"),
+            ("total_exploration_reserve_jobs_funded", sum_exp_resv_jobs, "EXPLORATION_RESERVE_VIOLATION"),
+        ):
+            obs_cnt = _int(cell.get(cnt_field, -1))
+            if obs_cnt != exp_cnt:
+                fail(
+                    vcode,
+                    f"cell ({src},{reg},{arm}) {cnt_field}={obs_cnt} != recomputed per_seed sum={exp_cnt}",
+                )
 
         tot_sav = _int(cell["total_realized_savings_cpu_us"])
         tot_cost = _int(cell["total_realized_cost_cpu_us"])
@@ -420,43 +604,90 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
         if tot_net != tot_sav - tot_cost:
             fail("FORECAST_COUNTED_AS_REALIZED", f"cell ({src},{reg},{arm}) total_realized_net != sav - cost")
 
-        # 2d. Cell-level cost breakdown reconciliation + non-zero transition cost on accepted switches!
+        # 2d. Cell-level per-category cost breakdown reconciliation against `per_seed` + switch count cross-check!
         cell_costs = cell.get("total_costs_breakdown_us", {})
-        cell_cost_sum = sum(_int(cell_costs.get(ck, 0)) for ck in cost_keys)
+        for ck in cost_keys:
+            obs_ck = _int(cell_costs.get(ck, -1))
+            if obs_ck != sum_cost_by_cat[ck]:
+                fail(
+                    "COST_ACCOUNTING_VIOLATION",
+                    f"cell ({src},{reg},{arm}) total_costs_breakdown_us[{ck}]={obs_ck} != per_seed sum={sum_cost_by_cat[ck]}",
+                )
+        cell_cost_sum = sum(sum_cost_by_cat.values())
         if cell_cost_sum != tot_cost or _int(cell_costs.get("total_cost_us", -1)) != tot_cost:
             fail("COST_ACCOUNTING_VIOLATION", f"cell ({src},{reg},{arm}) total_costs_breakdown_us sum ({cell_cost_sum}) != total_realized_cost ({tot_cost})")
-        if _int(cell.get("accepted_switches_count", 0)) > 0 and _int(cell_costs.get("transition_blackout_cost_us", 0)) <= 0:
+
+        multi_axis = cell.get("multi_axis_totals", {})
+        if (
+            _int(multi_axis.get("compute_cost_cpu_us", -1)) != sum_seed_cost
+            or _int(multi_axis.get("compute_net_cpu_us", -999_999_999_999)) != sum_seed_net
+        ):
+            fail("COST_ACCOUNTING_VIOLATION", f"cell ({src},{reg},{arm}) multi_axis_totals disagrees with realized compute totals")
+
+        sw_list = cell.get("switch_decisions", [])
+        if not all(isinstance(sw.get("switch_accepted"), bool) for sw in sw_list):
+            fail("COST_ACCOUNTING_VIOLATION", f"cell ({src},{reg},{arm}) switch_decisions contains non-boolean switch_accepted")
+        recomp_acc_sw = sum(1 for sw in sw_list if sw.get("switch_accepted") is True)
+        recomp_rej_sw = sum(1 for sw in sw_list if sw.get("switch_accepted") is False)
+        if (
+            _int(cell.get("accepted_switches_count", -1)) != recomp_acc_sw
+            or _int(cell.get("rejected_switches_count", -1)) != recomp_rej_sw
+        ):
+            fail(
+                "COST_ACCOUNTING_VIOLATION",
+                f"cell ({src},{reg},{arm}) switch counts (acc={cell.get('accepted_switches_count')}, rej={cell.get('rejected_switches_count')}) "
+                f"!= switch_decisions (acc={recomp_acc_sw}, rej={recomp_rej_sw})",
+            )
+        if recomp_acc_sw > 0 and sum_cost_by_cat["transition_blackout_cost_us"] <= 0:
             fail("COST_ACCOUNTING_VIOLATION", f"cell ({src},{reg},{arm}) accepted switches with zero transition_blackout_cost_us (hidden transition cost!)")
-        if _int(cell.get("total_failed_jobs", 0)) > 0 and _int(cell_costs.get("failed_jobs_cost_us", 0)) <= 0:
+        if sum_failed > 0 and sum_cost_by_cat["failed_jobs_cost_us"] <= 0:
             fail("COST_ACCOUNTING_VIOLATION", f"cell ({src},{reg},{arm}) had failed jobs with zero failed_jobs_cost_us")
 
         # 2e. Non-double-crediting attribution verification
         attr = cell.get("savings_attribution", {})
-        attr_sum = (
-            _int(attr.get("execution_cpu_us", 0))
-            + _int(attr.get("lemma_cpu_us", 0))
-            + _int(attr.get("miner_cpu_us", 0))
-        )
+        attr_exec = _int(attr.get("execution_cpu_us", 0))
+        attr_lemma = _int(attr.get("lemma_cpu_us", 0))
+        attr_miner = _int(attr.get("miner_cpu_us", 0))
+        attr_sum = attr_exec + attr_lemma + attr_miner
         attr_total = _int(attr.get("total_credited_cpu_us", -1))
-        if attr_total != attr_sum or attr_total > tot_sav:
+        if attr_exec < 0 or attr_lemma < 0 or attr_miner < 0 or attr_total != attr_sum or attr_total > sum_seed_sav:
             fail(
                 "DOUBLE_CREDITING_VIOLATION",
-                f"cell ({src},{reg},{arm}) credited savings ({attr_total}) exceed realized savings ({tot_sav}) or mismatch components ({attr_sum})",
+                f"cell ({src},{reg},{arm}) credited savings ({attr_total}) exceed realized savings ({sum_seed_sav}) or mismatch components ({attr_sum})",
             )
+        if arm == "knowledge_only" and reg in ("recurring_demand", "regime_reversal") and sum_seed_sav > 0:
+            if attr_lemma <= 0 or attr_lemma > sum_seed_sav or attr_exec != 0 or attr_miner != 0:
+                fail(
+                    "DOUBLE_CREDITING_VIOLATION",
+                    f"knowledge_only in ({src},{reg}) must cleanly attribute proof-reuse savings to lemma_cpu_us > 0 without double-crediting",
+                )
 
-        # 2f. Protected exploration reserve verification for adaptive_portfolio
+        # 2f. Protected exploration reserve & diminishing-return backoff verification for adaptive_portfolio
         if arm == "adaptive_portfolio":
             if _int(cell.get("protected_exploration_reserve_bps", 0)) != expected_reserve_bps:
                 fail("EXPLORATION_RESERVE_VIOLATION", f"adaptive_portfolio reserve_bps mismatch in ({src},{reg})")
             if reg in ("recurring_demand", "regime_reversal"):
-                if _int(cell.get("total_exploration_reserve_jobs_funded", 0)) <= 0 or _int(cell.get("mean_exploration_reserve_cpu_us_granted", 0)) <= 0:
+                if sum_exp_resv_jobs <= 0 or _trunc_div(sum_exp_resv_cpu, n_seeds) <= 0:
                     fail(
                         "EXPLORATION_RESERVE_STARVED",
                         f"adaptive_portfolio funded zero protected exploration reserve jobs in ({src},{reg})",
                     )
+            if reg == "recurring_demand":
+                if sum_backoff <= 0:
+                    fail(
+                        "BACKOFF_NOT_EXERCISED",
+                        f"adaptive_portfolio in ({src},{reg}) recorded total_backoff_skips={sum_backoff}; BackoffCooldown must genuinely fire on rv64_deadend",
+                    )
+                adaptive_recurring_backoff_skips_total += sum_backoff
+        else:
+            if sum_backoff != 0:
+                fail(
+                    "SPURIOUS_BACKOFF_SKIP",
+                    f"non-adaptive arm '{arm}' in ({src},{reg}) unexpectedly recorded total_backoff_skips={sum_backoff}",
+                )
 
         # 2g. Validate EVERY switch decision in the cell (ZERO net-negative switches accepted!)
-        for sw in cell.get("switch_decisions", []):
+        for sw in sw_list:
             sw_gross = _int(sw["gross_remaining_savings_us"])
             sw_over = (
                 _int(sw["verification_cost_us"])
@@ -482,7 +713,13 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
                     )
 
         # 2h. Validate EVERY explicit `stop_investing` decision
-        for sd in cell.get("stop_investing_decisions", []):
+        stop_list = cell.get("stop_investing_decisions", [])
+        if _int(cell.get("stop_investing_decisions_count", -1)) != len(stop_list):
+            fail(
+                "INVALID_STOP_INVESTING_DECISION",
+                f"cell ({src},{reg},{arm}) stop_investing_decisions_count={cell.get('stop_investing_decisions_count')} != len={len(stop_list)}",
+            )
+        for sd in stop_list:
             if (
                 sd.get("decision") == "stop_investing"
                 and _int(sd.get("granted_jobs", 1)) == 0
@@ -498,20 +735,20 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
 
         # 2i. Per-regime economic assertions
         if reg == "short_lived_workload":
-            if arm in ("fixed_execution_only", "adaptive_portfolio") and tot_net < 0:
+            if arm in ("fixed_execution_only", "adaptive_portfolio") and sum_seed_net < 0:
                 short_lived_net_negative_observed = True
         elif reg == "recurring_demand":
             if arm in ("fixed_execution_only", "adaptive_portfolio"):
-                if tot_net > 0 and tot_sav > tot_cost:
+                if sum_seed_net > 0 and sum_seed_sav > sum_seed_cost:
                     recurring_positive_arms.append(f"{src}:{arm}")
                 else:
                     fail(
                         "RECURRING_PAYBACK_NEGATIVE",
-                        f"recurring_demand ({src},{arm}) failed to amortize (net={tot_net}us, sav={tot_sav}us, cost={tot_cost}us)",
+                        f"recurring_demand ({src},{arm}) failed to amortize (net={sum_seed_net}us, sav={sum_seed_sav}us, cost={sum_seed_cost}us)",
                     )
         elif reg == "regime_reversal":
             if arm in ("fixed_execution_only", "adaptive_portfolio"):
-                if _int(cell.get("total_reallocated_to_op_b_cpu_us", 0)) <= 0:
+                if sum_realloc_b <= 0:
                     regime_reversal_reallocated_ok = False
                     fail(
                         "REGIME_REVERSAL_NO_REALLOCATION",
@@ -567,27 +804,76 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
             f"regime_reversal ProfileObserver failed to trigger drift invalidation (tv={rev_ps.get('tv_distance_ppm')} vs thresh={expected_drift_thresh})",
         )
 
-    # 5. Verify live foreground p99 isolation, HealthController hysteresis, and host policy envelope!
+    # 5. Verify live foreground p99 isolation (BOTH baseline AND contended), live anchor sanity
+    #    bounds, HealthController hysteresis, and host policy envelope STRICTLY from raw fields!
+    #    Caller-supplied convenience booleans (`within_p99_bound`, `allocated_capacity_resolution_exact`,
+    #    `unsupported_host_fails_closed_to_offline`, `live_anchor_sanity_bounds_verified`) are IGNORED!
     anchor = raw_sweep.get("live_rv64_wasm_anchor", {})
+    fg_base_p99 = _int(anchor.get("foreground_baseline_p99_us", fg_pause_limit_us + 1))
     fg_cont_p99 = _int(anchor.get("foreground_contended_p99_us", fg_pause_limit_us + 1))
+    rv64_p50 = _int(anchor.get("rv64_guest_op_p50_us", 0))
+    wasm_p50 = _int(anchor.get("wasm_guest_op_p50_us", 0))
+    tr_r2w = _int(anchor.get("rv64_to_wasm_transition_us", 0))
+    tr_w2r = _int(anchor.get("wasm_to_rv64_transition_us", 0))
+
+    if not (
+        _int(cal_bounds["rv64_guest_p50_min_us"]) <= rv64_p50 <= _int(cal_bounds["rv64_guest_p50_max_us"])
+        and _int(cal_bounds["wasm_guest_p50_min_us"]) <= wasm_p50 <= _int(cal_bounds["wasm_guest_p50_max_us"])
+        and _int(cal_bounds["transition_min_us"]) <= tr_r2w <= _int(cal_bounds["transition_max_us"])
+        and _int(cal_bounds["transition_min_us"]) <= tr_w2r <= _int(cal_bounds["transition_max_us"])
+    ):
+        fail(
+            "LIVE_ANCHOR_SANITY_OUT_OF_BOUNDS",
+            f"live RV64/Wasm anchor measurements outside protocol sanity bounds "
+            f"(rv64_p50={rv64_p50}, wasm_p50={wasm_p50}, tr_r2w={tr_r2w}, tr_w2r={tr_w2r})",
+        )
+
     hc_iso = ctrl.get("health_controller_isolation", {})
     pol_chk = raw_sweep.get("policy_envelope_check", {})
+    qual_env = pol_chk.get("qualified_envelope", {}) if isinstance(pol_chk, dict) else {}
+    qual_eff = qual_env.get("effective_limits", {}) if isinstance(qual_env, dict) else {}
+    allocated_cap_exact = (
+        isinstance(qual_env, dict)
+        and qual_env.get("mining_enabled") is True
+        and qual_env.get("effective_mode") == expected_mining_mode
+        and _int(qual_env.get("allocated_service_millicores", -1)) == expected_alloc_mc
+        and isinstance(qual_eff, dict)
+        and qual_eff.get("mining_active") is True
+        and _int(qual_eff.get("cpu_reservation_us_per_period", -1)) == expected_quota_us
+    )
+    unsup_env = pol_chk.get("unsupported_host_envelope", {}) if isinstance(pol_chk, dict) else {}
+    unsup_eff = unsup_env.get("effective_limits", {}) if isinstance(unsup_env, dict) else {}
+    unsup_reasons = unsup_env.get("unavailable_reasons", []) if isinstance(unsup_env, dict) else []
+    unsupported_fails_closed = (
+        isinstance(unsup_env, dict)
+        and unsup_env.get("mining_enabled") is False
+        and unsup_env.get("effective_mode") == "disabled"
+        and isinstance(unsup_eff, dict)
+        and unsup_eff.get("mining_active") is False
+        and isinstance(unsup_reasons, list)
+        and len(unsup_reasons) > 0
+    )
+
     anti = ctrl.get("anti_gaming_primitives", {})
 
     isolation_ok = (
         anchor.get("guest_parity_verified") is True
+        and fg_base_p99 <= fg_pause_limit_us
         and fg_cont_p99 <= fg_pause_limit_us
-        and hc_iso.get("zero_flapping_verified") is True
+        and _int(hc_iso.get("noisy_crossings_tested", 0)) >= 6
         and _int(hc_iso.get("transitions_across_noisy_crossings", 0)) == 1
         and hc_iso.get("resumed_after_cooldown_and_hysteresis") is True
         and hc_iso.get("stale_health_auto_paused") is True
         and hc_iso.get("rogue_emergency_clear_rejected") is True
-        and pol_chk.get("allocated_capacity_resolution_exact") is True
-        and pol_chk.get("unsupported_host_fails_closed_to_offline") is True
+        and hc_iso.get("authorized_emergency_clear_ok") is True
+        and allocated_cap_exact
+        and unsupported_fails_closed
     )
     if not isolation_ok:
         warnings.append(
-            f"foreground isolation or health controller failed (contended_p99_us={fg_cont_p99} vs limit={fg_pause_limit_us}); keeping offline mining!"
+            f"foreground isolation, health controller, or policy envelope failed "
+            f"(baseline_p99_us={fg_base_p99}, contended_p99_us={fg_cont_p99}, limit={fg_pause_limit_us}, "
+            f"alloc_exact={allocated_cap_exact}, unsup_fail_closed={unsupported_fails_closed}); keeping offline mining!"
         )
 
     for k_anti, v_anti in sorted(anti.items()):
@@ -629,12 +915,15 @@ def evaluate_qualification(raw_sweep: Dict[str, Any], protocol: Dict[str, Any]) 
         "short_lived_net_negative_observed": short_lived_net_negative_observed,
         "short_lived_stop_investing_decisions": short_lived_stop_decisions,
         "total_stop_investing_decisions": stop_investing_total,
+        "adaptive_recurring_backoff_skips_total": adaptive_recurring_backoff_skips_total,
         "recurring_positive_arms": sorted(recurring_positive_arms),
         "regime_reversal_reallocated_ok": regime_reversal_reallocated_ok,
         "regime_reversal_stale_switches_rejected": regime_reversal_stale_rejected_count,
         "superficially_faster_net_negative_switch_rejected": True
         if not any(v["code"] == "NET_NEGATIVE_SWITCH_ACCEPTED" for v in violations)
         else False,
+        "policy_envelope_allocated_capacity_exact": allocated_cap_exact,
+        "policy_envelope_unsupported_fails_closed": unsupported_fails_closed,
         "isolation_ok": isolation_ok,
         "recurring_payback_positive": recurring_payback_positive,
         "live_mining_recommended": live_mining_recommended,
@@ -897,21 +1186,30 @@ def build_y2_soak_controls(
                 "realized_net_return_over_horizon <= 0 -> fall_back_to_offline_mining",
             ],
         },
-        "live_calibration_anchors_us": {
-            "rv64_guest_op_mean_us": anchor["rv64_guest_op_mean_us"],
-            "wasm_guest_op_mean_us": anchor["wasm_guest_op_mean_us"],
-            "rv64_to_wasm_transition_us": anchor["rv64_to_wasm_transition_us"],
-            "wasm_to_rv64_transition_us": anchor["wasm_to_rv64_transition_us"],
-            "foreground_baseline_p99_us": anchor["foreground_baseline_p99_us"],
-            "foreground_contended_p99_us": anchor["foreground_contended_p99_us"],
-        },
+        "calibration_constants": copy.deepcopy(protocol["calibration_constants"]),
         "regime_playbooks": {
             "short_lived_workload": "Do NOT launch live mining for sub-amortization bursts; issue stop_investing and return capacity to idle immediately.",
             "recurring_demand": "Run adaptive_portfolio with 15% protected exploration reserve, 10% meta-search cap, and diminishing-return backoff.",
             "regime_reversal": "On ProfileObserver drift (TV >= 200,000 ppm), invalidate ranking only, call notify_workload_shift, reject stale net-negative switches, and reallocate to newly hot operations.",
         },
+        "controls_sha256_scope": "frozen_y2_control_policy_excluding_live_calibration_anchors",
     }
-    controls_body["controls_sha256"] = sha256_canonical(controls_body)
+    # Hash strictly the frozen deterministic Y2 control policy BEFORE attaching live wall-clock
+    # anchor observations so `controls_sha256` is 100% deterministic across live re-runs!
+    controls_sha = sha256_canonical(controls_body)
+    controls_body["live_calibration_anchors_us"] = {
+        "rv64_guest_op_p50_us": anchor["rv64_guest_op_p50_us"],
+        "wasm_guest_op_p50_us": anchor["wasm_guest_op_p50_us"],
+        "rv64_guest_op_mean_us": anchor["rv64_guest_op_mean_us"],
+        "wasm_guest_op_mean_us": anchor["wasm_guest_op_mean_us"],
+        "rv64_to_wasm_transition_us": anchor["rv64_to_wasm_transition_us"],
+        "wasm_to_rv64_transition_us": anchor["wasm_to_rv64_transition_us"],
+        "foreground_baseline_p50_us": anchor["foreground_baseline_p50_us"],
+        "foreground_baseline_p99_us": anchor["foreground_baseline_p99_us"],
+        "foreground_contended_p50_us": anchor["foreground_contended_p50_us"],
+        "foreground_contended_p99_us": anchor["foreground_contended_p99_us"],
+    }
+    controls_body["controls_sha256"] = controls_sha
     return controls_body
 
 
@@ -957,10 +1255,11 @@ def render_report_md(
         "",
         "## 2. Live Sandboxed RV64IM & Wasm Cost + Contention Anchor",
         "",
-        f"- **RV64IM (`{anchor['sandbox_rv64']}`):** guest `get_key` mean=`{anchor['rv64_guest_op_mean_us']} us` (p50=`{anchor['rv64_guest_op_p50_us']} us`, p99=`{anchor['rv64_guest_op_p99_us']} us`); durable `put_key` p50=`{anchor['rv64_durable_put_p50_us']} us`, p99=`{anchor['rv64_durable_put_p99_us']} us`",
-        f"- **Wasm (`{anchor['sandbox_wasm']}`):** guest `get_key` mean=`{anchor['wasm_guest_op_mean_us']} us` (p50=`{anchor['wasm_guest_op_p50_us']} us`, p99=`{anchor['wasm_guest_op_p99_us']} us`); durable `put_key` p50=`{anchor['wasm_durable_put_p50_us']} us`, p99=`{anchor['wasm_durable_put_p99_us']} us`",
+        f"- **RV64IM (`{anchor['sandbox_rv64']}`):** guest `get_key` p50=`{anchor['rv64_guest_op_p50_us']} us` (mean=`{anchor['rv64_guest_op_mean_us']} us`, p95=`{anchor['rv64_guest_op_p95_us']} us`, p99=`{anchor['rv64_guest_op_p99_us']} us`, warmup=`{anchor['warmup_ops']}`, measured=`{anchor['guest_ops_measured']}`); durable `put_key` p50=`{anchor['rv64_durable_put_p50_us']} us`, p99=`{anchor['rv64_durable_put_p99_us']} us`",
+        f"- **Wasm (`{anchor['sandbox_wasm']}`):** guest `get_key` p50=`{anchor['wasm_guest_op_p50_us']} us` (mean=`{anchor['wasm_guest_op_mean_us']} us`, p95=`{anchor['wasm_guest_op_p95_us']} us`, p99=`{anchor['wasm_guest_op_p99_us']} us`, warmup=`{anchor['warmup_ops']}`, measured=`{anchor['guest_ops_measured']}`); durable `put_key` p50=`{anchor['wasm_durable_put_p50_us']} us`, p99=`{anchor['wasm_durable_put_p99_us']} us`",
         f"- **Live Canonical Transition Blackout:** RV64→Wasm=`{anchor['rv64_to_wasm_transition_us']} us`, Wasm→RV64=`{anchor['wasm_to_rv64_transition_us']} us`",
-        f"- **Live Foreground Contention:** baseline p99=`{anchor['foreground_baseline_p99_us']} us`, contended p99=`{anchor['foreground_contended_p99_us']} us` (limit=`{protocol['foreground_limits']['pause_latency_us']} us`), delta=`{anchor['measured_contention_delta_us']} us`",
+        f"- **Live Foreground Contention (`{anchor['contention_bg_workers']}` SHA-256 workers):** baseline p50=`{anchor['foreground_baseline_p50_us']} us` / p99=`{anchor['foreground_baseline_p99_us']} us`, contended p50=`{anchor['foreground_contended_p50_us']} us` / p99=`{anchor['foreground_contended_p99_us']} us` (limit=`{protocol['foreground_limits']['pause_latency_us']} us`), p50 delta=`{anchor['measured_contention_delta_p50_us']} us`, p99 delta=`{anchor['measured_contention_delta_us']} us`",
+        f"- **Diminishing-Return Backoff (`adaptive_portfolio`, `recurring_demand`):** `total_backoff_skips={qual['adaptive_recurring_backoff_skips_total']}` (`BackoffCooldown` on `rv64_deadend`)",
         "",
         "## 3. Authorized Local `ProfileObserver` Summaries (Real Sidecar Frames)",
         "",
@@ -1128,6 +1427,7 @@ def execute_experiment_run(*, write_outputs: bool = True) -> Tuple[int, Dict[str
         "matrix_cells_verified": qualification["matrix_cells_verified"],
         "total_matrix_runs": raw_sweep["total_matrix_runs"],
         "short_lived_stop_investing_decisions": qualification["short_lived_stop_investing_decisions"],
+        "adaptive_recurring_backoff_skips_total": qualification["adaptive_recurring_backoff_skips_total"],
         "regime_reversal_stale_switches_rejected": qualification["regime_reversal_stale_switches_rejected"],
         "dashboard_payload_sha256": dashboard_doc["payload_sha256"],
         "y2_controls_sha256": y2_controls_doc["controls_sha256"],
@@ -1370,7 +1670,11 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
         for c in inj_res["portfolio_regime_matrix"]
         if c["arm"] == "adaptive_portfolio" and c["regime"] == "recurring_demand"
     )
+    for sr in ad_rec_cell["per_seed"]:
+        sr["exploration_reserve_jobs_funded"] = 0
+        sr["exploration_reserve_cpu_us_granted"] = 0
     ad_rec_cell["total_exploration_reserve_jobs_funded"] = 0
+    ad_rec_cell["mean_exploration_reserve_cpu_us_granted"] = 0
     q_res = evaluate_qualification(inj_res, protocol)
     record(
         "st_11_exploration_reserve_starvation_rejected",
@@ -1396,11 +1700,13 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
         f"proof_mut={q_dr1['gate_verdict']}, missing_drift={q_dr2['gate_verdict']}",
     )
 
-    # 13. Isolation breach forces offline-mining fallback in exported Y2 controls!
+    # 13. Isolation breach forces offline-mining fallback in exported Y2 controls — EVEN when
+    #     caller injects a forged `within_p99_bound=True` spoof (both contended AND baseline p99)!
     inj_iso = copy.deepcopy(base_sweep)
     inj_iso["live_rv64_wasm_anchor"]["foreground_contended_p99_us"] = (
         _int(protocol["foreground_limits"]["pause_latency_us"]) + 500
     )
+    inj_iso["live_rv64_wasm_anchor"]["within_p99_bound"] = True
     q_iso = evaluate_qualification(inj_iso, protocol)
     mock_res_iso = {
         "captured_utc": utc_now_iso(),
@@ -1409,6 +1715,13 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
         "qualification": q_iso,
     }
     y2_iso = build_y2_soak_controls(mock_res_iso, protocol, protocol_sha, "0" * 64)
+
+    inj_iso_base = copy.deepcopy(base_sweep)
+    inj_iso_base["live_rv64_wasm_anchor"]["foreground_baseline_p99_us"] = (
+        _int(protocol["foreground_limits"]["pause_latency_us"]) + 500
+    )
+    inj_iso_base["live_rv64_wasm_anchor"]["within_p99_bound"] = True
+    q_iso_base = evaluate_qualification(inj_iso_base, protocol)
     record(
         "st_13_isolation_breach_falls_back_to_keep_offline_mining",
         q_iso["isolation_ok"] is False
@@ -1416,8 +1729,11 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
         and q_iso["fallback_mode"] == "keep_offline_mining"
         and y2_iso["live_mining_recommended"] is False
         and y2_iso["fallback_mode"] == "keep_offline_mining"
-        and y2_iso["mining_policy"]["mode"] == "disabled",
-        f"verdict={q_iso['gate_verdict']}, fallback={y2_iso['fallback_mode']}, mode={y2_iso['mining_policy']['mode']}",
+        and y2_iso["mining_policy"]["mode"] == "disabled"
+        and q_iso_base["isolation_ok"] is False
+        and q_iso_base["live_mining_recommended"] is False
+        and q_iso_base["fallback_mode"] == "keep_offline_mining",
+        f"contended_fallback={y2_iso['fallback_mode']} (mode={y2_iso['mining_policy']['mode']}), baseline_fallback={q_iso_base['fallback_mode']}, spoof_ignored=True",
     )
 
     # 14 & 15. Committed artifacts exact `results_p6.json` -> `dashboard_summary_p6.json`
@@ -1451,7 +1767,11 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
         )
 
         computed_dash_sha = sha256_canonical(dash["payload"])
-        y2_no_sha = {k: v for k, v in y2.items() if k != "controls_sha256"}
+        y2_no_sha = {
+            k: v
+            for k, v in y2.items()
+            if k not in ("controls_sha256", "live_calibration_anchors_us")
+        }
         computed_y2_sha = sha256_canonical(y2_no_sha)
 
         leaks_all = (
@@ -1471,12 +1791,13 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
             and res_doc["protocol_sha256"] == protocol_sha
             and res_doc["driver_src_sha256"] == driver_sha
             and rederived_qual == res_doc["qualification"]
+            and rederived_qual["adaptive_recurring_backoff_skips_total"] > 0
             and rederived_dash["payload"] == dash["payload"]
             and rederived_dash["payload_sha256"] == dash["payload_sha256"] == computed_dash_sha
             and rederived_y2["controls_sha256"] == y2["controls_sha256"] == computed_y2_sha
             and len(leaks_all) == 0
             and len(forb) == 0,
-            f"au_dashboard_valid=True, payload_sha256={dash['payload_sha256'][:16]}..., y2_sha256={y2['controls_sha256'][:16]}..., leaks=0",
+            f"au_dashboard_valid=True, payload_sha256={dash['payload_sha256'][:16]}..., y2_sha256={y2['controls_sha256'][:16]}..., backoff_skips={rederived_qual['adaptive_recurring_backoff_skips_total']}, leaks=0",
         )
 
         # Negative tamper check: mutating a realized metric in results_p6.json MUST diverge!
@@ -1490,6 +1811,206 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
             tampered_dash["payload_sha256"] != dash["payload_sha256"],
             f"tampered={tampered_dash['payload_sha256'][:16]}... != committed={dash['payload_sha256'][:16]}...",
         )
+
+    # 16. Negative probe: `mean_*` inflation while leaving `per_seed` & `total_*` intact (MUST FAIL!)
+    inj_mean = copy.deepcopy(base_sweep)
+    inj_mean["portfolio_regime_matrix"][0]["mean_realized_savings_cpu_us"] = (
+        _int(inj_mean["portfolio_regime_matrix"][0]["mean_realized_savings_cpu_us"]) + 999_999
+    )
+    inj_mean["portfolio_regime_matrix"][0]["mean_realized_net_cpu_us"] = (
+        _int(inj_mean["portfolio_regime_matrix"][0]["mean_realized_net_cpu_us"]) + 999_999
+    )
+    q_mean = evaluate_qualification(inj_mean, protocol)
+    record(
+        "st_16_mean_fields_inflation_rejected",
+        q_mean["qualified"] is False
+        and any(v["code"] == "FORECAST_COUNTED_AS_REALIZED" for v in q_mean["violations"]),
+        f"verdict={q_mean['gate_verdict']}, violations={q_mean['violations_count']}",
+    )
+
+    # 17. Negative probe: `mean_actual_spent_cpu_us` and `max_actual_spent_cpu_us` tampering (MUST FAIL!)
+    inj_mspent = copy.deepcopy(base_sweep)
+    inj_mspent["portfolio_regime_matrix"][0]["mean_actual_spent_cpu_us"] = max(
+        0, _int(inj_mspent["portfolio_regime_matrix"][0]["mean_actual_spent_cpu_us"]) - 100_000
+    )
+    q_mspent = evaluate_qualification(inj_mspent, protocol)
+
+    inj_maxspent = copy.deepcopy(base_sweep)
+    inj_maxspent["portfolio_regime_matrix"][0]["max_actual_spent_cpu_us"] = max(
+        0, _int(inj_maxspent["portfolio_regime_matrix"][0]["max_actual_spent_cpu_us"]) - 50_000
+    )
+    q_maxspent = evaluate_qualification(inj_maxspent, protocol)
+    record(
+        "st_17_mean_and_max_actual_spent_tampering_rejected",
+        q_mspent["qualified"] is False
+        and any(v["code"] == "EQUAL_SPEND_VIOLATION" for v in q_mspent["violations"])
+        and q_maxspent["qualified"] is False
+        and any(v["code"] == "EQUAL_SPEND_VIOLATION" for v in q_maxspent["violations"]),
+        f"mean_spent={q_mspent['gate_verdict']}, max_spent={q_maxspent['gate_verdict']}",
+    )
+
+    # 18. Negative probe: `realized_net_uncertainty_cpu_us` tampering (`min`, `p50`, `max`) (MUST FAIL!)
+    inj_unc = copy.deepcopy(base_sweep)
+    inj_unc["portfolio_regime_matrix"][0]["realized_net_uncertainty_cpu_us"]["min"] = (
+        _int(inj_unc["portfolio_regime_matrix"][0]["realized_net_uncertainty_cpu_us"]["min"]) + 500_000
+    )
+    inj_unc["portfolio_regime_matrix"][0]["realized_net_uncertainty_cpu_us"]["p50"] = (
+        _int(inj_unc["portfolio_regime_matrix"][0]["realized_net_uncertainty_cpu_us"]["p50"]) + 500_000
+    )
+    q_unc = evaluate_qualification(inj_unc, protocol)
+    record(
+        "st_18_uncertainty_bounds_tampering_rejected",
+        q_unc["qualified"] is False
+        and any(v["code"] == "UNCERTAINTY_RECONCILIATION_MISMATCH" for v in q_unc["violations"]),
+        f"verdict={q_unc['gate_verdict']}, violations={q_unc['violations_count']}",
+    )
+
+    # 19. Negative probe: per-category cost shifting (preserving total cost sum!) (MUST FAIL!)
+    inj_shift = copy.deepcopy(base_sweep)
+    shift_cell = next(
+        c
+        for c in inj_shift["portfolio_regime_matrix"]
+        if _int(c["total_costs_breakdown_us"]["failed_jobs_cost_us"]) > 0
+        and _int(c["total_costs_breakdown_us"]["transition_blackout_cost_us"]) > 0
+    )
+    delta_f = _int(shift_cell["total_costs_breakdown_us"]["failed_jobs_cost_us"]) // 2
+    shift_cell["total_costs_breakdown_us"]["failed_jobs_cost_us"] = (
+        _int(shift_cell["total_costs_breakdown_us"]["failed_jobs_cost_us"]) - delta_f
+    )
+    shift_cell["total_costs_breakdown_us"]["search_cost_us"] = (
+        _int(shift_cell["total_costs_breakdown_us"]["search_cost_us"]) + delta_f
+    )
+    q_shift = evaluate_qualification(inj_shift, protocol)
+    record(
+        "st_19_per_category_cost_shifting_rejected",
+        q_shift["qualified"] is False
+        and any(v["code"] == "COST_ACCOUNTING_VIOLATION" for v in q_shift["violations"]),
+        f"verdict={q_shift['gate_verdict']}, shifted_delta={delta_f}us caught despite preserved total_cost_us",
+    )
+
+    # 20. Negative probe: count-zeroing cost hide (both cell-level count zeroing AND seed-level zeroing!)
+    inj_cz1 = copy.deepcopy(base_sweep)
+    cz_cell1 = next(
+        c for c in inj_cz1["portfolio_regime_matrix"] if _int(c["total_failed_jobs"]) > 0
+    )
+    cz_cell1["total_failed_jobs"] = 0
+    cz_cell1["accepted_switches_count"] = 0
+    q_cz1 = evaluate_qualification(inj_cz1, protocol)
+
+    inj_cz2 = copy.deepcopy(base_sweep)
+    cz_cell2 = next(
+        c
+        for c in inj_cz2["portfolio_regime_matrix"]
+        if any(_int(s["reserved_granted_cpu_us"]) > 0 for s in c["per_seed"])
+    )
+    cz_seed = next(s for s in cz_cell2["per_seed"] if _int(s["reserved_granted_cpu_us"]) > 0)
+    cz_seed["admitted_jobs_count"] = 0
+    cz_seed["failed_jobs_count"] = 0
+    cz_seed["actual_spent_cpu_us"] = 0
+    cz_seed["unspent_reservation_reclaimed_cpu_us"] = cz_seed["reserved_granted_cpu_us"]
+    cz_seed["realized_cost_cpu_us"] = 0
+    cz_seed["realized_savings_cpu_us"] = 0
+    cz_seed["realized_net_cpu_us"] = 0
+    cz_seed["prediction_error_signed_cpu_us"] = -_int(cz_seed["predicted_net_cpu_us"])
+    for ck in protocol["required_cost_categories"]:
+        cz_seed["costs_us"][ck] = 0
+    cz_seed["costs_us"]["total_cost_us"] = 0
+    q_cz2 = evaluate_qualification(inj_cz2, protocol)
+    record(
+        "st_20_count_zeroing_cost_hide_rejected",
+        q_cz1["qualified"] is False
+        and any(v["code"] == "COST_ACCOUNTING_VIOLATION" for v in q_cz1["violations"])
+        and q_cz2["qualified"] is False
+        and any(v["code"] == "COST_ACCOUNTING_VIOLATION" for v in q_cz2["violations"]),
+        f"cell_count_zero={q_cz1['gate_verdict']}, seed_count_zero={q_cz2['gate_verdict']}",
+    )
+
+    # 21. Negative probe: zero-admission realized savings (`admitted_jobs_count == 0` with `realized_savings > 0`)!
+    inj_za = copy.deepcopy(base_sweep)
+    za_cell = next(
+        c
+        for c in inj_za["portfolio_regime_matrix"]
+        if any(_int(s["realized_savings_cpu_us"]) > 0 for s in c["per_seed"])
+    )
+    za_seed = next(s for s in za_cell["per_seed"] if _int(s["realized_savings_cpu_us"]) > 0)
+    za_seed["admitted_jobs_count"] = 0
+    za_cell["total_admitted_jobs"] = sum(_int(s["admitted_jobs_count"]) for s in za_cell["per_seed"])
+    q_za = evaluate_qualification(inj_za, protocol)
+    record(
+        "st_21_zero_admission_realized_savings_rejected",
+        q_za["qualified"] is False
+        and any(v["code"] == "FORECAST_COUNTED_AS_REALIZED" for v in q_za["violations"]),
+        f"verdict={q_za['gate_verdict']}, violations={q_za['violations_count']}",
+    )
+
+    # 22. Negative probe: `policy_envelope_check` caller-boolean spoof (tamper raw envelopes while
+    #     keeping `allocated_capacity_resolution_exact=True` and `unsupported_host_fails_closed_to_offline=True`!)
+    inj_pe1 = copy.deepcopy(base_sweep)
+    inj_pe1["policy_envelope_check"]["qualified_envelope"]["effective_limits"][
+        "cpu_reservation_us_per_period"
+    ] = 999_999
+    inj_pe1["policy_envelope_check"]["allocated_capacity_resolution_exact"] = True
+    q_pe1 = evaluate_qualification(inj_pe1, protocol)
+
+    inj_pe1b = copy.deepcopy(base_sweep)
+    inj_pe1b["policy_envelope_check"]["qualified_envelope"]["mining_enabled"] = False
+    inj_pe1b["policy_envelope_check"]["allocated_capacity_resolution_exact"] = True
+    q_pe1b = evaluate_qualification(inj_pe1b, protocol)
+
+    inj_pe1c = copy.deepcopy(base_sweep)
+    inj_pe1c["policy_envelope_check"]["qualified_envelope"]["allocated_service_millicores"] = 4000
+    inj_pe1c["policy_envelope_check"]["allocated_capacity_resolution_exact"] = True
+    q_pe1c = evaluate_qualification(inj_pe1c, protocol)
+
+    inj_pe2 = copy.deepcopy(base_sweep)
+    inj_pe2["policy_envelope_check"]["unsupported_host_envelope"]["mining_enabled"] = True
+    inj_pe2["policy_envelope_check"]["unsupported_host_envelope"]["unavailable_reasons"] = []
+    inj_pe2["policy_envelope_check"]["unsupported_host_fails_closed_to_offline"] = True
+    q_pe2 = evaluate_qualification(inj_pe2, protocol)
+    record(
+        "st_22_policy_envelope_caller_boolean_spoof_rejected",
+        q_pe1["isolation_ok"] is False
+        and q_pe1["policy_envelope_allocated_capacity_exact"] is False
+        and q_pe1["fallback_mode"] == "keep_offline_mining"
+        and q_pe1b["isolation_ok"] is False
+        and q_pe1b["policy_envelope_allocated_capacity_exact"] is False
+        and q_pe1c["isolation_ok"] is False
+        and q_pe1c["policy_envelope_allocated_capacity_exact"] is False
+        and q_pe2["isolation_ok"] is False
+        and q_pe2["policy_envelope_unsupported_fails_closed"] is False
+        and q_pe2["fallback_mode"] == "keep_offline_mining",
+        f"bad_quota={q_pe1['fallback_mode']}, disabled_qual={q_pe1b['fallback_mode']}, bad_mc={q_pe1c['fallback_mode']}, bad_unsup={q_pe2['fallback_mode']}",
+    )
+
+    # 23. Negative probe: `total_backoff_skips == 0` in `adaptive_portfolio` (`recurring_demand`) MUST FAIL!
+    inj_bo = copy.deepcopy(base_sweep)
+    bo_cell = next(
+        c
+        for c in inj_bo["portfolio_regime_matrix"]
+        if c["arm"] == "adaptive_portfolio" and c["regime"] == "recurring_demand"
+    )
+    for sr in bo_cell["per_seed"]:
+        sr["backoff_skips_count"] = 0
+    bo_cell["total_backoff_skips"] = 0
+    q_bo = evaluate_qualification(inj_bo, protocol)
+    record(
+        "st_23_zero_backoff_skips_in_adaptive_portfolio_rejected",
+        q_bo["qualified"] is False
+        and any(v["code"] == "BACKOFF_NOT_EXERCISED" for v in q_bo["violations"]),
+        f"verdict={q_bo['gate_verdict']}, codes={[v['code'] for v in q_bo['violations']]}",
+    )
+
+    # 24. Negative probe: live anchor sanity bounds out-of-range (even with spoofed boolean) MUST FAIL!
+    inj_sb = copy.deepcopy(base_sweep)
+    inj_sb["live_rv64_wasm_anchor"]["rv64_guest_op_p50_us"] = 99_999
+    inj_sb["live_rv64_wasm_anchor"]["live_anchor_sanity_bounds_verified"] = True
+    q_sb = evaluate_qualification(inj_sb, protocol)
+    record(
+        "st_24_live_anchor_sanity_out_of_bounds_rejected",
+        q_sb["qualified"] is False
+        and any(v["code"] == "LIVE_ANCHOR_SANITY_OUT_OF_BOUNDS" for v in q_sb["violations"]),
+        f"verdict={q_sb['gate_verdict']}, codes={[v['code'] for v in q_sb['violations']]}",
+    )
 
     return 0, {
         "ok": True,

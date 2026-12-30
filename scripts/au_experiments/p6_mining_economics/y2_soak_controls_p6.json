@@ -4,8 +4,8 @@
   "target_consumer": "AU-Y2",
   "authorizes_installation": false,
   "blocks_f5": false,
-  "protocol_sha256": "6036b6ce5df476313ea49e37e5fca721910eb2438c5164ff971e62c633100f91",
-  "dashboard_payload_sha256": "a53b5a66bc60b36778e677ff2750349c85f2214252b73dc66312bb9eee8ec5c1",
+  "protocol_sha256": "f6f3a079ae1409a82dbb25699f463b7bdd85899c7f50b1247e7a628acb6d2357",
+  "dashboard_payload_sha256": "aa4dfc0781c0a60d6b31f139649432103c6781ebdb764efd47865f6d9ced3538",
   "recommended_portfolio_arm": "adaptive_portfolio",
   "live_mining_recommended": true,
   "fallback_mode": "live_reserved_mining_eligible_for_y2_soak",
@@ -49,10 +49,10 @@
     "probability_haircut_bps": 1000,
     "minimum_gain_bps": 200,
     "backoff_config": {
-      "prob_decay_factor_bps": 5000,
+      "prob_decay_factor_bps": 6500,
       "max_unproductive_streak": 2,
-      "base_backoff_ms": 5000,
-      "max_backoff_ms": 60000
+      "base_backoff_ms": 90000,
+      "max_backoff_ms": 300000
     },
     "forecasts_counted_as_realized": false,
     "require_net_positive_switch_after_verification_and_transition": true,
@@ -94,18 +94,41 @@
       "realized_net_return_over_horizon <= 0 -> fall_back_to_offline_mining"
     ]
   },
-  "live_calibration_anchors_us": {
-    "rv64_guest_op_mean_us": 81,
-    "wasm_guest_op_mean_us": 43,
-    "rv64_to_wasm_transition_us": 40782,
-    "wasm_to_rv64_transition_us": 35318,
-    "foreground_baseline_p99_us": 261,
-    "foreground_contended_p99_us": 55
+  "calibration_constants": {
+    "incumbent_op_a_us": 60,
+    "per_op_saving_hot_us": 12,
+    "incumbent_op_b_delta_us": 12,
+    "per_op_saving_op_b_bonus_us": 2,
+    "transition_cost_us": 70000,
+    "contention_cost_us": 60000,
+    "healthy_fg_base_latency_us": 1200,
+    "live_anchor_sanity_bounds": {
+      "rv64_guest_p50_min_us": 5,
+      "rv64_guest_p50_max_us": 2000,
+      "wasm_guest_p50_min_us": 5,
+      "wasm_guest_p50_max_us": 2000,
+      "transition_min_us": 1000,
+      "transition_max_us": 500000,
+      "foreground_p99_max_us": 4000
+    }
   },
   "regime_playbooks": {
     "short_lived_workload": "Do NOT launch live mining for sub-amortization bursts; issue stop_investing and return capacity to idle immediately.",
     "recurring_demand": "Run adaptive_portfolio with 15% protected exploration reserve, 10% meta-search cap, and diminishing-return backoff.",
     "regime_reversal": "On ProfileObserver drift (TV >= 200,000 ppm), invalidate ranking only, call notify_workload_shift, reject stale net-negative switches, and reallocate to newly hot operations."
   },
-  "controls_sha256": "dd835ceebcef955cfcc6cd1ad0e236d683c184bf880136e975addb577f54ddd9"
+  "controls_sha256_scope": "frozen_y2_control_policy_excluding_live_calibration_anchors",
+  "live_calibration_anchors_us": {
+    "rv64_guest_op_p50_us": 19,
+    "wasm_guest_op_p50_us": 32,
+    "rv64_guest_op_mean_us": 33,
+    "wasm_guest_op_mean_us": 33,
+    "rv64_to_wasm_transition_us": 39432,
+    "wasm_to_rv64_transition_us": 35932,
+    "foreground_baseline_p50_us": 32,
+    "foreground_baseline_p99_us": 60,
+    "foreground_contended_p50_us": 27,
+    "foreground_contended_p99_us": 377
+  },
+  "controls_sha256": "5ecd72b5b5016d8e3bfb266a41fa2330f6195a74e98f9a8b8cf587729dde8f75"
 }

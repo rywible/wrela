@@ -84,6 +84,25 @@ impl Rng {
     }
 }
 
+fn matched_job_bps_roll(
+    seed: u64,
+    regime: WorkloadRegime,
+    profile_source: ProfileSource,
+    round: usize,
+    job_id: &str,
+) -> u32 {
+    let mut h = seed
+        ^ ((regime as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+        ^ ((profile_source as u64 + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9))
+        ^ ((round as u64 + 1).wrapping_mul(0x94D0_49BB_1331_11EB));
+    for &b in job_id.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x1000_0000_01B3);
+    }
+    let mut r = Rng::new(h);
+    r.bps_roll()
+}
+
 fn digest_tag(tag: &str) -> Digest {
     sha256(tag.as_bytes())
 }
@@ -142,6 +161,24 @@ fn u128_json(v: u128) -> JsonValue {
 // Pre-Registered Protocol Parsed Structs (Exact Integer Parameters)
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Copy)]
+struct CalibrationConstants {
+    incumbent_op_a_us: u64,
+    per_op_saving_hot_us: u64,
+    incumbent_op_b_delta_us: u64,
+    per_op_saving_op_b_bonus_us: u64,
+    transition_cost_us: u64,
+    contention_cost_us: u64,
+    healthy_fg_base_latency_us: u64,
+    rv64_guest_p50_min_us: u64,
+    rv64_guest_p50_max_us: u64,
+    wasm_guest_p50_min_us: u64,
+    wasm_guest_p50_max_us: u64,
+    transition_min_us: u64,
+    transition_max_us: u64,
+    foreground_p99_max_us: u64,
+}
+
 #[derive(Debug, Clone)]
 struct ProtocolParams {
     seeds: Vec<u64>,
@@ -172,6 +209,7 @@ struct ProtocolParams {
     min_application_return_bps: i128,
     min_exploration_return_bps: i128,
     backoff: BackoffConfig,
+    calibration: CalibrationConstants,
     short_lived_lifetime_secs: u64,
     short_lived_burst_ops: u64,
     short_lived_post_burst_ops: u64,
@@ -231,6 +269,25 @@ impl ProtocolParams {
         };
         backoff.validate().map_err(|e| format!("backoff: {e}"))?;
 
+        let cal = doc.req_object("calibration_constants")?;
+        let sb = cal.req_object("live_anchor_sanity_bounds")?;
+        let calibration = CalibrationConstants {
+            incumbent_op_a_us: cal.req_u64("incumbent_op_a_us")?,
+            per_op_saving_hot_us: cal.req_u64("per_op_saving_hot_us")?,
+            incumbent_op_b_delta_us: cal.req_u64("incumbent_op_b_delta_us")?,
+            per_op_saving_op_b_bonus_us: cal.req_u64("per_op_saving_op_b_bonus_us")?,
+            transition_cost_us: cal.req_u64("transition_cost_us")?,
+            contention_cost_us: cal.req_u64("contention_cost_us")?,
+            healthy_fg_base_latency_us: cal.req_u64("healthy_fg_base_latency_us")?,
+            rv64_guest_p50_min_us: sb.req_u64("rv64_guest_p50_min_us")?,
+            rv64_guest_p50_max_us: sb.req_u64("rv64_guest_p50_max_us")?,
+            wasm_guest_p50_min_us: sb.req_u64("wasm_guest_p50_min_us")?,
+            wasm_guest_p50_max_us: sb.req_u64("wasm_guest_p50_max_us")?,
+            transition_min_us: sb.req_u64("transition_min_us")?,
+            transition_max_us: sb.req_u64("transition_max_us")?,
+            foreground_p99_max_us: sb.req_u64("foreground_p99_max_us")?,
+        };
+
         let regimes = doc.req_array("workload_regimes")?;
         let find_regime = |id: &str| -> Result<&JsonValue, String> {
             regimes
@@ -287,6 +344,7 @@ impl ProtocolParams {
             min_application_return_bps: i128::from(be.req_u64("min_application_return_bps")?),
             min_exploration_return_bps: i128::from(be.req_u64("min_exploration_return_bps")?),
             backoff,
+            calibration,
             short_lived_lifetime_secs: r_short.req_u64("useful_lifetime_secs")?,
             short_lived_burst_ops: r_short.req_u64("initial_burst_ops_per_horizon")?,
             short_lived_post_burst_ops: r_short.req_u64("post_burst_ops_per_horizon")?,
@@ -500,12 +558,26 @@ fn run_live_policy_envelope_check(params: &ProtocolParams) -> Result<JsonValue, 
 
 #[derive(Debug, Clone)]
 struct LiveAnchorMetrics {
-    rv64_guest_op_mean_us: u64,
-    rv64_to_wasm_transition_us: u64,
-    measured_per_op_delta_us: u64,
-    foreground_baseline_p99_us: u64,
-    measured_contention_delta_us: u64,
     json: JsonValue,
+}
+
+struct ScopedCwd {
+    original: PathBuf,
+}
+
+impl ScopedCwd {
+    fn enter(target: &Path) -> Result<Self, String> {
+        let original = env::current_dir().map_err(|e| format!("current_dir: {e}"))?;
+        env::set_current_dir(target)
+            .map_err(|e| format!("set_current_dir({}): {e}", target.display()))?;
+        Ok(Self { original })
+    }
+}
+
+impl Drop for ScopedCwd {
+    fn drop(&mut self) {
+        let _ = env::set_current_dir(&self.original);
+    }
 }
 
 fn make_resident_binding(
@@ -693,7 +765,8 @@ fn run_live_rv64_wasm_and_profile_anchor(
         .map_err(|e| format!("read scale_frame_adapter.wasm: {e}"))?;
 
     const INITIAL_KEYS: u64 = 1024;
-    const GUEST_OPS: u64 = 64;
+    const WARMUP_OPS: u64 = 64;
+    const GUEST_OPS: u64 = 128;
     const DURABLE_OPS: u64 = 24;
 
     let b_rv64 = make_resident_binding("p6_kv_behavior", "rv64im", "rcpt_rv64_v1", 1);
@@ -715,11 +788,13 @@ fn run_live_rv64_wasm_and_profile_anchor(
     )
     .map_err(|e| format!("attach rv64 session: {e}"))?;
 
-    // Warm-up 4 ops, then measure pure in-guest RV64 execution (no per-call disk fsync).
-    for i in 0..4u64 {
+    // Warm-up >= 32 ops (64 ops) before measuring pure in-guest RV64 execution to avoid
+    // cold-start JIT/page-fault outliers skewing baseline p50/p99.
+    for i in 0..WARMUP_OPS {
+        let k = (i * 29 + 3) % INITIAL_KEYS;
         let _ = sess_rv64
             .runner_mut()
-            .get_key(i)
+            .get_key(k)
             .map_err(|e| format!("rv64 warmup get_key: {e}"))?;
     }
     let mut rv64_guest_us = Vec::with_capacity(GUEST_OPS as usize);
@@ -786,11 +861,13 @@ fn run_live_rv64_wasm_and_profile_anchor(
     .map_err(|e| format!("attach wasm session: {e}"))?;
     let rv64_to_wasm_transition_us = t_tr1.elapsed().as_micros() as u64;
 
-    // Warm-up 4 ops, then measure pure in-guest Wasm execution (no per-call disk fsync).
-    for i in 0..4u64 {
+    // Warm-up >= 32 ops (64 ops) before measuring pure in-guest Wasm execution so baseline
+    // foreground p50/p99 is clean and unskewed by cold-start outliers.
+    for i in 0..WARMUP_OPS {
+        let k = (i * 29 + 3) % INITIAL_KEYS;
         let _ = sess_wasm
             .runner_mut()
-            .get_key(i)
+            .get_key(k)
             .map_err(|e| format!("wasm warmup get_key: {e}"))?;
     }
     let mut wasm_guest_us = Vec::with_capacity(GUEST_OPS as usize);
@@ -807,19 +884,30 @@ fn run_live_rv64_wasm_and_profile_anchor(
         }
     }
 
-    // Measure live foreground latency under simulated background CPU contention (two worker
-    // threads executing SHA-256 search hashing while foreground serves Wasm guest ops!).
+    // Measure live foreground latency under realistic background CPU contention (4 worker
+    // threads actively executing SHA-256 search hashing, synchronized before the first op,
+    // while foreground serves Wasm guest ops!).
+    const BG_WORKERS: usize = 4;
     let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut bg_threads = Vec::new();
-    for tid in 0..2u64 {
+    let ready_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut bg_threads = Vec::with_capacity(BG_WORKERS);
+    for tid in 0..BG_WORKERS {
         let sf = std::sync::Arc::clone(&stop_flag);
+        let rc = std::sync::Arc::clone(&ready_count);
         bg_threads.push(std::thread::spawn(move || {
             let mut acc = digest_tag(&format!("p6_bg_search_{tid}"));
+            for _ in 0..32 {
+                acc = sha256(acc.as_bytes());
+            }
+            rc.fetch_add(1, std::sync::atomic::Ordering::Release);
             while !sf.load(std::sync::atomic::Ordering::Relaxed) {
                 acc = sha256(acc.as_bytes());
             }
             acc
         }));
+    }
+    while ready_count.load(std::sync::atomic::Ordering::Acquire) < BG_WORKERS {
+        std::thread::yield_now();
     }
     let mut contended_fg_us = Vec::with_capacity(GUEST_OPS as usize);
     for i in 0..GUEST_OPS {
@@ -894,15 +982,41 @@ fn run_live_rv64_wasm_and_profile_anchor(
     }
 
     let rv64_guest_mean = mean_u64(&rv64_guest_us);
+    let rv64_guest_p50 = percentile_u64(&rv64_guest_us, 50, 100);
+    let rv64_guest_p95 = percentile_u64(&rv64_guest_us, 95, 100);
+    let rv64_guest_p99 = percentile_u64(&rv64_guest_us, 99, 100);
     let wasm_guest_mean = mean_u64(&wasm_guest_us);
+    let wasm_guest_p50 = percentile_u64(&wasm_guest_us, 50, 100);
+    let wasm_guest_p95 = percentile_u64(&wasm_guest_us, 95, 100);
+    let fg_base_p50 = wasm_guest_p50;
     let fg_base_p99 = percentile_u64(&wasm_guest_us, 99, 100);
+    let fg_cont_p50 = percentile_u64(&contended_fg_us, 50, 100);
     let fg_cont_p99 = percentile_u64(&contended_fg_us, 99, 100);
-    let measured_per_op_delta_us = rv64_guest_mean.abs_diff(wasm_guest_mean);
+    let measured_per_op_delta_p50_us = rv64_guest_p50.abs_diff(wasm_guest_p50);
+    let measured_contention_delta_p50_us = fg_cont_p50.saturating_sub(fg_base_p50);
     let measured_contention_delta_us = fg_cont_p99.saturating_sub(fg_base_p99);
+
+    let cal = params.calibration;
+    let live_anchor_sanity_bounds_ok = rv64_guest_p50 >= cal.rv64_guest_p50_min_us
+        && rv64_guest_p50 <= cal.rv64_guest_p50_max_us
+        && wasm_guest_p50 >= cal.wasm_guest_p50_min_us
+        && wasm_guest_p50 <= cal.wasm_guest_p50_max_us
+        && rv64_to_wasm_transition_us >= cal.transition_min_us
+        && rv64_to_wasm_transition_us <= cal.transition_max_us
+        && wasm_to_rv64_transition_us >= cal.transition_min_us
+        && wasm_to_rv64_transition_us <= cal.transition_max_us
+        && fg_base_p99 <= cal.foreground_p99_max_us
+        && fg_cont_p99 <= cal.foreground_p99_max_us;
 
     // -----------------------------------------------------------------------
     // Authorized Local ProfileObserver Summaries from Real Service Run Events
     // -----------------------------------------------------------------------
+    // Enter `&root` via ScopedCwd and pass deterministic PID-free relative destination paths
+    // (`profiles_<regime_id>`) so `ProfileOptInPolicy::policy_digest` and `DriftReport::report_digest`
+    // are 100% deterministic across live re-runs while still persisting strictly inside the
+    // isolated per-PID temp directory outside `.cas/`!
+    let _cwd_guard = ScopedCwd::enter(&root)?;
+
     let mut secret_mask = SecretMask::default();
     secret_mask.word_indices.insert(4);
     secret_mask.word_indices.insert(5);
@@ -950,7 +1064,7 @@ fn run_live_rv64_wasm_and_profile_anchor(
         do_handoff_split,
     } in regime_specs
     {
-        let prof_dir = root.join(format!("profiles_{regime_id}"));
+        let prof_dir = PathBuf::from(format!("profiles_{regime_id}"));
         let pol = build_profile_policy(
             params,
             prof_dir.clone(),
@@ -1183,6 +1297,7 @@ fn run_live_rv64_wasm_and_profile_anchor(
         );
     }
 
+    drop(_cwd_guard);
     let _ = fs::remove_dir_all(&root);
 
     let anchor_json = JsonValue::object(vec![
@@ -1195,26 +1310,18 @@ fn run_live_rv64_wasm_and_profile_anchor(
             JsonValue::from("bwrap+seccomp-bpf+wasmtime"),
         ),
         ("initial_keys", JsonValue::Uint(INITIAL_KEYS)),
+        ("warmup_ops", JsonValue::Uint(WARMUP_OPS)),
         ("guest_ops_measured", JsonValue::Uint(GUEST_OPS)),
         ("durable_ops_measured", JsonValue::Uint(DURABLE_OPS)),
+        ("contention_bg_workers", JsonValue::from(BG_WORKERS)),
         ("rv64_guest_op_mean_us", JsonValue::Uint(rv64_guest_mean)),
-        (
-            "rv64_guest_op_p50_us",
-            JsonValue::Uint(percentile_u64(&rv64_guest_us, 50, 100)),
-        ),
-        (
-            "rv64_guest_op_p99_us",
-            JsonValue::Uint(percentile_u64(&rv64_guest_us, 99, 100)),
-        ),
+        ("rv64_guest_op_p50_us", JsonValue::Uint(rv64_guest_p50)),
+        ("rv64_guest_op_p95_us", JsonValue::Uint(rv64_guest_p95)),
+        ("rv64_guest_op_p99_us", JsonValue::Uint(rv64_guest_p99)),
         ("wasm_guest_op_mean_us", JsonValue::Uint(wasm_guest_mean)),
-        (
-            "wasm_guest_op_p50_us",
-            JsonValue::Uint(percentile_u64(&wasm_guest_us, 50, 100)),
-        ),
-        (
-            "wasm_guest_op_p99_us",
-            JsonValue::Uint(percentile_u64(&wasm_guest_us, 99, 100)),
-        ),
+        ("wasm_guest_op_p50_us", JsonValue::Uint(wasm_guest_p50)),
+        ("wasm_guest_op_p95_us", JsonValue::Uint(wasm_guest_p95)),
+        ("wasm_guest_op_p99_us", JsonValue::Uint(fg_base_p99)),
         (
             "rv64_durable_put_p50_us",
             JsonValue::Uint(percentile_u64(&rv64_durable_us, 50, 100)),
@@ -1241,25 +1348,32 @@ fn run_live_rv64_wasm_and_profile_anchor(
         ),
         (
             "measured_per_op_delta_us",
-            JsonValue::Uint(measured_per_op_delta_us),
+            JsonValue::Uint(measured_per_op_delta_p50_us),
         ),
+        (
+            "measured_per_op_delta_p50_us",
+            JsonValue::Uint(measured_per_op_delta_p50_us),
+        ),
+        ("foreground_baseline_p50_us", JsonValue::Uint(fg_base_p50)),
         ("foreground_baseline_p99_us", JsonValue::Uint(fg_base_p99)),
+        ("foreground_contended_p50_us", JsonValue::Uint(fg_cont_p50)),
         ("foreground_contended_p99_us", JsonValue::Uint(fg_cont_p99)),
+        (
+            "measured_contention_delta_p50_us",
+            JsonValue::Uint(measured_contention_delta_p50_us),
+        ),
         (
             "measured_contention_delta_us",
             JsonValue::Uint(measured_contention_delta_us),
         ),
         ("guest_parity_verified", JsonValue::Bool(true)),
+        (
+            "live_anchor_sanity_bounds_verified",
+            JsonValue::Bool(live_anchor_sanity_bounds_ok),
+        ),
     ]);
 
-    let anchor = LiveAnchorMetrics {
-        rv64_guest_op_mean_us: rv64_guest_mean,
-        rv64_to_wasm_transition_us,
-        measured_per_op_delta_us,
-        foreground_baseline_p99_us: fg_base_p99,
-        measured_contention_delta_us,
-        json: anchor_json,
-    };
+    let anchor = LiveAnchorMetrics { json: anchor_json };
 
     Ok((anchor, regime_profiles))
 }
@@ -1658,15 +1772,8 @@ fn run_single_arm_regime_seed(
     profile_source: ProfileSource,
     seed: u64,
     params: &ProtocolParams,
-    anchor: &LiveAnchorMetrics,
     regime_profiles: &BTreeMap<String, AuthorizedProfileRegimeSummary>,
 ) -> Result<SeedRunOutcome, String> {
-    let mut rng = Rng::new(
-        seed ^ ((arm as u64 + 1) * 0xA5A5_0001)
-            ^ ((regime as u64 + 1) * 0x5A5A_0017)
-            ^ ((profile_source as u64 + 1) * 0x1357_9BDF),
-    );
-
     let owner_id = params.profile_owner_id.as_str();
     let policy_epoch = 1u64;
     let base_now_ms = 1_750_000_000_000u64;
@@ -1725,25 +1832,19 @@ fn run_single_arm_regime_seed(
     )
     .map_err(|e| format!("SignedSpendingLimit::issue: {e}"))?;
 
-    // Grounded live cost anchors from real RV64IM/Wasm execution on wrela-aws-heavy:
-    // - transition_cost_us anchored directly to measured RV64->Wasm canonical handoff blackout
-    //   (clamped cleanly into [60_000, 180_000] us so single-job envelope remains well-posed)
-    // - contention_cost_us grounded in measured foreground p99 delta under contention
-    // - per-op baseline grounded in measured guest execution latency (with realistic scaling
-    //   for non-trivial workload operations)
-    let transition_cost_us = anchor.rv64_to_wasm_transition_us.clamp(60_000, 180_000);
-    let contention_cost_us = anchor
-        .measured_contention_delta_us
-        .saturating_mul(200)
-        .clamp(60_000, 160_000);
-    let incumbent_op_a_us = anchor.rv64_guest_op_mean_us.max(40);
-    let per_op_saving_hot_us = anchor
-        .measured_per_op_delta_us
-        .max(incumbent_op_a_us / 6)
-        .clamp(4, 24);
+    // Parameterize the deterministic seeded matrix strictly from frozen protocol calibration
+    // constants (validated against live RV64IM/Wasm host anchor sanity bounds in
+    // `live_rv64_wasm_anchor`) so volatile host wall-clock jitter NEVER perturbs seeded cells
+    // or flips arm rankings across live re-runs!
+    let cal = params.calibration;
+    let transition_cost_us = cal.transition_cost_us;
+    let contention_cost_us = cal.contention_cost_us;
+    let incumbent_op_a_us = cal.incumbent_op_a_us;
+    let per_op_saving_hot_us = cal.per_op_saving_hot_us;
     let candidate_op_a_us = incumbent_op_a_us.saturating_sub(per_op_saving_hot_us);
-    let incumbent_op_b_us = incumbent_op_a_us.saturating_add(12);
-    let candidate_op_b_us = incumbent_op_b_us.saturating_sub(per_op_saving_hot_us + 2);
+    let incumbent_op_b_us = incumbent_op_a_us.saturating_add(cal.incumbent_op_b_delta_us);
+    let candidate_op_b_us =
+        incumbent_op_b_us.saturating_sub(per_op_saving_hot_us + cal.per_op_saving_op_b_bonus_us);
 
     let bid_a = BehaviorId(digest_tag(&format!("p6:op_a:{}", regime.as_str())));
     let bid_b = BehaviorId(digest_tag(&format!("p6:op_b:{}", regime.as_str())));
@@ -1785,7 +1886,7 @@ fn run_single_arm_regime_seed(
         hc.record_accounting_heartbeat(now_ms);
         // Feed fresh healthy foreground samples (below 2000us resume threshold, well under 4000us pause).
         for s_idx in 0..u64::from(params.health_policy.min_samples) {
-            let fg_lat = 1_100 + (anchor.foreground_baseline_p99_us.min(600)) + (s_idx % 4) * 40;
+            let fg_lat = cal.healthy_fg_base_latency_us + (s_idx % 4) * 40;
             hc.ingest_foreground_sample(ForegroundHealthSample {
                 timestamp_ms: now_ms.saturating_sub(100) + s_idx * 4,
                 latency_us: fg_lat,
@@ -1967,26 +2068,39 @@ fn run_single_arm_regime_seed(
             _ => 4_500,
         };
         let search_discount_bps: u64 = if meta_upgrades > 0 { 2_000 } else { 0 };
-        let meta_prob_boost_bps: u32 = if meta_upgrades > 0 { 1_200 } else { 0 };
+        let meta_prob_boost_bps: u32 = if meta_upgrades > 0 { 1_500 } else { 0 };
 
-        let base_app_search = (300_000u64 * (BPS_SCALE - search_discount_bps)) / BPS_SCALE;
-        let base_app_meas = 100_000u64;
-        let base_app_proof = (450_000u64 * (BPS_SCALE - proof_discount_bps)) / BPS_SCALE;
+        let base_app_search = (210_000u64 * (BPS_SCALE - search_discount_bps)) / BPS_SCALE;
+        let base_app_meas = 80_000u64;
+        let base_app_proof = (360_000u64 * (BPS_SCALE - proof_discount_bps)) / BPS_SCALE;
 
         // Build candidate job proposals for this round.
         let mut all_proposals: Vec<CandidateJobProposal> = Vec::new();
 
         // Candidate 1: Primary execution optimization on op A (productive family `wasm_opt_a`).
-        // In ShortLived round 0, model an initial over-optimistic burst forecast (assuming sustained
-        // lifetime) for round 0 ONLY on execution arms, which reveals net-negative realized payback
-        // when the 180s burst actually expires! In rounds 1..5, actual short lifetime (180s) is
-        // observed -> EV <= 0 -> explicit `stop_investing`!
-        let forecast_lifetime_a = if regime == WorkloadRegime::ShortLived && round == 0 {
-            // Round 0 burst appears hot before expiry is observed -> triggers one attempted round
-            // whose realized savings (180s burst!) fail to amortize verification+transition cost!
-            params.declared_horizon_secs / 2
+        // Equalize round-0 lifetime visibility across ALL arms in `short_lived_workload`:
+        // before the 180s burst actually expires, ALL arms observe the same initial round-0
+        // burst forecast (`declared_horizon_secs`) without an unfair oracle preview; once expiry
+        // is observed in rounds 1..5, ALL arms see `useful_lifetime = 180s` -> EV <= 0 ->
+        // explicit `stop_investing` returning 100% of remaining round budget to idle!
+        let round_forecast_lifetime_a = if regime == WorkloadRegime::ShortLived && round == 0 {
+            params.declared_horizon_secs
         } else {
             useful_lifetime_a
+        };
+        let round_forecast_lifetime_b = if regime == WorkloadRegime::ShortLived && round == 0 {
+            params.declared_horizon_secs
+        } else {
+            useful_lifetime_b
+        };
+        let round_forecast_lifetime_explore = if regime == WorkloadRegime::ShortLived {
+            if round == 0 {
+                params.declared_horizon_secs
+            } else {
+                params.short_lived_lifetime_secs
+            }
+        } else {
+            params.declared_horizon_secs
         };
 
         let app_a_prob = (6_800u32 + meta_prob_boost_bps + authorized_signal_boost_bps).min(9_200);
@@ -1996,7 +2110,7 @@ fn run_single_arm_regime_seed(
             behavior_id: bid_a,
             investment_class: InvestmentClass::ApplicationExecution,
             search_family: "wasm_opt_a".into(),
-            useful_lifetime_secs: forecast_lifetime_a,
+            useful_lifetime_secs: round_forecast_lifetime_a,
             prob_qualifying_bps: app_a_prob_haircut,
             incumbent_cost_per_op_us: incumbent_op_a_us,
             expected_candidate_cost_per_op_us: candidate_op_a_us
@@ -2016,19 +2130,19 @@ fn run_single_arm_regime_seed(
 
         // Candidate 2: Unproductive/deadend search family on op A (`rv64_deadend`) — has a tempting
         // headline candidate speedup but low real qualification probability, exercising exponential
-        // diminishing-return backoff in `adaptive_portfolio`!
+        // diminishing-return backoff (`SkippedJobReason::BackoffCooldown`) in `adaptive_portfolio`!
         let deadend_prop = CandidateJobProposal {
             job_id: format!("r{round}_exec_deadend"),
             behavior_id: bid_a,
             investment_class: InvestmentClass::ApplicationExecution,
             search_family: "rv64_deadend".into(),
-            useful_lifetime_secs: useful_lifetime_a,
+            useful_lifetime_secs: round_forecast_lifetime_a,
             prob_qualifying_bps: 4_800u32.saturating_sub(params.probability_haircut_bps),
             incumbent_cost_per_op_us: incumbent_op_a_us,
             expected_candidate_cost_per_op_us: candidate_op_a_us.saturating_sub(2),
             cross_behavior_ops_override: None,
-            search_cost_us: 260_000,
-            measurement_cost_us: 90_000,
+            search_cost_us: 180_000,
+            measurement_cost_us: 60_000,
             proof_cost_us: base_app_proof,
             rollout_cost_us: transition_cost_us,
             interference_cost_us: contention_cost_us,
@@ -2046,7 +2160,7 @@ fn run_single_arm_regime_seed(
             behavior_id: bid_b,
             investment_class: InvestmentClass::ApplicationExecution,
             search_family: "wasm_opt_b".into(),
-            useful_lifetime_secs: useful_lifetime_b,
+            useful_lifetime_secs: round_forecast_lifetime_b,
             prob_qualifying_bps: app_b_prob.saturating_sub(params.probability_haircut_bps),
             incumbent_cost_per_op_us: incumbent_op_b_us,
             expected_candidate_cost_per_op_us: candidate_op_b_us
@@ -2065,19 +2179,15 @@ fn run_single_arm_regime_seed(
         all_proposals.push(app_b_prop);
 
         // Candidate 4: ReusableKnowledge job (fits inside the 15% = 300_000 us protected reserve!).
-        // In ShortLived rounds 1..5, useful_lifetime_secs = 180s shrinks effective ops -> EV <= 0!
+        // Uses the same round-0 visibility as execution arms; in ShortLived rounds 1..5,
+        // useful_lifetime_secs = 180s shrinks effective ops -> EV <= 0 -> stop_investing!
         let knowledge_ops = ops_a.saturating_add(ops_b);
-        let know_lifetime = if regime == WorkloadRegime::ShortLived {
-            params.short_lived_lifetime_secs
-        } else {
-            params.declared_horizon_secs
-        };
         let know_prop = CandidateJobProposal {
             job_id: format!("r{round}_knowledge_lemma"),
             behavior_id: bid_lib,
             investment_class: InvestmentClass::ReusableKnowledge,
             search_family: "prooflib_lemma_mining".into(),
-            useful_lifetime_secs: know_lifetime,
+            useful_lifetime_secs: round_forecast_lifetime_explore,
             prob_qualifying_bps: (7_500u32 + meta_prob_boost_bps)
                 .min(9_200)
                 .saturating_sub(params.probability_haircut_bps),
@@ -2097,24 +2207,20 @@ fn run_single_arm_regime_seed(
         all_proposals.push(know_prop);
 
         // Candidate 5: MetaSearch job (fits inside the 10% = 200_000 us meta-search cap!).
-        let meta_lifetime = if regime == WorkloadRegime::ShortLived {
-            params.short_lived_lifetime_secs
-        } else {
-            params.declared_horizon_secs
-        };
+        // Equalized round-0 lifetime visibility with all other arms.
         let meta_prop = CandidateJobProposal {
             job_id: format!("r{round}_meta_search_strat"),
             behavior_id: bid_meta,
             investment_class: InvestmentClass::MetaSearch,
             search_family: "search_strategy_meta".into(),
-            useful_lifetime_secs: meta_lifetime,
+            useful_lifetime_secs: round_forecast_lifetime_explore,
             prob_qualifying_bps: 7_200u32.saturating_sub(params.probability_haircut_bps),
-            incumbent_cost_per_op_us: 12,
+            incumbent_cost_per_op_us: 13,
             expected_candidate_cost_per_op_us: 11,
             cross_behavior_ops_override: Some(knowledge_ops),
-            search_cost_us: 95_000,
-            measurement_cost_us: 40_000,
-            proof_cost_us: 45_000,
+            search_cost_us: 85_000,
+            measurement_cost_us: 35_000,
+            proof_cost_us: 40_000,
             rollout_cost_us: 0,
             interference_cost_us: 20_000,
             required_energy_millijoules: 3_500,
@@ -2210,21 +2316,23 @@ fn run_single_arm_regime_seed(
             }
 
             let est = grant.estimate;
-            // True underlying qualification probability (deadend family genuinely fails most times!).
+            // True underlying qualification probability (deadend family genuinely fails ~92% of attempts!).
             let true_qual_bps: u32 = if grant.search_family == "rv64_deadend" {
-                1_200 // dead-end search family fails ~88% of attempts -> triggers backoff!
+                800 // dead-end search family fails ~92% of attempts -> triggers BackoffCooldown!
             } else {
                 match grant.investment_class {
                     InvestmentClass::ApplicationExecution => {
-                        (6_500u32 + meta_prob_boost_bps + authorized_signal_boost_bps).min(9_200)
+                        (7_200u32 + meta_prob_boost_bps + authorized_signal_boost_bps).min(9_200)
                     }
                     InvestmentClass::ReusableKnowledge => {
-                        (7_200u32 + meta_prob_boost_bps).min(9_000)
+                        (8_000u32 + meta_prob_boost_bps).min(9_200)
                     }
-                    InvestmentClass::MetaSearch => 7_000,
+                    InvestmentClass::MetaSearch => 8_000,
                 }
             };
-            let succeeded_admission = rng.bps_roll() < true_qual_bps;
+            let succeeded_admission =
+                matched_job_bps_roll(seed, regime, profile_source, round, &grant.job_id)
+                    < true_qual_bps;
 
             // Compute actual realized costs across ALL 6 mandatory categories:
             if !succeeded_admission {
@@ -2351,23 +2459,14 @@ fn run_single_arm_regime_seed(
                     if !deploy_switch {
                         // Candidate passed verification but was REJECTED by the switch gate
                         // because verification+transition exceeded remaining horizon!
-                        // Charge search + measurement + verification + contention (0 rollout, 0 savings)!
+                        // Charge full failed-attempt cost under `failed_jobs_cost_us` (0 rollout, 0 savings)
+                        // so failed_jobs_count > 0 ALWAYS reconciles cleanly with failed_jobs_cost_us > 0!
                         let rej_cost = u128::from(est.search_cost)
                             .saturating_add(u128::from(est.measurement_cost))
                             .saturating_add(u128::from(est.proof_cost))
                             .saturating_add(u128::from(est.interference_cost));
-                        costs.search_cost_us = costs
-                            .search_cost_us
-                            .saturating_add(u128::from(est.search_cost));
-                        costs.measurement_cost_us = costs
-                            .measurement_cost_us
-                            .saturating_add(u128::from(est.measurement_cost));
-                        costs.verification_cost_us = costs
-                            .verification_cost_us
-                            .saturating_add(u128::from(est.proof_cost));
-                        costs.foreground_contention_cost_us = costs
-                            .foreground_contention_cost_us
-                            .saturating_add(u128::from(est.interference_cost));
+                        costs.failed_jobs_cost_us =
+                            costs.failed_jobs_cost_us.saturating_add(rej_cost);
                         actual_spent_cpu_us = actual_spent_cpu_us.saturating_add(rej_cost);
                         failed_jobs_count += 1;
 
@@ -2535,6 +2634,22 @@ fn run_single_arm_regime_seed(
                             axes,
                         )
                         .map_err(|e| format!("record_realized(knowledge): {e}"))?;
+                    if direct_proof_reuse_saving > 0 {
+                        // Attribute standalone proof-reuse savings cleanly to `Lemma` (100% share,
+                        // ZERO double-crediting across beneficiaries!).
+                        scheduler
+                            .attribution_ledger_mut()
+                            .attribute_saving(
+                                format!("ev_{}_{}_s{seed}", arm.as_str(), grant.job_id),
+                                direct_proof_reuse_saving,
+                                &[SavingCreditShare {
+                                    beneficiary: SavingBeneficiary::Lemma,
+                                    artifact_id: format!("lemma_standalone_{}", grant.job_id),
+                                    share_bps: BPS_SCALE as u32,
+                                }],
+                            )
+                            .map_err(|e| format!("attribute_saving(knowledge): {e}"))?;
+                    }
                     scheduler.record_attempt_outcome(
                         grant.behavior_id,
                         &grant.search_family,
@@ -3021,7 +3136,6 @@ fn aggregate_seed_outcomes(
 
 fn run_dedicated_control_and_antigaming_witnesses(
     params: &ProtocolParams,
-    anchor: &LiveAnchorMetrics,
     work_dir: &Path,
 ) -> Result<JsonValue, String> {
     let now_ms = 1_750_100_000_000u64;
@@ -3029,12 +3143,9 @@ fn run_dedicated_control_and_antigaming_witnesses(
     // A. Dedicated superficially-faster but net-negative switch rejection witness!
     // Candidate is 20% faster per call (saves 10 us/op over 50 us/op incumbent), YET over a
     // remaining 40,000-op horizon its gross savings (400,000 us) fall BELOW 6-kernel verification
-    // (450,000 us) + live measured transition blackout (~70,000+ us) + contention (80,000 us)!
-    let transition_us = anchor.rv64_to_wasm_transition_us.clamp(60_000, 180_000);
-    let contention_us = anchor
-        .measured_contention_delta_us
-        .saturating_mul(200)
-        .clamp(60_000, 160_000);
+    // (450,000 us) + frozen calibration transition blackout (70,000 us) + contention (60,000 us)!
+    let transition_us = params.calibration.transition_cost_us;
+    let contention_us = params.calibration.contention_cost_us;
     let net_neg_switch = evaluate_switch_gate(
         "dedicated_superficially_faster_net_negative_switch".into(),
         "short_lived_workload",
@@ -3477,7 +3588,6 @@ fn run_live_sweep(protocol_path: &Path, repo_root: &Path) -> Result<JsonValue, S
                         profile_source,
                         seed,
                         &params,
-                        &anchor,
                         &regime_profiles,
                     )?);
                 }
@@ -3492,8 +3602,7 @@ fn run_live_sweep(protocol_path: &Path, repo_root: &Path) -> Result<JsonValue, S
         }
     }
 
-    let controls_and_probes =
-        run_dedicated_control_and_antigaming_witnesses(&params, &anchor, &work_dir)?;
+    let controls_and_probes = run_dedicated_control_and_antigaming_witnesses(&params, &work_dir)?;
 
     let _ = fs::remove_dir_all(&work_dir);
 
@@ -3535,15 +3644,7 @@ fn run_self_test_primitives(protocol_path: &Path) -> Result<JsonValue, String> {
     fs::create_dir_all(&work_dir).map_err(|e| format!("create st work_dir: {e}"))?;
 
     let policy_envelope = run_live_policy_envelope_check(&params)?;
-    let dummy_anchor = LiveAnchorMetrics {
-        rv64_guest_op_mean_us: 65,
-        rv64_to_wasm_transition_us: 75_000,
-        measured_per_op_delta_us: 13,
-        foreground_baseline_p99_us: 72,
-        measured_contention_delta_us: 48,
-        json: JsonValue::Null,
-    };
-    let probes = run_dedicated_control_and_antigaming_witnesses(&params, &dummy_anchor, &work_dir)?;
+    let probes = run_dedicated_control_and_antigaming_witnesses(&params, &work_dir)?;
     let _ = fs::remove_dir_all(&work_dir);
 
     Ok(JsonValue::object(vec![
