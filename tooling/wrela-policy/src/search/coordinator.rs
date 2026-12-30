@@ -22,6 +22,10 @@ use crate::search::storage::{
     COORDINATOR_STATE_SCHEMA_KIND, COORDINATOR_STATE_SCHEMA_VERSION, ExperimentalJobStore,
 };
 
+/// Hard per-job cap on untrusted Tier 3 screening notes persisted to experimental storage.
+pub const MAX_SCREENING_NOTES_PER_JOB: usize = 32;
+const MAX_JOB_SCREENING_WARNINGS: usize = 16;
+
 fn now_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -493,6 +497,7 @@ pub struct SearchJobRecord {
     pub created_unix_secs: u64,
     pub admitted_receipt_ids: Vec<Digest>,
     pub screen_record_ids: Vec<Digest>,
+    pub screening_note_warnings: Vec<String>,
     pub proposal_content_digests: Vec<ProposalContentDigest>,
     pub usage: ProducerResourceUsage,
 }
@@ -528,6 +533,15 @@ impl SearchJobRecord {
                 ),
             ),
             (
+                "screening_note_warnings",
+                JsonValue::Array(
+                    self.screening_note_warnings
+                        .iter()
+                        .map(|s| JsonValue::Str(s.clone()))
+                        .collect(),
+                ),
+            ),
+            (
                 "proposal_content_digests",
                 JsonValue::Array(
                     self.proposal_content_digests
@@ -556,6 +570,26 @@ impl SearchJobRecord {
                 );
             }
             Ok(out)
+        };
+        let screening_note_warnings = match val.get("screening_note_warnings") {
+            None => Vec::new(),
+            Some(v) => {
+                let arr = v.as_array().ok_or_else(|| {
+                    SearchError::CorruptExperimentalState(
+                        "screening_note_warnings must be array".into(),
+                    )
+                })?;
+                let mut out = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let s = item.as_str().ok_or_else(|| {
+                        SearchError::CorruptExperimentalState(
+                            "screening_note_warnings element must be string".into(),
+                        )
+                    })?;
+                    out.push(s.to_string());
+                }
+                out
+            }
         };
         let bid = BehaviorId::from_hex(
             val.req_str("behavior_id")
@@ -600,6 +634,7 @@ impl SearchJobRecord {
                 .map_err(SearchError::CorruptExperimentalState)?,
             admitted_receipt_ids: parse_digests("admitted_receipt_ids")?,
             screen_record_ids: parse_digests("screen_record_ids")?,
+            screening_note_warnings,
             proposal_content_digests,
             usage: ProducerResourceUsage::from_json(
                 val.req_object("usage")
@@ -1010,6 +1045,12 @@ impl ConcurrentCancelHandle {
         }
     }
 
+    pub fn unregister(&self, job_id: &str) {
+        if let Ok(mut guard) = self.tokens.lock() {
+            guard.remove(job_id);
+        }
+    }
+
     pub fn cancel_job(&self, job_id: &str) -> bool {
         if let Ok(guard) = self.tokens.lock()
             && let Some(tok) = guard.get(job_id)
@@ -1288,6 +1329,7 @@ impl SearchCoordinator {
             created_unix_secs: now_unix_secs(),
             admitted_receipt_ids: Vec::new(),
             screen_record_ids: Vec::new(),
+            screening_note_warnings: Vec::new(),
             proposal_content_digests: Vec::new(),
             usage: ProducerResourceUsage::default(),
         };
@@ -1385,6 +1427,15 @@ impl SearchCoordinator {
                 .jobs
                 .get(job_id)
                 .ok_or_else(|| SearchError::JobNotFound(job_id.to_string()))?;
+            if job.status.is_terminal() || job.cancel_requested {
+                return Err(SearchError::InvalidStateTransition {
+                    job_id: job_id.to_string(),
+                    detail: format!(
+                        "cannot evaluate proposal for terminal or cancelled job (cancel_requested={}, status={:?})",
+                        job.cancel_requested, job.status
+                    ),
+                });
+            }
             (
                 job.behavior_id,
                 job.producer_id.clone(),
@@ -1459,9 +1510,12 @@ impl SearchCoordinator {
                 if admitted_ref.behavior_id() != behavior_id
                     || admitted_ref.target_id() != pinned_contract.target_id
                 {
-                    return Err(SearchError::ContractMismatch(format!(
-                        "admitted receipt {receipt_id} does not match pinned contract"
-                    )));
+                    return Err(SearchError::VerificationFailed {
+                        receipt_id: Some(receipt_id),
+                        reason: format!(
+                            "admitted receipt {receipt_id} does not match pinned contract"
+                        ),
+                    });
                 }
                 acct.proposals_admitted = acct.proposals_admitted.saturating_add(1);
                 self.state.dedup_index.insert(
@@ -1544,6 +1598,76 @@ impl SearchCoordinator {
         Ok(disposition)
     }
 
+    fn check_persistent_producer_resource_quota(
+        &mut self,
+        producer_id: &str,
+    ) -> Result<(), SearchError> {
+        let quota = self.config.quota_for(producer_id);
+        let acct = self
+            .state
+            .producer_accounting
+            .get(producer_id)
+            .cloned()
+            .unwrap_or_default();
+        if acct.total_wall_ms >= quota.max_total_wall_ms {
+            self.state.quota_rejections = self.state.quota_rejections.saturating_add(1);
+            self.store.save_coordinator_state(&self.state)?;
+            return Err(SearchError::QuotaExceeded {
+                producer_id: producer_id.to_string(),
+                limit: format!(
+                    "max_total_wall_ms ({}/{})",
+                    acct.total_wall_ms, quota.max_total_wall_ms
+                ),
+            });
+        }
+        if acct.total_cpu_ms >= quota.max_total_cpu_ms {
+            self.state.quota_rejections = self.state.quota_rejections.saturating_add(1);
+            self.store.save_coordinator_state(&self.state)?;
+            return Err(SearchError::QuotaExceeded {
+                producer_id: producer_id.to_string(),
+                limit: format!(
+                    "max_total_cpu_ms ({}/{})",
+                    acct.total_cpu_ms, quota.max_total_cpu_ms
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    fn check_cumulative_job_limits(
+        usage: ProducerResourceUsage,
+        limits: JobResourceLimits,
+    ) -> Option<String> {
+        if usage.wall_ms > limits.max_wall_ms {
+            Some(format!(
+                "cumulative wall_ms {} exceeded limit {}",
+                usage.wall_ms, limits.max_wall_ms
+            ))
+        } else if usage.cpu_ms > limits.max_cpu_ms {
+            Some(format!(
+                "cumulative cpu_ms {} exceeded limit {}",
+                usage.cpu_ms, limits.max_cpu_ms
+            ))
+        } else if usage.peak_rss_kib > limits.max_peak_rss_kib {
+            Some(format!(
+                "peak_rss_kib {} exceeded limit {}",
+                usage.peak_rss_kib, limits.max_peak_rss_kib
+            ))
+        } else if usage.proposals_emitted > limits.max_proposals_per_job as u64 {
+            Some(format!(
+                "cumulative proposals_emitted {} exceeded limit {}",
+                usage.proposals_emitted, limits.max_proposals_per_job
+            ))
+        } else if usage.bytes_emitted > limits.max_proposal_bytes {
+            Some(format!(
+                "cumulative bytes_emitted {} exceeded limit {}",
+                usage.bytes_emitted, limits.max_proposal_bytes
+            ))
+        } else {
+            None
+        }
+    }
+
     /// Transitions `job_id` to `Running`, persists state BEFORE invoking the producer, and
     /// returns the pinned [`ProducerJobContext`] and [`CancellationToken`].
     pub fn begin_job_attempt(
@@ -1551,44 +1675,98 @@ impl SearchCoordinator {
         job_id: &str,
         existing_verified_artifact_digests: BTreeSet<Digest>,
     ) -> Result<(ProducerJobContext, CancellationToken), SearchError> {
-        let job = self
-            .state
-            .jobs
-            .get_mut(job_id)
-            .ok_or_else(|| SearchError::JobNotFound(job_id.to_string()))?;
+        let (producer_id, cancel_requested, status, limits, usage) = {
+            let job = self
+                .state
+                .jobs
+                .get(job_id)
+                .ok_or_else(|| SearchError::JobNotFound(job_id.to_string()))?;
+            (
+                job.producer_id.clone(),
+                job.cancel_requested,
+                job.status.clone(),
+                job.limits,
+                job.usage,
+            )
+        };
 
-        if job.cancel_requested {
-            let attempts_used = job.status.attempts_used();
-            job.status = JobStatus::Cancelled {
-                attempts_used,
-                reason: "cancelled before dispatch".into(),
-            };
-            self.store.save_coordinator_state(&self.state)?;
+        if cancel_requested {
+            let attempts_used = status.attempts_used();
+            if !status.is_terminal() {
+                if let Some(job) = self.state.jobs.get_mut(job_id) {
+                    job.status = JobStatus::Cancelled {
+                        attempts_used,
+                        reason: "cancelled before dispatch".into(),
+                    };
+                }
+                let acct = self
+                    .state
+                    .producer_accounting
+                    .entry(producer_id)
+                    .or_default();
+                acct.cancelled_jobs = acct.cancelled_jobs.saturating_add(1);
+                self.store.save_coordinator_state(&self.state)?;
+            }
             return Err(SearchError::InvalidStateTransition {
                 job_id: job_id.to_string(),
                 detail: "job was cancelled before dispatch".into(),
             });
         }
-        if !job.status.is_dispatchable() {
+        if !status.is_dispatchable() {
             return Err(SearchError::InvalidStateTransition {
                 job_id: job_id.to_string(),
-                detail: format!("job is not dispatchable (status={:?})", job.status),
+                detail: format!("job is not dispatchable (status={status:?})"),
             });
         }
-        let next_attempt = job.status.attempts_used().saturating_add(1);
-        let max_attempts = job.limits.max_attempts;
+        let next_attempt = status.attempts_used().saturating_add(1);
+        let max_attempts = limits.max_attempts;
         if next_attempt > max_attempts {
-            job.status = JobStatus::Failed {
-                attempts_used: job.status.attempts_used(),
-                reason: "max_attempts exhausted".into(),
-            };
+            if let Some(job) = self.state.jobs.get_mut(job_id) {
+                job.status = JobStatus::Failed {
+                    attempts_used: status.attempts_used(),
+                    reason: "max_attempts exhausted".into(),
+                };
+            }
+            let acct = self
+                .state
+                .producer_accounting
+                .entry(producer_id)
+                .or_default();
+            acct.failed_jobs = acct.failed_jobs.saturating_add(1);
             self.store.save_coordinator_state(&self.state)?;
             return Err(SearchError::ResourceLimitExceeded {
                 job_id: job_id.to_string(),
                 limit: format!("max_attempts ({max_attempts})"),
             });
         }
+        if let Some(violation) = Self::check_cumulative_job_limits(usage, limits) {
+            if let Some(job) = self.state.jobs.get_mut(job_id) {
+                job.status = JobStatus::Failed {
+                    attempts_used: status.attempts_used(),
+                    reason: violation.clone(),
+                };
+            }
+            let acct = self
+                .state
+                .producer_accounting
+                .entry(producer_id)
+                .or_default();
+            acct.failed_jobs = acct.failed_jobs.saturating_add(1);
+            self.store.save_coordinator_state(&self.state)?;
+            return Err(SearchError::ResourceLimitExceeded {
+                job_id: job_id.to_string(),
+                limit: violation,
+            });
+        }
 
+        // Re-check persistent producer resource quotas BEFORE transitioning to Running.
+        self.check_persistent_producer_resource_quota(&producer_id)?;
+
+        let job = self
+            .state
+            .jobs
+            .get_mut(job_id)
+            .ok_or_else(|| SearchError::JobNotFound(job_id.to_string()))?;
         job.status = JobStatus::Running {
             attempt: next_attempt,
             started_unix_secs: now_unix_secs(),
@@ -1670,7 +1848,7 @@ impl SearchCoordinator {
         let effective_bytes = raw_usage.bytes_emitted.max(actual_bytes_emitted);
 
         // Charge worker resource usage unconditionally (even on cancellation or failure!).
-        {
+        let cumulative_usage = {
             let job = self.state.jobs.get_mut(job_id).unwrap();
             job.usage.wall_ms = job.usage.wall_ms.saturating_add(effective_wall_ms);
             job.usage.cpu_ms = job.usage.cpu_ms.saturating_add(raw_usage.cpu_ms);
@@ -1680,6 +1858,7 @@ impl SearchCoordinator {
                 .proposals_emitted
                 .saturating_add(effective_proposals);
             job.usage.bytes_emitted = job.usage.bytes_emitted.saturating_add(effective_bytes);
+            let snapshot = job.usage;
 
             let acct = self
                 .state
@@ -1690,28 +1869,10 @@ impl SearchCoordinator {
             acct.total_cpu_ms = acct.total_cpu_ms.saturating_add(raw_usage.cpu_ms);
             acct.max_peak_rss_kib = acct.max_peak_rss_kib.max(raw_usage.peak_rss_kib);
             acct.total_bytes_emitted = acct.total_bytes_emitted.saturating_add(effective_bytes);
-        }
-
-        // Persist any unverified screening notes outside .cas/.
-        let notes = match &outcome {
-            ProducerOutcome::Produced {
-                screening_notes, ..
-            }
-            | ProducerOutcome::NoCandidateFound {
-                screening_notes, ..
-            } => screening_notes.as_slice(),
-            _ => &[],
+            snapshot
         };
-        for note in notes {
-            self.store.write_screen_record(note)?;
-            if let Some(job) = self.state.jobs.get_mut(job_id)
-                && !job.screen_record_ids.contains(&note.screen_id)
-            {
-                job.screen_record_ids.push(note.screen_id);
-            }
-        }
 
-        // Handle cancellation first.
+        // Handle cancellation FIRST — before persisting any untrusted screening_notes!
         if cancel_req || matches!(outcome, ProducerOutcome::Cancelled { .. }) {
             let status = JobStatus::Cancelled {
                 attempts_used: attempt,
@@ -1731,46 +1892,9 @@ impl SearchCoordinator {
             return Ok(status);
         }
 
-        // Enforce per-job hard resource ceilings fail-closed before admitting any proposal.
-        let mut resource_violation: Option<String> = None;
-        if effective_wall_ms > limits.max_wall_ms {
-            resource_violation = Some(format!(
-                "wall_ms {effective_wall_ms} exceeded limit {}",
-                limits.max_wall_ms
-            ));
-        } else if raw_usage.cpu_ms > limits.max_cpu_ms {
-            resource_violation = Some(format!(
-                "cpu_ms {} exceeded limit {}",
-                raw_usage.cpu_ms, limits.max_cpu_ms
-            ));
-        } else if raw_usage.peak_rss_kib > limits.max_peak_rss_kib {
-            resource_violation = Some(format!(
-                "peak_rss_kib {} exceeded limit {}",
-                raw_usage.peak_rss_kib, limits.max_peak_rss_kib
-            ));
-        } else if let ProducerOutcome::Produced { ref bundles, .. } = outcome {
-            if bundles.len() > limits.max_proposals_per_job {
-                resource_violation = Some(format!(
-                    "proposal count {} exceeded limit {}",
-                    bundles.len(),
-                    limits.max_proposals_per_job
-                ));
-            } else {
-                let actual_bytes: u64 = bundles
-                    .iter()
-                    .fold(0u64, |acc, b| acc.saturating_add(b.total_payload_bytes()));
-                if actual_bytes > limits.max_proposal_bytes
-                    || raw_usage.bytes_emitted > limits.max_proposal_bytes
-                {
-                    resource_violation = Some(format!(
-                        "emitted bytes ({actual_bytes} / reported {}) exceeded limit {}",
-                        raw_usage.bytes_emitted, limits.max_proposal_bytes
-                    ));
-                }
-            }
-        }
-
-        if let Some(reason) = resource_violation {
+        // Enforce cumulative per-job hard resource ceilings SECOND — before persisting any
+        // untrusted screening_notes or admitting any proposal.
+        if let Some(reason) = Self::check_cumulative_job_limits(cumulative_usage, limits) {
             let screen = UnverifiedScreenRecord::new(
                 ProposalContentDigest::new(Digest::from_bytes([0u8; 32])),
                 behavior_id,
@@ -1787,13 +1911,36 @@ impl SearchCoordinator {
                 },
                 now_unix_secs(),
             );
-            self.store.write_screen_record(&screen)?;
+            let mut io_propagate: Option<SearchError> = None;
+            match self.store.write_screen_record(&screen) {
+                Ok(_) => {
+                    if let Some(job) = self.state.jobs.get_mut(job_id)
+                        && !job.screen_record_ids.contains(&screen.screen_id)
+                    {
+                        job.screen_record_ids.push(screen.screen_id);
+                    }
+                }
+                Err(SearchError::GlobalCapacityExceeded {
+                    current_jobs,
+                    max_jobs,
+                }) => {
+                    if let Some(job) = self.state.jobs.get_mut(job_id)
+                        && job.screening_note_warnings.len() < MAX_JOB_SCREENING_WARNINGS
+                    {
+                        job.screening_note_warnings.push(format!(
+                            "resource-limit diagnostic screen dropped: store capacity {current_jobs}/{max_jobs}"
+                        ));
+                    }
+                }
+                Err(e) => {
+                    io_propagate = Some(e);
+                }
+            }
             let status = JobStatus::Failed {
                 attempts_used: attempt,
                 reason,
             };
             if let Some(job) = self.state.jobs.get_mut(job_id) {
-                job.screen_record_ids.push(screen.screen_id);
                 job.status = status.clone();
             }
             let acct = self
@@ -1802,10 +1949,138 @@ impl SearchCoordinator {
                 .entry(producer_id)
                 .or_default();
             acct.failed_jobs = acct.failed_jobs.saturating_add(1);
-            self.store.save_coordinator_state(&self.state)?;
+            let save_res = self.store.save_coordinator_state(&self.state);
+            if let Some(err) = io_propagate {
+                return Err(err);
+            }
+            save_res?;
             return Ok(status);
         }
 
+        // Validate and persist untrusted Tier 3 screening_notes outside .cas/, enforcing
+        // behavior/target pinning, per-job cap, and digest integrity. NEVER return early on
+        // note validation/capacity errors before reconciling and persisting terminal job state!
+        let notes = match &outcome {
+            ProducerOutcome::Produced {
+                screening_notes, ..
+            }
+            | ProducerOutcome::NoCandidateFound {
+                screening_notes, ..
+            } => screening_notes.as_slice(),
+            _ => &[],
+        };
+        if !notes.is_empty() {
+            let mut accepted_notes = self
+                .state
+                .jobs
+                .get(job_id)
+                .map_or(0, |j| j.screen_record_ids.len());
+            let mut rejected_note_count = 0usize;
+            let mut first_rejection_reason: Option<String> = None;
+
+            for (idx, note) in notes.iter().enumerate() {
+                if accepted_notes >= MAX_SCREENING_NOTES_PER_JOB {
+                    rejected_note_count += notes.len().saturating_sub(idx);
+                    if first_rejection_reason.is_none() {
+                        first_rejection_reason = Some(format!(
+                            "screening_notes exceeded per-job cap ({MAX_SCREENING_NOTES_PER_JOB})"
+                        ));
+                    }
+                    break;
+                }
+                if note.behavior_id != behavior_id {
+                    rejected_note_count += 1;
+                    if first_rejection_reason.is_none() {
+                        first_rejection_reason = Some(format!(
+                            "untrusted screening note behavior_id {} != pinned behavior_id {behavior_id}",
+                            note.behavior_id
+                        ));
+                    }
+                    continue;
+                }
+                if note.target_id != target_id {
+                    rejected_note_count += 1;
+                    if first_rejection_reason.is_none() {
+                        first_rejection_reason = Some(format!(
+                            "untrusted screening note target_id {} != pinned target_id {target_id}",
+                            note.target_id
+                        ));
+                    }
+                    continue;
+                }
+                match self.store.write_screen_record(note) {
+                    Ok(_) => {
+                        if let Some(job) = self.state.jobs.get_mut(job_id)
+                            && !job.screen_record_ids.contains(&note.screen_id)
+                        {
+                            job.screen_record_ids.push(note.screen_id);
+                            accepted_notes += 1;
+                        }
+                    }
+                    Err(SearchError::CorruptExperimentalState(msg)) => {
+                        rejected_note_count += 1;
+                        if first_rejection_reason.is_none() {
+                            first_rejection_reason = Some(format!(
+                                "untrusted screening note rejected (integrity): {msg}"
+                            ));
+                        }
+                    }
+                    Err(SearchError::GlobalCapacityExceeded {
+                        current_jobs,
+                        max_jobs,
+                    }) => {
+                        rejected_note_count += notes.len().saturating_sub(idx);
+                        if first_rejection_reason.is_none() {
+                            first_rejection_reason = Some(format!(
+                                "untrusted screening note dropped: store screen capacity {current_jobs}/{max_jobs}"
+                            ));
+                        }
+                        break;
+                    }
+                    Err(other) => {
+                        rejected_note_count += notes.len().saturating_sub(idx);
+                        if first_rejection_reason.is_none() {
+                            first_rejection_reason = Some(format!(
+                                "untrusted screening note persistence warning: {other}"
+                            ));
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if rejected_note_count > 0 {
+                let warning_reason = format!(
+                    "rejected/dropped {rejected_note_count} untrusted screening note(s): {}",
+                    first_rejection_reason
+                        .unwrap_or_else(|| "validation or capacity error".to_string())
+                );
+                if let Some(job) = self.state.jobs.get_mut(job_id)
+                    && job.screening_note_warnings.len() < MAX_JOB_SCREENING_WARNINGS
+                {
+                    job.screening_note_warnings.push(warning_reason.clone());
+                }
+                let warning_screen = UnverifiedScreenRecord::new(
+                    ProposalContentDigest::new(Digest::from_bytes([0u8; 32])),
+                    behavior_id,
+                    target_id,
+                    Some(profile_digest),
+                    ScreenOutcome::FailedHeuristicScreen {
+                        reason: warning_reason,
+                    },
+                    ObservedScreenMetrics::default(),
+                    now_unix_secs(),
+                );
+                if self.store.write_screen_record(&warning_screen).is_ok()
+                    && let Some(job) = self.state.jobs.get_mut(job_id)
+                    && !job.screen_record_ids.contains(&warning_screen.screen_id)
+                {
+                    job.screen_record_ids.push(warning_screen.screen_id);
+                }
+            }
+        }
+
+        let mut propagate_err: Option<SearchError> = None;
         let final_status = match outcome {
             ProducerOutcome::Produced { bundles, .. } => {
                 let mut accepted = 0usize;
@@ -1816,11 +2091,15 @@ impl SearchCoordinator {
                         Ok(ProposalDisposition::AdmittedNew { .. }) => accepted += 1,
                         Ok(ProposalDisposition::Deduplicated { .. }) => deduped += 1,
                         Ok(ProposalDisposition::RejectedNew { .. }) => {}
-                        Err(e @ SearchError::QuotaExceeded { .. }) => {
-                            fatal_err = Some(e.to_string());
-                            break;
-                        }
-                        Err(e) => {
+                        Err(e @ SearchError::InvalidProposal(_))
+                        | Err(e @ SearchError::ContractMismatch(_)) => {
+                            let acct = self
+                                .state
+                                .producer_accounting
+                                .entry(producer_id.clone())
+                                .or_default();
+                            acct.proposals_submitted = acct.proposals_submitted.saturating_add(1);
+                            acct.proposals_rejected = acct.proposals_rejected.saturating_add(1);
                             // Record malformed/mismatched proposal strictly as unverified screen.
                             let screen = UnverifiedScreenRecord::new(
                                 ProposalContentDigest::new(Digest::from_bytes([0u8; 32])),
@@ -1833,10 +2112,38 @@ impl SearchCoordinator {
                                 ObservedScreenMetrics::default(),
                                 now_unix_secs(),
                             );
-                            self.store.write_screen_record(&screen)?;
-                            if let Some(job) = self.state.jobs.get_mut(job_id) {
-                                job.screen_record_ids.push(screen.screen_id);
+                            match self.store.write_screen_record(&screen) {
+                                Ok(_) => {
+                                    if let Some(job) = self.state.jobs.get_mut(job_id)
+                                        && !job.screen_record_ids.contains(&screen.screen_id)
+                                    {
+                                        job.screen_record_ids.push(screen.screen_id);
+                                    }
+                                }
+                                Err(cap @ SearchError::GlobalCapacityExceeded { .. }) => {
+                                    fatal_err = Some(cap.to_string());
+                                    break;
+                                }
+                                Err(io_err) => {
+                                    fatal_err = Some(io_err.to_string());
+                                    propagate_err = Some(io_err);
+                                    break;
+                                }
                             }
+                        }
+                        Err(e @ SearchError::QuotaExceeded { .. })
+                        | Err(e @ SearchError::AdmissionGatewayFailed(_))
+                        | Err(e @ SearchError::VerificationFailed { .. })
+                        | Err(e @ SearchError::GlobalCapacityExceeded { .. }) => {
+                            fatal_err = Some(e.to_string());
+                            break;
+                        }
+                        Err(e) => {
+                            // StorageIo, CasPathOverlap, CorruptExperimentalState, etc.:
+                            // transition job to Failed (never strand in Running!) and propagate.
+                            fatal_err = Some(e.to_string());
+                            propagate_err = Some(e);
+                            break;
                         }
                     }
                 }
@@ -1906,7 +2213,11 @@ impl SearchCoordinator {
         if let Some(job) = self.state.jobs.get_mut(job_id) {
             job.status = final_status.clone();
         }
-        self.store.save_coordinator_state(&self.state)?;
+        let save_res = self.store.save_coordinator_state(&self.state);
+        if let Some(err) = propagate_err {
+            return Err(err);
+        }
+        save_res?;
         Ok(final_status)
     }
 
@@ -1987,7 +2298,7 @@ impl SearchCoordinator {
         cancel_handle: &ConcurrentCancelHandle,
     ) -> Result<Vec<(String, JobStatus)>, SearchError> {
         // Pre-validate every job_id up front (uniqueness, existence, dispatchability, registered
-        // producer) so a malformed batch never leaves any job half-transitioned to Running.
+        // producer identity match) so a malformed batch never leaves any job half-transitioned to Running.
         let mut seen_ids = BTreeSet::new();
         for job_id in job_ids {
             if !seen_ids.insert(job_id.clone()) {
@@ -2010,8 +2321,23 @@ impl SearchCoordinator {
                     ),
                 });
             }
-            if !producers.contains_key(&job.producer_id) {
-                return Err(SearchError::ProducerNotFound(job.producer_id.clone()));
+        }
+        for job_id in job_ids {
+            let expected_producer_id = self
+                .state
+                .jobs
+                .get(job_id)
+                .ok_or_else(|| SearchError::JobNotFound(job_id.clone()))?
+                .producer_id
+                .clone();
+            let producer = producers
+                .get(&expected_producer_id)
+                .ok_or_else(|| SearchError::ProducerNotFound(expected_producer_id.clone()))?;
+            if producer.producer_id() != expected_producer_id {
+                return Err(SearchError::ProducerNotFound(format!(
+                    "job '{job_id}' bound to producer '{expected_producer_id}', got '{}'",
+                    producer.producer_id()
+                )));
             }
         }
 
@@ -2047,6 +2373,46 @@ impl SearchCoordinator {
             }
             remaining = deferred;
 
+            // Pre-check wave eligibility and persistent quotas before transitioning ANY job in
+            // this wave to Running so a quota/limit error on job k never strands jobs 0..k-1.
+            for job_id in &wave {
+                let (producer_id, cancel_requested, status, limits, usage) = {
+                    let job = self
+                        .state
+                        .jobs
+                        .get(job_id)
+                        .ok_or_else(|| SearchError::JobNotFound(job_id.clone()))?;
+                    (
+                        job.producer_id.clone(),
+                        job.cancel_requested,
+                        job.status.clone(),
+                        job.limits,
+                        job.usage,
+                    )
+                };
+                if cancel_requested || !status.is_dispatchable() {
+                    return Err(SearchError::InvalidStateTransition {
+                        job_id: job_id.clone(),
+                        detail: format!(
+                            "job is not dispatchable (cancel_requested={cancel_requested}, status={status:?})"
+                        ),
+                    });
+                }
+                if status.attempts_used().saturating_add(1) > limits.max_attempts {
+                    return Err(SearchError::ResourceLimitExceeded {
+                        job_id: job_id.clone(),
+                        limit: format!("max_attempts ({})", limits.max_attempts),
+                    });
+                }
+                if let Some(violation) = Self::check_cumulative_job_limits(usage, limits) {
+                    return Err(SearchError::ResourceLimitExceeded {
+                        job_id: job_id.clone(),
+                        limit: violation,
+                    });
+                }
+                self.check_persistent_producer_resource_quota(&producer_id)?;
+            }
+
             let mut launched: Vec<(
                 String,
                 ProducerJobContext,
@@ -2072,43 +2438,66 @@ impl SearchCoordinator {
                 launched.push((job_id.clone(), ctx, token, producer));
             }
 
+            // Keep `(jid, started, handle)` outside the spawned closure so a panicking Tier 3
+            // worker STILL reconciles through `finish_job_attempt`, releasing `active_tokens`,
+            // freeing queue/quota slots, persisting terminal Failed status, and returning its outcome.
             let outcomes: Vec<(String, u64, ProducerOutcome)> = thread::scope(|s| {
                 let handles: Vec<_> = launched
                     .into_iter()
                     .map(|(jid, ctx, tok, prod)| {
-                        s.spawn(move || {
+                        let started = Instant::now();
+                        let handle = s.spawn(move || {
                             let t0 = Instant::now();
                             let out = prod.run_job(&ctx, &tok);
                             let wall_ms =
                                 u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX);
-                            (jid, wall_ms, out)
-                        })
+                            (wall_ms, out)
+                        });
+                        (jid, started, handle)
                     })
                     .collect();
                 handles
                     .into_iter()
-                    .map(|h| {
-                        h.join().unwrap_or_else(|_| {
+                    .map(|(jid, started, handle)| match handle.join() {
+                        Ok((wall_ms, out)) => (jid, wall_ms, out),
+                        Err(panic_payload) => {
+                            let elapsed_ms =
+                                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                            let detail = if let Some(msg) = panic_payload.downcast_ref::<&str>() {
+                                format!("worker thread panicked: {msg}")
+                            } else if let Some(msg) = panic_payload.downcast_ref::<String>() {
+                                format!("worker thread panicked: {msg}")
+                            } else {
+                                "worker thread panicked".to_string()
+                            };
                             (
-                                String::new(),
-                                0,
+                                jid,
+                                elapsed_ms,
                                 ProducerOutcome::Failed {
-                                    retryable: true,
-                                    reason: "worker thread panicked".into(),
+                                    retryable: false,
+                                    reason: detail,
                                     usage: ProducerResourceUsage::default(),
                                 },
                             )
-                        })
+                        }
                     })
                     .collect()
             });
 
+            let mut first_err: Option<SearchError> = None;
             for (jid, wall_ms, outcome) in outcomes {
-                if jid.is_empty() {
-                    continue;
+                cancel_handle.unregister(&jid);
+                match self.finish_job_attempt(&jid, wall_ms, outcome, gateway) {
+                    Ok(st) => results.push((jid, st)),
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
                 }
-                let st = self.finish_job_attempt(&jid, wall_ms, outcome, gateway)?;
-                results.push((jid, st));
+            }
+            if let Some(err) = first_err {
+                return Err(err);
             }
         }
 

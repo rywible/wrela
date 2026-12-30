@@ -512,6 +512,12 @@ impl OfflineProposal {
                 self.schema_version
             )));
         }
+        if self.target_name.is_empty() || self.target_name != self.target_name.trim() {
+            return Err(SearchError::InvalidProposal(format!(
+                "target_name '{}' must not contain leading or trailing whitespace",
+                self.target_name
+            )));
+        }
         let target_desc = TargetDescriptor::for_registered_target(&self.target_name)
             .map_err(SearchError::InvalidProposal)?;
         target_desc
@@ -1018,6 +1024,12 @@ impl PinnedContractSnapshot {
     pub fn validate(&self) -> Result<(), SearchError> {
         validate_bounded_ascii_id(&self.spec_name, "spec_name")
             .map_err(SearchError::InvalidProposal)?;
+        if self.target_name.is_empty() || self.target_name != self.target_name.trim() {
+            return Err(SearchError::InvalidProposal(format!(
+                "pinned contract target_name '{}' must not contain leading or trailing whitespace",
+                self.target_name
+            )));
+        }
         let desc = TargetDescriptor::for_registered_target(&self.target_name)
             .map_err(SearchError::InvalidProposal)?;
         desc.validate_registered_target()
@@ -1743,25 +1755,22 @@ impl AdmittedCandidateRef {
                 receipt_id: Some(rid),
                 reason: e.to_string(),
             })?;
+        cas.verify_receipt_checker_trust(receipt, expected_core_kernel_id)
+            .map_err(|e| SearchError::VerificationFailed {
+                receipt_id: Some(rid),
+                reason: e.to_string(),
+            })?;
         cas.verify_receipt_objects(&receipt.body)
             .map_err(|e| SearchError::VerificationFailed {
                 receipt_id: Some(rid),
                 reason: e.to_string(),
             })?;
-        receipt
-            .body
-            .validate_target_cone_fields()
-            .map_err(|reason| SearchError::VerificationFailed {
+        receipt.body.validate_for_admission().map_err(|reason| {
+            SearchError::VerificationFailed {
                 receipt_id: Some(rid),
                 reason,
-            })?;
-        receipt
-            .body
-            .validate_bindings()
-            .map_err(|reason| SearchError::VerificationFailed {
-                receipt_id: Some(rid),
-                reason,
-            })?;
+            }
+        })?;
         if let Some(expected_kid) = expected_core_kernel_id
             && receipt.body.core_kernel_id != expected_kid
         {
@@ -1838,12 +1847,38 @@ impl AdmittedCandidateRef {
     }
 
     /// Re-verifies a serialized [`AdmittedCandidateRef`] JSON against the live `.cas/` store.
-    /// Rejects experimental records, forged fields, and unverified receipts fail-closed.
+    /// Rejects experimental records, unknown extra fields, forged fields, and unverified receipts fail-closed.
     pub fn reverify_from_json(
         val: &JsonValue,
         cas: &CasStore,
         expected_core_kernel_id: Option<CoreKernelId>,
     ) -> Result<Self, SearchError> {
+        const ALLOWED_KEYS: &[&str] = &[
+            "record_type",
+            "knowledge_class",
+            "receipt_id",
+            "behavior_id",
+            "deploy_id",
+            "target_id",
+            "execution_plan_id",
+            "plan_kind",
+            "memory_mode",
+            "isa_profile",
+            "cost_model",
+            "required_engine_features",
+            "artifact_sha256",
+            "artifact_len",
+            "cost_bound_csv",
+            "min_n",
+            "representative_n",
+            "representative_cost",
+            "niche",
+            "core_kernel_id",
+            "target_cone_id",
+            "kernels_ok",
+            "kernels_total",
+            "sandboxed",
+        ];
         let kclass =
             val.req_str("knowledge_class")
                 .map_err(|reason| SearchError::VerificationFailed {
@@ -1870,6 +1905,12 @@ impl AdmittedCandidateRef {
                 reason: format!("unexpected record_type '{rtype}' for AdmittedCandidateRef"),
             });
         }
+        check_allowed_object_keys(val, ALLOWED_KEYS, "AdmittedCandidateRef").map_err(|reason| {
+            SearchError::VerificationFailed {
+                receipt_id: None,
+                reason,
+            }
+        })?;
         let receipt_id = req_digest_field(val, "receipt_id").map_err(|reason| {
             SearchError::VerificationFailed {
                 receipt_id: None,
@@ -1877,20 +1918,37 @@ impl AdmittedCandidateRef {
             }
         })?;
         let live = Self::from_verified_cas_receipt(cas, receipt_id, expected_core_kernel_id)?;
-        let claimed_bid =
-            BehaviorId::new(req_digest_field(val, "behavior_id").map_err(|reason| {
-                SearchError::VerificationFailed {
+        let expected_json = live.to_json();
+        let val_entries = val
+            .as_object()
+            .ok_or_else(|| SearchError::VerificationFailed {
+                receipt_id: Some(receipt_id),
+                reason: "AdmittedCandidateRef must be a JSON object".into(),
+            })?;
+        let expected_entries = expected_json.as_object().expect("to_json is object");
+        if val_entries.len() != expected_entries.len() {
+            return Err(SearchError::VerificationFailed {
+                receipt_id: Some(receipt_id),
+                reason: format!(
+                    "serialized AdmittedCandidateRef field count {} does not match expected {}",
+                    val_entries.len(),
+                    expected_entries.len()
+                ),
+            });
+        }
+        let val_canon =
+            val.try_to_canonical_string()
+                .map_err(|e| SearchError::VerificationFailed {
                     receipt_id: Some(receipt_id),
-                    reason,
-                }
-            })?);
-        let claimed_art = req_digest_field(val, "artifact_sha256").map_err(|reason| {
+                    reason: format!("failed to canonicalize AdmittedCandidateRef JSON: {e}"),
+                })?;
+        let expected_canon = expected_json.try_to_canonical_string().map_err(|e| {
             SearchError::VerificationFailed {
                 receipt_id: Some(receipt_id),
-                reason,
+                reason: format!("failed to canonicalize verified AdmittedCandidateRef: {e}"),
             }
         })?;
-        if claimed_bid != live.behavior_id || claimed_art != live.artifact_sha256 {
+        if val_canon != expected_canon {
             return Err(SearchError::VerificationFailed {
                 receipt_id: Some(receipt_id),
                 reason: "serialized AdmittedCandidateRef disagrees with verified .cas/ receipt"
@@ -2080,7 +2138,8 @@ pub struct PureAdmissionRequest {
 impl PureAdmissionRequest {
     pub fn from_bundle(bundle: &OfflineProposalBundle) -> Result<Self, SearchError> {
         let content_digest = bundle.validate()?;
-        let pure_proposal = bundle.proposal.strip_non_authoritative_metadata();
+        let mut pure_proposal = bundle.proposal.strip_non_authoritative_metadata();
+        pure_proposal.dependencies = pure_proposal.canonical_dependencies()?;
         debug_assert!(pure_proposal.attribution.is_none());
         Ok(Self {
             content_digest,

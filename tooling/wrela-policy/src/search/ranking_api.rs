@@ -8,7 +8,7 @@
 //!   verified candidates and leaves [`RankingFeed`] fully operational.
 //! - Zero activation or `.cas/` mutation authority.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use wrela_admit::cas::{ActiveCandidateScope, CasStore, MemoryMode, TargetId};
 use wrela_admit::kernel_id::CoreKernelId;
@@ -16,7 +16,10 @@ use wrela_admit::sha256::{BehaviorId, Digest, Hasher};
 
 use crate::cas_admin::CasAdminExt;
 use crate::search::SearchError;
-use crate::search::proposal::{AdmittedCandidateRef, UnverifiedScreenRecord};
+use crate::search::coordinator::DedupOutcome;
+use crate::search::proposal::{
+    AdmittedCandidateRef, ProposalContentDigest, ScreenOutcome, UnverifiedScreenRecord,
+};
 use crate::search::storage::ExperimentalJobStore;
 
 /// Immutable verified candidate population snapshot read strictly from `.cas/`.
@@ -220,8 +223,10 @@ impl CandidatePopulationView for CasPopulationView<'_> {
         let archive_cell_count = self
             .cas
             .read_archive(behavior_id)
-            .ok()
-            .flatten()
+            .map_err(|e| SearchError::VerificationFailed {
+                receipt_id: None,
+                reason: format!("corrupt archive for behavior {behavior_id}: {e}"),
+            })?
             .map_or(0, |(_, arch)| arch.cells.len());
 
         Ok(VerifiedPopulationSnapshot {
@@ -297,15 +302,85 @@ impl RankingFeed for SearchRankingFeed<'_> {
             .verified_population(behavior_id, filter.required_core_kernel_id)?;
         let screens = self.experimental_screens(behavior_id)?;
 
+        // Map verified candidates strictly to matching proposal content digests from coordinator
+        // admission records or staged proposals, never attaching unrelated target-wide rejections.
+        let mut admitted_digests_by_receipt: BTreeMap<Digest, BTreeSet<ProposalContentDigest>> =
+            BTreeMap::new();
+        let mut rejected_digests: BTreeSet<ProposalContentDigest> = BTreeSet::new();
+        let mut staged_digests_by_target_artifact: BTreeMap<
+            (TargetId, Digest),
+            BTreeSet<ProposalContentDigest>,
+        > = BTreeMap::new();
+
+        if let Some(store) = self.experimental_store
+            && store.root().exists()
+        {
+            if let Some(state) = store.load_coordinator_state()? {
+                for rec in state.dedup_index.values() {
+                    if rec.behavior_id != behavior_id {
+                        continue;
+                    }
+                    match rec.outcome {
+                        DedupOutcome::Admitted { receipt_id } => {
+                            admitted_digests_by_receipt
+                                .entry(receipt_id)
+                                .or_default()
+                                .insert(rec.content_digest);
+                        }
+                        DedupOutcome::Rejected { .. } => {
+                            rejected_digests.insert(rec.content_digest);
+                        }
+                    }
+                }
+            }
+            let unique_screen_digests: BTreeSet<ProposalContentDigest> = screens
+                .screen_records
+                .iter()
+                .map(|s| s.proposal_content_digest)
+                .collect();
+            for cd in unique_screen_digests {
+                if rejected_digests.contains(&cd) {
+                    continue;
+                }
+                if let Some(prop) = store.read_staged_proposal(cd)?
+                    && prop.behavior_id == behavior_id
+                {
+                    staged_digests_by_target_artifact
+                        .entry((prop.target_id, prop.candidate_artifact_sha256))
+                        .or_default()
+                        .insert(cd);
+                }
+            }
+        }
+
         let mut entries = Vec::new();
         for cand in pop.candidates {
             if !filter.matches(&cand) {
                 continue;
             }
+            let by_receipt = admitted_digests_by_receipt.get(&cand.receipt_id());
+            let by_artifact =
+                staged_digests_by_target_artifact.get(&(cand.target_id(), cand.artifact_sha256()));
             let matching_screens = screens
                 .screen_records
                 .iter()
-                .filter(|s| s.target_id == cand.target_id())
+                .filter(|s| {
+                    if s.behavior_id != cand.behavior_id() || s.target_id != cand.target_id() {
+                        return false;
+                    }
+                    if matches!(
+                        s.outcome,
+                        ScreenOutcome::RejectedAtAdmission { .. }
+                            | ScreenOutcome::MalformedProposal { .. }
+                    ) {
+                        return false;
+                    }
+                    let receipt_match =
+                        by_receipt.is_some_and(|set| set.contains(&s.proposal_content_digest));
+                    let staged_match =
+                        by_artifact.is_some_and(|set| set.contains(&s.proposal_content_digest));
+                    receipt_match || staged_match
+                })
                 .cloned()
                 .collect();
             entries.push(RankingFeedEntry {

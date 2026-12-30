@@ -31,7 +31,7 @@ use wrela_admit::cas::{
     classify_rv64_niche,
 };
 use wrela_admit::elf::{decode_program_bytes, encode_program_bytes};
-use wrela_admit::json::parse_json;
+use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::{CoreKernelId, TargetConeId, core_kernel_identity_digest};
 use wrela_admit::sha256::{Digest, sha256};
 use wrela_policy::bridge::to_admit_behavior_id;
@@ -41,12 +41,12 @@ use wrela_policy::search::{
     CancellationToken, CandidatePopulationView, CasPopulationView, ConcurrentCancelHandle,
     CoordinatorConfig, DedupOutcome, DependencyKind, EligibilityFilter, EvidenceRoute,
     ExperimentalJobStore, ExperimentalStoreConfig, JobResourceLimits, JobStatus,
-    ObservedScreenMetrics, OfflineProposal, OfflineProposalBundle, PinnedContractSnapshot,
-    ProducerAdapter, ProducerJobContext, ProducerOutcome, ProducerQuota, ProducerResourceUsage,
-    ProfileSnapshot, ProfileVisibility, ProposalAttribution, ProposalContentDigest,
-    ProposalDependency, ProposalDisposition, PureAdmissionRequest, RankingFeed, RejectionBoundary,
-    ScreenOutcome, SearchCoordinator, SearchError, SearchRankingFeed, UnverifiedScreenRecord,
-    submit_offline_proposal_direct,
+    MAX_SCREENING_NOTES_PER_JOB, ObservedScreenMetrics, OfflineProposal, OfflineProposalBundle,
+    PinnedContractSnapshot, ProducerAdapter, ProducerJobContext, ProducerOutcome, ProducerQuota,
+    ProducerResourceUsage, ProfileSnapshot, ProfileVisibility, ProposalAttribution,
+    ProposalContentDigest, ProposalDependency, ProposalDisposition, PureAdmissionRequest,
+    RankingFeed, RejectionBoundary, ScreenOutcome, SearchCoordinator, SearchError,
+    SearchRankingFeed, UnverifiedScreenRecord, submit_offline_proposal_direct,
 };
 
 fn repo_root() -> PathBuf {
@@ -1500,7 +1500,29 @@ fn ranking_feed_and_population_view_filters_and_isolates_experimental_hints() {
         other => panic!("expected admitted, got {other:?}"),
     };
 
-    // Also record an unverified rejection screen for a tampered candidate.
+    // Stage the admitted second candidate's proposal and record BOTH:
+    // (a) a matching heuristic screen for `second_rid`, and
+    // (b) an unrelated rejection screen for a tampered candidate (must NOT attach to verified rows!).
+    let second_cd = exp
+        .stage_proposal_metadata(&bundle.proposal)
+        .expect("stage second proposal");
+    let matching_screen = UnverifiedScreenRecord::new(
+        second_cd,
+        pinned_min.behavior_id,
+        pinned_min.target_id,
+        None,
+        ScreenOutcome::PassedHeuristicScreen,
+        ObservedScreenMetrics {
+            elapsed_us: 900,
+            peak_rss_kib: 8192,
+            sample_count: 8,
+            estimated_cost: Some(min_cost.eval(1)),
+        },
+        1_700_000_009,
+    );
+    exp.write_screen_record(&matching_screen)
+        .expect("write matching screen");
+
     let rej_screen = UnverifiedScreenRecord::new(
         ProposalContentDigest::new(sha256(b"tampered")),
         pinned_min.behavior_id,
@@ -1529,7 +1551,14 @@ fn ranking_feed_and_population_view_filters_and_isolates_experimental_hints() {
     assert!(rids.contains(&second_rid));
 
     let feed = SearchRankingFeed::new(&cas, Some(&exp));
-    // Compatible filter matches both verified candidates and exposes experimental screens separately.
+    // Behavior-wide experimental view still exposes all unverified screens separately.
+    let all_screens = feed
+        .experimental_screens(pinned_min.behavior_id)
+        .expect("experimental screens");
+    assert_eq!(all_screens.screen_records.len(), 2);
+
+    // Compatible filter matches both verified candidates and attaches screens STRICTLY by
+    // candidate/proposal match (NEVER attaching unrelated tampered rejections target-wide!).
     let mut supported = BTreeSet::new();
     supported.insert("rv64im".to_string());
     let filter_ok = EligibilityFilter {
@@ -1545,10 +1574,22 @@ fn ranking_feed_and_population_view_filters_and_isolates_experimental_hints() {
         .eligible_candidates(pinned_min.behavior_id, &filter_ok)
         .expect("eligible candidates");
     assert_eq!(eligible.len(), 2);
-    assert_eq!(eligible[0].experimental_screens.len(), 1);
+    let baseline_entry = eligible
+        .iter()
+        .find(|e| e.candidate.receipt_id() == baseline_rid)
+        .expect("baseline entry");
+    let second_entry = eligible
+        .iter()
+        .find(|e| e.candidate.receipt_id() == second_rid)
+        .expect("second entry");
+    assert!(
+        baseline_entry.experimental_screens.is_empty(),
+        "baseline verified row must NOT receive unrelated tampered rejections or another candidate's screen"
+    );
+    assert_eq!(second_entry.experimental_screens.len(), 1);
     assert_eq!(
-        eligible[0].experimental_screens[0].screen_id,
-        rej_screen.screen_id
+        second_entry.experimental_screens[0].screen_id,
+        matching_screen.screen_id
     );
 
     // Incompatible host features (missing rv64im) MUST yield 0 eligible candidates!
@@ -1565,7 +1606,7 @@ fn ranking_feed_and_population_view_filters_and_isolates_experimental_hints() {
     // Tighter code-size filter excludes the 20-byte candidate and keeps the 8-byte baseline!
     let filter_small = EligibilityFilter {
         max_code_bytes: Some(12),
-        ..filter_ok
+        ..filter_ok.clone()
     };
     let small = feed
         .eligible_candidates(pinned_min.behavior_id, &filter_small)
@@ -1578,6 +1619,24 @@ fn ranking_feed_and_population_view_filters_and_isolates_experimental_hints() {
     let reverified = AdmittedCandidateRef::reverify_from_json(&ref_json, &cas, Some(kid))
         .expect("reverify valid admitted ref");
     assert_eq!(reverified, small[0].candidate);
+
+    // Corrupting the .cas/ archive head MUST fail closed (NOT silently swallow via .ok()!).
+    let archive_head_path = cas.head_path(&HeadSlot::Archive(pinned_min.behavior_id));
+    atomic_write(&archive_head_path, b"{corrupt archive json").expect("corrupt archive head");
+    assert!(
+        matches!(
+            pop_view.verified_population(pinned_min.behavior_id, Some(kid)),
+            Err(SearchError::VerificationFailed { .. })
+        ),
+        "corrupt archive head MUST propagate VerificationFailed fail-closed"
+    );
+    assert!(
+        matches!(
+            feed.eligible_candidates(pinned_min.behavior_id, &filter_ok),
+            Err(SearchError::VerificationFailed { .. })
+        ),
+        "corrupt archive head MUST fail eligible_candidates fail-closed"
+    );
 }
 
 #[test]
@@ -1794,4 +1853,1271 @@ fn rejected_proposal_dedup_contract_mismatch_and_restart_edge_recoveries() {
         coord.job(&j_atomic).unwrap().status,
         JobStatus::Queued
     ));
+}
+
+#[test]
+fn malicious_screening_notes_digest_behavior_flood_and_cancel_resource_ordering() {
+    let root = repo_root();
+    let kid = core_kernel_identity_digest(&root).expect("core_kernel_id");
+    let tmp = TempDirGuard::create("au_o1_screening_notes_hardening").expect("tempdir");
+    let cas_dir = tmp.path().join("cas");
+    let exp_dir = tmp.path().join("exp");
+    let cas = CasStore::new(&cas_dir);
+    let gateway = TestCasAdmissionGateway::new(cas, kid);
+
+    let (pinned_min, min_prog, min_sol, min_cost) = load_real_g4_min_u64(&root, kid);
+    let (pinned_seats, _, _, _) = load_real_g4_seats_bitset(&root, kid);
+
+    let store = ExperimentalJobStore::open(&exp_dir, &cas_dir, ExperimentalStoreConfig::default())
+        .expect("open store");
+
+    // 1. Direct write_screen_record MUST reject forged screen_id != compute_screen_id() fail-closed!
+    let mut forged_note = UnverifiedScreenRecord::new(
+        ProposalContentDigest::new(sha256(b"forged_note")),
+        pinned_min.behavior_id,
+        pinned_min.target_id,
+        None,
+        ScreenOutcome::PassedHeuristicScreen,
+        ObservedScreenMetrics::default(),
+        1_700_000_001,
+    );
+    forged_note.screen_id = sha256(b"completely_fake_screen_id");
+    assert!(
+        matches!(
+            store.write_screen_record(&forged_note),
+            Err(SearchError::CorruptExperimentalState(_))
+        ),
+        "write_screen_record MUST fail closed on digest mismatch"
+    );
+    assert!(
+        store
+            .list_screen_records_for_behavior(pinned_min.behavior_id)
+            .unwrap()
+            .is_empty(),
+        "forged screen record MUST NOT be written to disk"
+    );
+
+    // 2. Malicious Tier 3 producer emitting forged-digest note, wrong-behavior note, AND flood
+    //    above MAX_SCREENING_NOTES_PER_JOB MUST NOT poison seats_bitset, MUST cap persisted notes,
+    //    MUST record warnings, and MUST NEVER strand the job in Running!
+    struct MaliciousNotesProducer {
+        id: String,
+        notes: Vec<UnverifiedScreenRecord>,
+        usage: ProducerResourceUsage,
+    }
+    impl ProducerAdapter for MaliciousNotesProducer {
+        fn producer_id(&self) -> &str {
+            &self.id
+        }
+        fn supported_targets(&self) -> &[&str] {
+            &["rv64im"]
+        }
+        fn run_job(
+            &self,
+            _ctx: &ProducerJobContext,
+            _cancel: &CancellationToken,
+        ) -> ProducerOutcome {
+            ProducerOutcome::NoCandidateFound {
+                reason: "done with malicious notes".into(),
+                screening_notes: self.notes.clone(),
+                usage: self.usage,
+            }
+        }
+    }
+
+    let mut cfg = CoordinatorConfig::default();
+    cfg.default_behavior_queue
+        .default_job_limits
+        .max_peak_rss_kib = 32_768;
+    let mut coord = SearchCoordinator::open(store.clone(), cfg.clone()).expect("open coord");
+    coord
+        .register_behavior(
+            pinned_min.clone(),
+            ProfileSnapshot::empty("x86_64-linux"),
+            None,
+        )
+        .expect("register min_u64");
+    coord
+        .register_behavior(
+            pinned_seats.clone(),
+            ProfileSnapshot::empty("x86_64-linux"),
+            None,
+        )
+        .expect("register seats_bitset");
+
+    let wrong_behavior_note = UnverifiedScreenRecord::new(
+        ProposalContentDigest::new(sha256(b"cross_behavior_poison")),
+        pinned_seats.behavior_id,
+        pinned_seats.target_id,
+        None,
+        ScreenOutcome::PassedHeuristicScreen,
+        ObservedScreenMetrics::default(),
+        1_700_000_002,
+    );
+    let mut mixed_notes = vec![forged_note.clone(), wrong_behavior_note.clone()];
+    for i in 0..(MAX_SCREENING_NOTES_PER_JOB + 10) {
+        mixed_notes.push(UnverifiedScreenRecord::new(
+            ProposalContentDigest::new(sha256(format!("flood-{i}").as_bytes())),
+            pinned_min.behavior_id,
+            pinned_min.target_id,
+            None,
+            ScreenOutcome::PassedHeuristicScreen,
+            ObservedScreenMetrics::default(),
+            1_700_000_100 + i as u64,
+        ));
+    }
+
+    let bad_prod = MaliciousNotesProducer {
+        id: "malicious_notes_prod".into(),
+        notes: mixed_notes,
+        usage: ProducerResourceUsage {
+            wall_ms: 10,
+            cpu_ms: 10,
+            peak_rss_kib: 4096,
+            proposals_emitted: 0,
+            bytes_emitted: 0,
+        },
+    };
+    let j_flood = coord
+        .enqueue_job(pinned_min.behavior_id, "malicious_notes_prod", None)
+        .expect("enqueue flood");
+    let st_flood = coord
+        .execute_job(&j_flood, &bad_prod, &gateway, BTreeSet::new())
+        .expect("execute flood MUST NOT return early or strand Running");
+    assert!(matches!(st_flood, JobStatus::Completed { .. }));
+    let rec_flood = coord.job(&j_flood).expect("job record");
+    assert!(
+        !rec_flood.screening_note_warnings.is_empty(),
+        "rejected/capped untrusted notes MUST record warning on job"
+    );
+    assert!(
+        store
+            .list_screen_records_for_behavior(pinned_seats.behavior_id)
+            .unwrap()
+            .is_empty(),
+        "cross-behavior screening note MUST NOT be persisted"
+    );
+    let min_screens = store
+        .list_screen_records_for_behavior(pinned_min.behavior_id)
+        .unwrap();
+    assert!(
+        min_screens.len() <= MAX_SCREENING_NOTES_PER_JOB + 1,
+        "persisted notes ({}) MUST respect per-job cap ({MAX_SCREENING_NOTES_PER_JOB} + 1 warning)",
+        min_screens.len()
+    );
+    assert!(
+        !min_screens
+            .iter()
+            .any(|s| s.screen_id == forged_note.screen_id),
+        "forged note MUST NOT be persisted"
+    );
+
+    // 3. Cancelled job and over-budget job MUST NOT persist ANY untrusted screening_notes!
+    let exp_clean_dir = tmp.path().join("exp_cancel_rss");
+    let store_clean =
+        ExperimentalJobStore::open(&exp_clean_dir, &cas_dir, ExperimentalStoreConfig::default())
+            .expect("open clean store");
+    let mut coord_clean =
+        SearchCoordinator::open(store_clean.clone(), cfg.clone()).expect("open clean coord");
+    coord_clean
+        .register_behavior(
+            pinned_min.clone(),
+            ProfileSnapshot::empty("x86_64-linux"),
+            None,
+        )
+        .expect("register");
+
+    let valid_note = UnverifiedScreenRecord::new(
+        ProposalContentDigest::new(sha256(b"should_not_persist_on_cancel_or_rss")),
+        pinned_min.behavior_id,
+        pinned_min.target_id,
+        None,
+        ScreenOutcome::PassedHeuristicScreen,
+        ObservedScreenMetrics::default(),
+        1_700_000_500,
+    );
+
+    // Cancel case: job marked cancel_requested while Running; producer ignores cancel and returns notes.
+    let j_cancel = coord_clean
+        .enqueue_job(pinned_min.behavior_id, "ignore_cancel_prod", None)
+        .expect("enqueue cancel");
+    let (_ctx, _tok) = coord_clean
+        .begin_job_attempt(&j_cancel, BTreeSet::new())
+        .expect("begin");
+    let _ = coord_clean
+        .cancel_job(&j_cancel, "cancelled mid-flight")
+        .expect("cancel");
+    let st_cancel = coord_clean
+        .finish_job_attempt(
+            &j_cancel,
+            5,
+            ProducerOutcome::NoCandidateFound {
+                reason: "ignored cancel".into(),
+                screening_notes: vec![valid_note.clone()],
+                usage: ProducerResourceUsage::default(),
+            },
+            &gateway,
+        )
+        .expect("finish cancelled");
+    assert!(matches!(st_cancel, JobStatus::Cancelled { .. }));
+    assert!(
+        store_clean
+            .list_screen_records_for_behavior(pinned_min.behavior_id)
+            .unwrap()
+            .is_empty(),
+        "cancelled job MUST NOT persist untrusted screening_notes"
+    );
+
+    // Resource violation case: peak_rss_kib exceeds limit; untrusted note MUST NOT persist!
+    let j_rss = coord_clean
+        .enqueue_job(pinned_min.behavior_id, "rss_exceeded_prod", None)
+        .expect("enqueue rss");
+    let rss_prod = MaliciousNotesProducer {
+        id: "rss_exceeded_prod".into(),
+        notes: vec![valid_note.clone()],
+        usage: ProducerResourceUsage {
+            wall_ms: 5,
+            cpu_ms: 5,
+            peak_rss_kib: 128_000, // > 32_768 limit!
+            proposals_emitted: 0,
+            bytes_emitted: 0,
+        },
+    };
+    let st_rss = coord_clean
+        .execute_job(&j_rss, &rss_prod, &gateway, BTreeSet::new())
+        .expect("execute rss");
+    assert!(matches!(st_rss, JobStatus::Failed { .. }));
+    let rss_screens = store_clean
+        .list_screen_records_for_behavior(pinned_min.behavior_id)
+        .unwrap();
+    assert!(
+        !rss_screens
+            .iter()
+            .any(|s| s.screen_id == valid_note.screen_id),
+        "over-budget job MUST NOT persist untrusted producer screening_notes"
+    );
+    assert!(
+        rss_screens
+            .iter()
+            .all(|s| matches!(s.outcome, ScreenOutcome::ResourceLimitExceeded { .. })),
+        "only coordinator ResourceLimitExceeded screen may be recorded"
+    );
+
+    // 4. Tiny max_screen_records capacity (1) MUST NOT strand a job in Running when untrusted
+    //    notes overflow store capacity!
+    let exp_tiny_dir = tmp.path().join("exp_tiny_cap");
+    let tiny_store = ExperimentalJobStore::open(
+        &exp_tiny_dir,
+        &cas_dir,
+        ExperimentalStoreConfig {
+            max_screen_records: 1,
+            max_staged_proposals: 64,
+        },
+    )
+    .expect("open tiny store");
+    let mut coord_tiny =
+        SearchCoordinator::open(tiny_store.clone(), cfg.clone()).expect("open tiny coord");
+    coord_tiny
+        .register_behavior(
+            pinned_min.clone(),
+            ProfileSnapshot::empty("x86_64-linux"),
+            None,
+        )
+        .expect("register");
+    let five_notes: Vec<UnverifiedScreenRecord> = (0..5)
+        .map(|i| {
+            UnverifiedScreenRecord::new(
+                ProposalContentDigest::new(sha256(format!("tiny-{i}").as_bytes())),
+                pinned_min.behavior_id,
+                pinned_min.target_id,
+                None,
+                ScreenOutcome::PassedHeuristicScreen,
+                ObservedScreenMetrics::default(),
+                1_700_000_600 + i,
+            )
+        })
+        .collect();
+    let tiny_prod = MaliciousNotesProducer {
+        id: "tiny_cap_prod".into(),
+        notes: five_notes,
+        usage: ProducerResourceUsage::default(),
+    };
+    let j_tiny = coord_tiny
+        .enqueue_job(pinned_min.behavior_id, "tiny_cap_prod", None)
+        .expect("enqueue tiny");
+    let st_tiny = coord_tiny
+        .execute_job(&j_tiny, &tiny_prod, &gateway, BTreeSet::new())
+        .expect("capacity overflow on untrusted notes MUST NOT strand job");
+    assert!(matches!(st_tiny, JobStatus::Completed { .. }));
+    assert!(
+        !coord_tiny
+            .job(&j_tiny)
+            .unwrap()
+            .screening_note_warnings
+            .is_empty(),
+        "capacity drop MUST be recorded in screening_note_warnings"
+    );
+    drop(coord_tiny);
+    let reopened = SearchCoordinator::open(tiny_store, cfg).expect("reopen tiny coord");
+    assert_eq!(reopened.metrics().restart_recoveries, 0);
+    assert!(matches!(
+        reopened.job(&j_tiny).unwrap().status,
+        JobStatus::Completed { .. }
+    ));
+    assert!(
+        !reopened
+            .job(&j_tiny)
+            .unwrap()
+            .screening_note_warnings
+            .is_empty()
+    );
+    let _ = (min_prog, min_sol, min_cost);
+}
+
+#[test]
+fn panicking_concurrent_worker_reconciles_cleanly_and_validates_producer_id() {
+    let root = repo_root();
+    let kid = core_kernel_identity_digest(&root).expect("core_kernel_id");
+    let tmp = TempDirGuard::create("au_o1_panic_recovery").expect("tempdir");
+    let cas_dir = tmp.path().join("cas");
+    let exp_dir = tmp.path().join("exp");
+    let cas = CasStore::new(&cas_dir);
+    let gateway = TestCasAdmissionGateway::new(cas, kid);
+    let (pinned_min, min_prog, min_sol, min_cost) = load_real_g4_min_u64(&root, kid);
+
+    struct PanickingProducer {
+        id: String,
+    }
+    impl ProducerAdapter for PanickingProducer {
+        fn producer_id(&self) -> &str {
+            &self.id
+        }
+        fn supported_targets(&self) -> &[&str] {
+            &["rv64im"]
+        }
+        fn run_job(
+            &self,
+            _ctx: &ProducerJobContext,
+            _cancel: &CancellationToken,
+        ) -> ProducerOutcome {
+            panic!("simulated untrusted tier 3 producer crash");
+        }
+    }
+
+    let store = ExperimentalJobStore::open(&exp_dir, &cas_dir, ExperimentalStoreConfig::default())
+        .expect("open store");
+    let mut cfg = CoordinatorConfig {
+        max_total_jobs: 32,
+        max_concurrent_workers: 2,
+        default_behavior_queue: BehaviorQueueConfig {
+            max_queue_depth: 2,
+            max_concurrent_workers: 2,
+            default_job_limits: JobResourceLimits::default(),
+        },
+        default_producer_quota: ProducerQuota {
+            max_active_jobs: 1,
+            max_total_submissions: 8,
+            max_total_wall_ms: 60_000,
+            max_total_cpu_ms: 60_000,
+            max_dedup_replays: 4,
+        },
+        producer_quotas: BTreeMap::new(),
+    };
+    cfg.producer_quotas.insert(
+        "panic_prod".into(),
+        ProducerQuota {
+            max_active_jobs: 1,
+            max_total_submissions: 8,
+            max_total_wall_ms: 60_000,
+            max_total_cpu_ms: 60_000,
+            max_dedup_replays: 4,
+        },
+    );
+
+    let mut coord = SearchCoordinator::open(store.clone(), cfg.clone()).expect("open coord");
+    coord
+        .register_behavior(
+            pinned_min.clone(),
+            ProfileSnapshot::empty("x86_64-linux"),
+            None,
+        )
+        .expect("register");
+
+    let job_ok = coord
+        .enqueue_job(pinned_min.behavior_id, "healthy_prod", None)
+        .expect("enqueue healthy");
+    let job_panic = coord
+        .enqueue_job(pinned_min.behavior_id, "panic_prod", None)
+        .expect("enqueue panic");
+
+    let healthy = Arc::new(BoundedFixtureProducer::new(
+        "healthy_prod",
+        min_prog.clone(),
+        min_sol.clone(),
+        min_cost,
+        Vec::new(),
+    ));
+    let panicker = Arc::new(PanickingProducer {
+        id: "panic_prod".into(),
+    });
+    let mut producers: BTreeMap<String, Arc<dyn ProducerAdapter>> = BTreeMap::new();
+    producers.insert("healthy_prod".into(), healthy.clone());
+    producers.insert("panic_prod".into(), panicker);
+
+    let cancel_handle = ConcurrentCancelHandle::new();
+    let batch_res = coord
+        .run_concurrent_batch(
+            &[job_ok.clone(), job_panic.clone()],
+            &producers,
+            &gateway,
+            &BTreeSet::new(),
+            &cancel_handle,
+        )
+        .expect("concurrent batch MUST reconcile panicking worker without stranding");
+
+    assert_eq!(
+        batch_res.len(),
+        2,
+        "both healthy and panicking worker outcomes MUST be returned"
+    );
+    assert!(matches!(
+        coord.job(&job_ok).unwrap().status,
+        JobStatus::Completed {
+            proposals_accepted: 1,
+            ..
+        }
+    ));
+    match &coord.job(&job_panic).unwrap().status {
+        JobStatus::Failed {
+            attempts_used: 1,
+            reason,
+        } => {
+            assert!(
+                reason.contains("panicked"),
+                "expected panic reason, got '{reason}'"
+            );
+        }
+        other => panic!("expected terminal Failed status for panicked worker, got {other:?}"),
+    }
+
+    let metrics = coord.metrics();
+    assert_eq!(
+        metrics.active_jobs, 0,
+        "queue/active slots MUST be released"
+    );
+    assert_eq!(metrics.failed_jobs, 1);
+    assert_eq!(metrics.per_producer["panic_prod"].failed_jobs, 1);
+
+    // Because active_jobs and max_active_jobs=1 quota slot were released, panic_prod can enqueue
+    // a new job immediately without hitting QueueSaturated or QuotaExceeded!
+    let job_after = coord
+        .enqueue_job(pinned_min.behavior_id, "panic_prod", None)
+        .expect("released active quota slot must allow follow-up enqueue");
+
+    // Restart coordinator and verify zero stranded Running jobs!
+    drop(coord);
+    let mut coord = SearchCoordinator::open(store, cfg).expect("restart after panic");
+    assert_eq!(
+        coord.metrics().restart_recoveries,
+        0,
+        "panicked worker MUST already be persisted as terminal Failed before restart"
+    );
+    assert!(matches!(
+        coord.job(&job_panic).unwrap().status,
+        JobStatus::Failed { .. }
+    ));
+
+    // Also verify run_concurrent_batch validates producer.producer_id() == job.producer_id!
+    let impostor = Arc::new(BoundedFixtureProducer::new(
+        "impostor_prod",
+        min_prog,
+        min_sol,
+        min_cost,
+        Vec::new(),
+    ));
+    let mut bad_map: BTreeMap<String, Arc<dyn ProducerAdapter>> = BTreeMap::new();
+    bad_map.insert("panic_prod".into(), impostor);
+    let err = coord
+        .run_concurrent_batch(
+            std::slice::from_ref(&job_after),
+            &bad_map,
+            &gateway,
+            &BTreeSet::new(),
+            &cancel_handle,
+        )
+        .expect_err("mismatched producer_id() in run_concurrent_batch MUST fail closed");
+    assert!(matches!(err, SearchError::ProducerNotFound(_)));
+    assert!(matches!(
+        coord.job(&job_after).unwrap().status,
+        JobStatus::Queued
+    ));
+}
+
+#[test]
+fn admitted_candidate_ref_enforces_checker_trust_admission_rules_and_strict_json() {
+    let root = repo_root();
+    let kid = core_kernel_identity_digest(&root).expect("core_kernel_id");
+    let tmp = TempDirGuard::create("au_o1_receipt_trust").expect("tempdir");
+    let cas_dir = tmp.path().join("cas");
+    let cas = CasStore::new(&cas_dir);
+    let (pinned_min, min_prog, _, min_cost) = load_real_g4_min_u64(&root, kid);
+    let words = decode_program_bytes(&min_prog).expect("decode min_prog");
+    let art_d = put_cas_obj(&cas, &min_prog);
+    let niche = classify_rv64_niche(&words, false, CompositionStyle::Standalone);
+
+    // 1. Forged unrecognized checker_mode (6/6 sandboxed!) MUST fail closed via verify_receipt_checker_trust!
+    let forged_mode_body = ReceiptBody::executable_rv64(
+        ReceiptKind::AppAdmission,
+        Some(pinned_min.behavior_id),
+        pinned_min.deploy_id,
+        TargetDescriptor::rv64im_default(),
+        art_d,
+        min_prog.len() as u64,
+        0,
+        kid,
+        TargetConeId::empty(),
+        Vec::new(),
+        "forged_mode".into(),
+        true,
+        None,
+        None,
+        None,
+        None,
+        Vec::new(),
+        min_cost,
+        1,
+        1,
+        CompositionStyle::Standalone,
+        niche,
+        6,
+        6,
+        six_kernels(),
+        None,
+        None,
+        None,
+    );
+    let forged_mode_rid = put_cas_receipt(
+        &cas,
+        &AdmissionReceipt::new(forged_mode_body, ReceiptTelemetry::now(1)),
+    );
+    assert!(
+        matches!(
+            AdmittedCandidateRef::from_verified_cas_receipt(&cas, forged_mode_rid, Some(kid)),
+            Err(SearchError::VerificationFailed { .. })
+        ),
+        "forged checker_mode MUST fail closed"
+    );
+
+    // 2. Unrooted k1:<nonexistent> checker_mode MUST fail closed!
+    let unrooted_k1_body = ReceiptBody::executable_rv64(
+        ReceiptKind::AppAdmission,
+        Some(pinned_min.behavior_id),
+        pinned_min.deploy_id,
+        TargetDescriptor::rv64im_default(),
+        art_d,
+        min_prog.len() as u64,
+        0,
+        kid,
+        TargetConeId::empty(),
+        Vec::new(),
+        format!("k1:{}", sha256(b"missing_checker_head").to_hex()),
+        true,
+        None,
+        None,
+        None,
+        None,
+        Vec::new(),
+        min_cost,
+        1,
+        1,
+        CompositionStyle::Standalone,
+        niche,
+        6,
+        6,
+        six_kernels(),
+        None,
+        None,
+        None,
+    );
+    let unrooted_k1_rid = put_cas_receipt(
+        &cas,
+        &AdmissionReceipt::new(unrooted_k1_body, ReceiptTelemetry::now(1)),
+    );
+    assert!(
+        matches!(
+            AdmittedCandidateRef::from_verified_cas_receipt(&cas, unrooted_k1_rid, Some(kid)),
+            Err(SearchError::VerificationFailed { .. })
+        ),
+        "unrooted k1 checker_mode MUST fail closed"
+    );
+
+    // 3. Wasm AppAdmission receipt missing mandatory target_cone_id / target_modules MUST fail closed!
+    let wasm_bytes = b"\0asm\x01\x00\x00\x00";
+    let wasm_art = put_cas_obj(&cas, wasm_bytes);
+    let wasm_no_cone_body = ReceiptBody::executable_rv64(
+        ReceiptKind::AppAdmission,
+        Some(pinned_min.behavior_id),
+        pinned_min.deploy_id,
+        TargetDescriptor::wasm_int_default(),
+        wasm_art,
+        wasm_bytes.len() as u64,
+        0,
+        kid,
+        TargetConeId::empty(),
+        Vec::new(),
+        "root".into(),
+        true,
+        None,
+        None,
+        None,
+        None,
+        Vec::new(),
+        min_cost,
+        1,
+        1,
+        CompositionStyle::Standalone,
+        niche,
+        6,
+        6,
+        six_kernels(),
+        None,
+        None,
+        None,
+    );
+    let wasm_no_cone_rid = put_cas_receipt(
+        &cas,
+        &AdmissionReceipt::new(wasm_no_cone_body, ReceiptTelemetry::now(1)),
+    );
+    assert!(
+        matches!(
+            AdmittedCandidateRef::from_verified_cas_receipt(&cas, wasm_no_cone_rid, Some(kid)),
+            Err(SearchError::VerificationFailed { .. })
+        ),
+        "Wasm AppAdmission missing mandatory target cone MUST fail closed via validate_for_admission"
+    );
+
+    // 4. Forbidden wasm_frame_adapter target on AppAdmission MUST fail closed via validate_for_admission!
+    let adapter_app_body = ReceiptBody::executable_rv64(
+        ReceiptKind::AppAdmission,
+        Some(pinned_min.behavior_id),
+        pinned_min.deploy_id,
+        TargetDescriptor::wasm_frame_adapter(),
+        wasm_art,
+        wasm_bytes.len() as u64,
+        0,
+        kid,
+        TargetConeId::empty(),
+        Vec::new(),
+        "root".into(),
+        true,
+        None,
+        None,
+        None,
+        None,
+        Vec::new(),
+        min_cost,
+        1,
+        1,
+        CompositionStyle::Standalone,
+        niche,
+        6,
+        6,
+        six_kernels(),
+        None,
+        None,
+        None,
+    );
+    let adapter_app_rid = put_cas_receipt(
+        &cas,
+        &AdmissionReceipt::new(adapter_app_body, ReceiptTelemetry::now(1)),
+    );
+    assert!(
+        matches!(
+            AdmittedCandidateRef::from_verified_cas_receipt(&cas, adapter_app_rid, Some(kid)),
+            Err(SearchError::VerificationFailed { .. })
+        ),
+        "wasm_frame_adapter on AppAdmission MUST fail closed via validate_for_admission"
+    );
+
+    // 5. AdmittedCandidateRef::reverify_from_json MUST reject unknown extra keys AND tampered non-key fields!
+    let valid_rid =
+        install_baseline_active_candidate(&cas, &pinned_min, &[0x0005_8513, 0x0000_8067], 12, kid);
+    let valid_ref = AdmittedCandidateRef::from_verified_cas_receipt(&cas, valid_rid, Some(kid))
+        .expect("valid ref");
+    let valid_json = parse_json(&valid_ref.to_json().to_pretty_string()).expect("reparse json");
+    assert_eq!(
+        AdmittedCandidateRef::reverify_from_json(&valid_json, &cas, Some(kid))
+            .expect("roundtrip reverify"),
+        valid_ref
+    );
+
+    // Unknown extra key must fail closed.
+    let mut extra_entries = valid_json.as_object().unwrap().to_vec();
+    extra_entries.push(("activate_immediately".into(), JsonValue::Bool(true)));
+    let with_extra = JsonValue::Object(extra_entries);
+    assert!(
+        matches!(
+            AdmittedCandidateRef::reverify_from_json(&with_extra, &cas, Some(kid)),
+            Err(SearchError::VerificationFailed { .. })
+        ),
+        "unknown extra key in AdmittedCandidateRef JSON MUST fail closed"
+    );
+
+    // Mismatched non-key field (e.g., forged artifact_len) must fail closed.
+    let forged_len_entries: Vec<(String, JsonValue)> = valid_json
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| {
+            if k == "artifact_len" {
+                (k.clone(), JsonValue::Uint(9999))
+            } else {
+                (k.clone(), v.clone())
+            }
+        })
+        .collect();
+    assert!(
+        matches!(
+            AdmittedCandidateRef::reverify_from_json(
+                &JsonValue::Object(forged_len_entries),
+                &cas,
+                Some(kid)
+            ),
+            Err(SearchError::VerificationFailed { .. })
+        ),
+        "tampered non-key field in AdmittedCandidateRef JSON MUST fail closed"
+    );
+
+    // Missing required field must fail closed.
+    let missing_field_entries: Vec<(String, JsonValue)> = valid_json
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(k, _)| k != "cost_bound_csv")
+        .cloned()
+        .collect();
+    assert!(
+        matches!(
+            AdmittedCandidateRef::reverify_from_json(
+                &JsonValue::Object(missing_field_entries),
+                &cas,
+                Some(kid)
+            ),
+            Err(SearchError::VerificationFailed { .. })
+        ),
+        "missing field in AdmittedCandidateRef JSON MUST fail closed"
+    );
+}
+
+#[test]
+fn terminal_job_submissions_blocked_and_gateway_errors_fail_job() {
+    let root = repo_root();
+    let kid = core_kernel_identity_digest(&root).expect("core_kernel_id");
+    let tmp = TempDirGuard::create("au_o1_terminal_and_gateway_errs").expect("tempdir");
+    let cas_dir = tmp.path().join("cas");
+    let exp_dir = tmp.path().join("exp");
+    let cas = CasStore::new(&cas_dir);
+    let ok_gateway = TestCasAdmissionGateway::new(cas, kid);
+    let (pinned_min, min_prog, min_sol, min_cost) = load_real_g4_min_u64(&root, kid);
+    let (pinned_seats, _, _, _) = load_real_g4_seats_bitset(&root, kid);
+
+    let store = ExperimentalJobStore::open(&exp_dir, &cas_dir, ExperimentalStoreConfig::default())
+        .expect("open store");
+    let cfg = CoordinatorConfig::default();
+    let mut coord = SearchCoordinator::open(store.clone(), cfg.clone()).expect("open coord");
+    coord
+        .register_behavior(
+            pinned_min.clone(),
+            ProfileSnapshot::empty("x86_64-linux"),
+            None,
+        )
+        .expect("register");
+
+    let prod = BoundedFixtureProducer::new(
+        "prod_err_test",
+        min_prog.clone(),
+        min_sol.clone(),
+        min_cost,
+        Vec::new(),
+    );
+    let sample_bundle = prod.build_bundle(
+        &ProducerJobContext {
+            job_id: "job-sample".into(),
+            producer_id: "prod_err_test".into(),
+            attempt: 1,
+            contract: pinned_min.clone(),
+            profile: ProfileSnapshot::empty("x86_64-linux"),
+            limits: JobResourceLimits::default(),
+            existing_verified_artifact_digests: BTreeSet::new(),
+        },
+        false,
+    );
+
+    // 1. Cancelled job rejects evaluate_proposal_for_job!
+    let j_cancelled = coord
+        .enqueue_job(pinned_min.behavior_id, "prod_err_test", None)
+        .expect("enqueue cancelled");
+    let _ = coord.cancel_job(&j_cancelled, "cancelled").expect("cancel");
+    assert!(matches!(
+        coord.evaluate_proposal_for_job(&j_cancelled, &sample_bundle, &ok_gateway),
+        Err(SearchError::InvalidStateTransition { .. })
+    ));
+
+    // 2. Running job with cancel_requested = true rejects evaluate_proposal_for_job!
+    let j_running_cancel = coord
+        .enqueue_job(pinned_min.behavior_id, "prod_err_test", None)
+        .expect("enqueue running cancel");
+    let _ = coord
+        .begin_job_attempt(&j_running_cancel, BTreeSet::new())
+        .expect("begin");
+    let _ = coord
+        .cancel_job(&j_running_cancel, "cancel in flight")
+        .expect("cancel running");
+    assert!(matches!(
+        coord.evaluate_proposal_for_job(&j_running_cancel, &sample_bundle, &ok_gateway),
+        Err(SearchError::InvalidStateTransition { .. })
+    ));
+    let _ = coord
+        .finish_job_attempt(
+            &j_running_cancel,
+            1,
+            ProducerOutcome::Cancelled {
+                usage: ProducerResourceUsage::default(),
+            },
+            &ok_gateway,
+        )
+        .expect("finish cancel");
+    assert_eq!(
+        ok_gateway.call_count(),
+        0,
+        "blocked submissions MUST NEVER reach AdmissionGateway"
+    );
+
+    // 3. Completed job rejects evaluate_proposal_for_job!
+    let j_completed = coord
+        .enqueue_job(pinned_min.behavior_id, "prod_err_test", None)
+        .expect("enqueue completed");
+    let st_comp = coord
+        .execute_job(&j_completed, &prod, &ok_gateway, BTreeSet::new())
+        .expect("execute");
+    assert!(matches!(st_comp, JobStatus::Completed { .. }));
+    assert!(matches!(
+        coord.evaluate_proposal_for_job(&j_completed, &sample_bundle, &ok_gateway),
+        Err(SearchError::InvalidStateTransition { .. })
+    ));
+
+    // 4. Gateway errors (AdmissionGatewayFailed, VerificationFailed, StorageIo) MUST NEVER be
+    //    swallowed as MalformedProposal or mark the job Completed!
+    struct ErrorGateway {
+        err: SearchError,
+    }
+    impl AdmissionGateway for ErrorGateway {
+        fn admit(&self, _request: &PureAdmissionRequest) -> Result<AdmissionOutcome, SearchError> {
+            Err(self.err.clone())
+        }
+    }
+
+    // Use a fresh candidate bytes digest so it does NOT hit the dedup_index from j_completed!
+    let alt_words = [0x00c5_b533u32, 0x0000_8067u32];
+    let alt_prog = encode_program_bytes(&alt_words);
+    let alt_sol = b"-- alt proof for gateway error tests\n".to_vec();
+    let alt_prod = BoundedFixtureProducer::new(
+        "gw_err_prod",
+        alt_prog.clone(),
+        alt_sol.clone(),
+        CostBound::from_linear(0, 4, 0, 0, 0, 1, 0, 0),
+        Vec::new(),
+    );
+
+    let gw_fail = ErrorGateway {
+        err: SearchError::AdmissionGatewayFailed("bwrap sandbox unavailable".into()),
+    };
+    let j_gw_fail = coord
+        .enqueue_job(pinned_min.behavior_id, "gw_err_prod", None)
+        .expect("enqueue gw_fail");
+    let st_gw_fail = coord
+        .execute_job(&j_gw_fail, &alt_prod, &gw_fail, BTreeSet::new())
+        .expect("execute with AdmissionGatewayFailed");
+    assert!(
+        matches!(st_gw_fail, JobStatus::Failed { ref reason, .. } if reason.contains("bwrap sandbox unavailable")),
+        "AdmissionGatewayFailed MUST fail job, got {st_gw_fail:?}"
+    );
+    // Failed job must also reject follow-up evaluate_proposal_for_job!
+    assert!(matches!(
+        coord.evaluate_proposal_for_job(&j_gw_fail, &sample_bundle, &ok_gateway),
+        Err(SearchError::InvalidStateTransition { .. })
+    ));
+
+    let gw_verify_fail = ErrorGateway {
+        err: SearchError::VerificationFailed {
+            receipt_id: None,
+            reason: "corrupt receipt in CAS".into(),
+        },
+    };
+    let j_ver_fail = coord
+        .enqueue_job(pinned_min.behavior_id, "gw_err_prod", None)
+        .expect("enqueue ver_fail");
+    let st_ver_fail = coord
+        .execute_job(&j_ver_fail, &alt_prod, &gw_verify_fail, BTreeSet::new())
+        .expect("execute with VerificationFailed");
+    assert!(
+        matches!(st_ver_fail, JobStatus::Failed { ref reason, .. } if reason.contains("corrupt receipt")),
+        "VerificationFailed MUST fail job, got {st_ver_fail:?}"
+    );
+
+    let gw_io_fail = ErrorGateway {
+        err: SearchError::StorageIo("simulated EIO".into()),
+    };
+    let j_io_fail = coord
+        .enqueue_job(pinned_min.behavior_id, "gw_err_prod", None)
+        .expect("enqueue io_fail");
+    let io_res = coord.execute_job(&j_io_fail, &alt_prod, &gw_io_fail, BTreeSet::new());
+    assert!(
+        matches!(io_res, Err(SearchError::StorageIo(_))),
+        "StorageIo MUST propagate fail-closed"
+    );
+    assert!(
+        matches!(
+            coord.job(&j_io_fail).unwrap().status,
+            JobStatus::Failed { .. }
+        ),
+        "StorageIo error MUST STILL transition job to terminal Failed (never strand in Running)"
+    );
+
+    // 5. Genuine ContractMismatch / InvalidProposal from producer is caught as MalformedProposal
+    //    AND accurately increments proposals_submitted + proposals_rejected!
+    struct WrongContractProducer {
+        id: String,
+        wrong_contract: PinnedContractSnapshot,
+        cand: Vec<u8>,
+        sol: Vec<u8>,
+        cost: CostBound,
+    }
+    impl ProducerAdapter for WrongContractProducer {
+        fn producer_id(&self) -> &str {
+            &self.id
+        }
+        fn supported_targets(&self) -> &[&str] {
+            &["rv64im"]
+        }
+        fn run_job(
+            &self,
+            _ctx: &ProducerJobContext,
+            _cancel: &CancellationToken,
+        ) -> ProducerOutcome {
+            let proof_sha = sha256(&self.sol);
+            let bundle = OfflineProposalBundle {
+                proposal: OfflineProposal {
+                    schema_version: 1,
+                    behavior_id: self.wrong_contract.behavior_id,
+                    deploy_id: self.wrong_contract.deploy_id,
+                    spec_digest: self.wrong_contract.spec_digest,
+                    core_kernel_id: Some(self.wrong_contract.core_kernel_id),
+                    target_name: self.wrong_contract.target_name.clone(),
+                    target_id: self.wrong_contract.target_id,
+                    memory_mode: self.wrong_contract.memory_mode,
+                    plan_kind: self.wrong_contract.plan_kind.clone(),
+                    candidate_artifact_sha256: sha256(&self.cand),
+                    candidate_artifact_len: self.cand.len() as u64,
+                    proof_artifact_sha256: proof_sha,
+                    proof_artifact_len: self.sol.len() as u64,
+                    claimed_cost_bound: self.cost,
+                    dependencies: Vec::new(),
+                    evidence_route: EvidenceRoute::DirectLeanRefinement {
+                        challenge_digest: None,
+                        solution_digest: proof_sha,
+                    },
+                    attribution: None,
+                },
+                candidate_bytes: self.cand.clone(),
+                proof_bytes: self.sol.clone(),
+            };
+            ProducerOutcome::Produced {
+                bundles: vec![bundle],
+                screening_notes: Vec::new(),
+                usage: ProducerResourceUsage {
+                    wall_ms: 5,
+                    cpu_ms: 5,
+                    peak_rss_kib: 4096,
+                    proposals_emitted: 1,
+                    bytes_emitted: (self.cand.len() + self.sol.len()) as u64,
+                },
+            }
+        }
+    }
+
+    let mismatch_prod = WrongContractProducer {
+        id: "mismatch_prod".into(),
+        wrong_contract: pinned_seats,
+        cand: min_prog,
+        sol: min_sol,
+        cost: min_cost,
+    };
+    let j_mismatch = coord
+        .enqueue_job(pinned_min.behavior_id, "mismatch_prod", None)
+        .expect("enqueue mismatch");
+    let st_mismatch = coord
+        .execute_job(&j_mismatch, &mismatch_prod, &ok_gateway, BTreeSet::new())
+        .expect("execute mismatch");
+    assert!(matches!(
+        st_mismatch,
+        JobStatus::Completed {
+            proposals_accepted: 0,
+            proposals_deduplicated: 0,
+            ..
+        }
+    ));
+    let m_acct = &coord.metrics().per_producer["mismatch_prod"];
+    assert_eq!(m_acct.proposals_submitted, 1);
+    assert_eq!(
+        m_acct.proposals_rejected, 1,
+        "MalformedProposal / ContractMismatch MUST increment proposals_rejected"
+    );
+
+    // Verify all terminal statuses persist cleanly across restart (zero Running stranding).
+    drop(coord);
+    let reopened = SearchCoordinator::open(store, cfg).expect("reopen");
+    assert_eq!(reopened.metrics().restart_recoveries, 0);
+    assert!(matches!(
+        reopened.job(&j_gw_fail).unwrap().status,
+        JobStatus::Failed { .. }
+    ));
+    assert!(matches!(
+        reopened.job(&j_io_fail).unwrap().status,
+        JobStatus::Failed { .. }
+    ));
+}
+
+#[test]
+fn polish_quotas_cumulative_retries_proposal_canonicalization_and_subdir_symlinks() {
+    let root = repo_root();
+    let kid = core_kernel_identity_digest(&root).expect("core_kernel_id");
+    let tmp = TempDirGuard::create("au_o1_polish_hardening").expect("tempdir");
+    let cas_dir = tmp.path().join("cas");
+    fs::create_dir_all(&cas_dir).expect("create cas");
+    let cas = CasStore::new(&cas_dir);
+    let gateway = TestCasAdmissionGateway::new(cas, kid);
+    let (pinned_min, min_prog, min_sol, min_cost) = load_real_g4_min_u64(&root, kid);
+
+    // 1. storage.rs::open MUST reject symlinked screens/ and proposals/ BEFORE create_dir_all!
+    #[cfg(unix)]
+    {
+        let exp_sym_screens = tmp.path().join("exp_sym_screens");
+        fs::create_dir_all(&exp_sym_screens).expect("mkdir");
+        std::os::unix::fs::symlink(&cas_dir, exp_sym_screens.join("screens"))
+            .expect("symlink screens");
+        assert!(
+            matches!(
+                ExperimentalJobStore::open(
+                    &exp_sym_screens,
+                    &cas_dir,
+                    ExperimentalStoreConfig::default()
+                ),
+                Err(SearchError::CasPathOverlap(_))
+            ),
+            "symlinked screens/ subdir MUST fail closed before create_dir_all"
+        );
+
+        let exp_sym_props = tmp.path().join("exp_sym_props");
+        fs::create_dir_all(&exp_sym_props).expect("mkdir");
+        std::os::unix::fs::symlink(&cas_dir, exp_sym_props.join("proposals"))
+            .expect("symlink proposals");
+        assert!(
+            matches!(
+                ExperimentalJobStore::open(
+                    &exp_sym_props,
+                    &cas_dir,
+                    ExperimentalStoreConfig::default()
+                ),
+                Err(SearchError::CasPathOverlap(_))
+            ),
+            "symlinked proposals/ subdir MUST fail closed before create_dir_all"
+        );
+    }
+
+    // 2. proposal.rs: reject untrimmed whitespace in target_name AND canonicalize dependencies
+    //    inside PureAdmissionRequest!
+    let proof_sha = sha256(&min_sol);
+    let mut bad_ws_prop = OfflineProposal {
+        schema_version: 1,
+        behavior_id: pinned_min.behavior_id,
+        deploy_id: pinned_min.deploy_id,
+        spec_digest: pinned_min.spec_digest,
+        core_kernel_id: Some(kid),
+        target_name: " rv64im ".into(),
+        target_id: pinned_min.target_id,
+        memory_mode: MemoryMode::Private,
+        plan_kind: "serial".into(),
+        candidate_artifact_sha256: sha256(&min_prog),
+        candidate_artifact_len: min_prog.len() as u64,
+        proof_artifact_sha256: proof_sha,
+        proof_artifact_len: min_sol.len() as u64,
+        claimed_cost_bound: min_cost,
+        dependencies: Vec::new(),
+        evidence_route: EvidenceRoute::DirectLeanRefinement {
+            challenge_digest: None,
+            solution_digest: proof_sha,
+        },
+        attribution: None,
+    };
+    assert!(
+        matches!(bad_ws_prop.validate(), Err(SearchError::InvalidProposal(_))),
+        "untrimmed target_name MUST fail closed"
+    );
+    let mut bad_pin = pinned_min.clone();
+    bad_pin.target_name = "rv64im\n".into();
+    assert!(matches!(
+        bad_pin.validate(),
+        Err(SearchError::InvalidProposal(_))
+    ));
+
+    // Dependencies canonicalized inside PureAdmissionRequest (reordered + duplicate identical).
+    bad_ws_prop.target_name = "rv64im".into();
+    let dep_a = ProposalDependency {
+        kind: DependencyKind::ProoflibModule,
+        name: "AlphaLib".into(),
+        digest: sha256(b"alpha"),
+    };
+    let dep_b = ProposalDependency {
+        kind: DependencyKind::ProoflibModule,
+        name: "BetaLib".into(),
+        digest: sha256(b"beta"),
+    };
+    let mut prop_order_1 = bad_ws_prop.clone();
+    prop_order_1.dependencies = vec![dep_b.clone(), dep_a.clone(), dep_b.clone()];
+    let mut prop_order_2 = bad_ws_prop;
+    prop_order_2.dependencies = vec![dep_a.clone(), dep_b.clone()];
+    let req1 = PureAdmissionRequest::from_bundle(&OfflineProposalBundle {
+        proposal: prop_order_1,
+        candidate_bytes: min_prog.clone(),
+        proof_bytes: min_sol.clone(),
+    })
+    .expect("req1");
+    let req2 = PureAdmissionRequest::from_bundle(&OfflineProposalBundle {
+        proposal: prop_order_2,
+        candidate_bytes: min_prog.clone(),
+        proof_bytes: min_sol.clone(),
+    })
+    .expect("req2");
+    assert_eq!(
+        req1, req2,
+        "PureAdmissionRequest MUST canonicalize dependencies"
+    );
+    assert_eq!(req1.proposal().dependencies, vec![dep_a, dep_b]);
+
+    // 3. Persistent ProducerQuota re-checked inside begin_job_attempt AND cumulative job.usage
+    //    checked across retries against JobResourceLimits!
+    let exp_dir = tmp.path().join("exp_quotas");
+    let store = ExperimentalJobStore::open(&exp_dir, &cas_dir, ExperimentalStoreConfig::default())
+        .expect("open store");
+    let mut cfg = CoordinatorConfig::default();
+    cfg.producer_quotas.insert(
+        "cpu_capped_prod".into(),
+        ProducerQuota {
+            max_active_jobs: 4,
+            max_total_submissions: 10,
+            max_total_wall_ms: 10_000,
+            max_total_cpu_ms: 40,
+            max_dedup_replays: 4,
+        },
+    );
+    let mut coord = SearchCoordinator::open(store, cfg).expect("open coord");
+    coord
+        .register_behavior(
+            pinned_min.clone(),
+            ProfileSnapshot::empty("x86_64-linux"),
+            None,
+        )
+        .expect("register");
+
+    // Enqueue TWO jobs while cpu usage is 0 (< 40).
+    let j1 = coord
+        .enqueue_job(pinned_min.behavior_id, "cpu_capped_prod", None)
+        .expect("enqueue j1");
+    let j2 = coord
+        .enqueue_job(pinned_min.behavior_id, "cpu_capped_prod", None)
+        .expect("enqueue j2");
+
+    // Job 1 consumes 50ms CPU (exceeds producer's 40ms total quota).
+    let mut prod_cpu = BoundedFixtureProducer::new(
+        "cpu_capped_prod",
+        min_prog.clone(),
+        min_sol.clone(),
+        min_cost,
+        Vec::new(),
+    );
+    prod_cpu.cpu_ms = 50;
+    let st1 = coord
+        .execute_job(&j1, &prod_cpu, &gateway, BTreeSet::new())
+        .expect("execute j1");
+    assert!(matches!(st1, JobStatus::Completed { .. }));
+
+    // Attempting to dispatch already-enqueued j2 MUST fail closed inside begin_job_attempt!
+    let err_j2 = coord
+        .begin_job_attempt(&j2, BTreeSet::new())
+        .expect_err("begin_job_attempt MUST re-check persistent ProducerQuota");
+    assert!(matches!(err_j2, SearchError::QuotaExceeded { .. }));
+    assert!(matches!(coord.job(&j2).unwrap().status, JobStatus::Queued));
+
+    // Cumulative job.usage across retries: max_cpu_ms = 50; attempt 1 uses 30ms (retryable fail),
+    // attempt 2 uses 30ms (each attempt individually <= 50, cumulative 60 > 50 -> Failed!).
+    let j_cum = coord
+        .enqueue_job(
+            pinned_min.behavior_id,
+            "cum_retry_prod",
+            Some(JobResourceLimits {
+                max_wall_ms: 10_000,
+                max_cpu_ms: 50,
+                max_peak_rss_kib: 64 * 1024,
+                max_attempts: 2,
+                max_proposals_per_job: 2,
+                max_proposal_bytes: 1024 * 1024,
+            }),
+        )
+        .expect("enqueue cum");
+    let (_ctx1, _tok1) = coord
+        .begin_job_attempt(&j_cum, BTreeSet::new())
+        .expect("attempt 1");
+    let s1 = coord
+        .finish_job_attempt(
+            &j_cum,
+            10,
+            ProducerOutcome::Failed {
+                retryable: true,
+                reason: "transient".into(),
+                usage: ProducerResourceUsage {
+                    wall_ms: 10,
+                    cpu_ms: 30,
+                    peak_rss_kib: 4096,
+                    proposals_emitted: 0,
+                    bytes_emitted: 0,
+                },
+            },
+            &gateway,
+        )
+        .expect("finish attempt 1");
+    assert!(matches!(
+        s1,
+        JobStatus::RetryPending {
+            attempts_used: 1,
+            ..
+        }
+    ));
+
+    let mut prod_cum =
+        BoundedFixtureProducer::new("cum_retry_prod", min_prog, min_sol, min_cost, Vec::new());
+    prod_cum.cpu_ms = 30;
+    let calls_before = gateway.call_count();
+    let s2 = coord
+        .execute_job(&j_cum, &prod_cum, &gateway, BTreeSet::new())
+        .expect("attempt 2");
+    assert!(
+        matches!(s2, JobStatus::Failed { attempts_used: 2, ref reason } if reason.contains("cumulative cpu_ms")),
+        "cumulative cpu_ms across retries MUST fail closed, got {s2:?}"
+    );
+    assert_eq!(
+        gateway.call_count(),
+        calls_before,
+        "cumulative limit breach MUST block admission"
+    );
 }

@@ -22,9 +22,9 @@ pub mod storage;
 
 pub use coordinator::{
     BehaviorQueueConfig, BehaviorQueueMetrics, ConcurrentCancelHandle, CoordinatorConfig,
-    CoordinatorMetrics, DedupOutcome, DedupRecord, JobStatus, PersistedCoordinatorState,
-    ProducerAccounting, ProducerQuota, ProposalDisposition, RegisteredBehavior, SearchCoordinator,
-    SearchJobRecord,
+    CoordinatorMetrics, DedupOutcome, DedupRecord, JobStatus, MAX_SCREENING_NOTES_PER_JOB,
+    PersistedCoordinatorState, ProducerAccounting, ProducerQuota, ProposalDisposition,
+    RegisteredBehavior, SearchCoordinator, SearchJobRecord,
 };
 pub use proposal::{
     ADMITTED_CANDIDATE_REF_TYPE, AdmissionGateway, AdmissionOutcome, AdmittedCandidateRef,
@@ -47,6 +47,7 @@ pub use ranking_api::{
 pub use storage::{
     COORDINATOR_STATE_SCHEMA_KIND, COORDINATOR_STATE_SCHEMA_VERSION,
     EXPERIMENTAL_STORE_MANIFEST_TYPE, ExperimentalJobStore, ExperimentalStoreConfig,
+    MAX_SCREEN_RECORD_JSON_BYTES,
 };
 
 use std::fmt;

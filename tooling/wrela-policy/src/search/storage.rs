@@ -26,6 +26,7 @@ use crate::search::proposal::{
 pub const EXPERIMENTAL_STORE_MANIFEST_TYPE: &str = "wrela.search.experimental_store_manifest";
 pub const COORDINATOR_STATE_SCHEMA_KIND: &str = "wrela.search.coordinator_state";
 pub const COORDINATOR_STATE_SCHEMA_VERSION: u64 = 1;
+pub const MAX_SCREEN_RECORD_JSON_BYTES: usize = 64 * 1024;
 
 const MANIFEST_FILENAME: &str = "manifest.json";
 const STATE_FILENAME: &str = "coordinator_state.json";
@@ -91,10 +92,24 @@ impl ExperimentalJobStore {
                 canon_store.display()
             ))
         })?;
-        fs::create_dir_all(canon_store.join(SCREENS_SUBDIR))
-            .map_err(|e| SearchError::StorageIo(format!("failed to create screens dir: {e}")))?;
-        fs::create_dir_all(canon_store.join(PROPOSALS_SUBDIR))
-            .map_err(|e| SearchError::StorageIo(format!("failed to create proposals dir: {e}")))?;
+        for (subdir, label) in [
+            (SCREENS_SUBDIR, "screens dir"),
+            (PROPOSALS_SUBDIR, "proposals dir"),
+        ] {
+            let sub_path = canon_store.join(subdir);
+            if let Ok(meta) = fs::symlink_metadata(&sub_path)
+                && meta.file_type().is_symlink()
+            {
+                return Err(SearchError::CasPathOverlap(format!(
+                    "refusing symlink {label} at '{}'",
+                    sub_path.display()
+                )));
+            }
+            let _ = reject_path_overlapping_cas(&sub_path, label, &canon_cas, true)
+                .map_err(SearchError::CasPathOverlap)?;
+            fs::create_dir_all(&sub_path)
+                .map_err(|e| SearchError::StorageIo(format!("failed to create {label}: {e}")))?;
+        }
 
         let store = Self {
             root: canon_store,
@@ -228,10 +243,27 @@ impl ExperimentalJobStore {
     }
 
     /// Persists an [`UnverifiedScreenRecord`] strictly inside experimental storage.
+    ///
+    /// Fail-closed: validates `record.screen_id == record.compute_screen_id()` and enforces
+    /// bounded record size BEFORE touching disk.
     pub fn write_screen_record(
         &self,
         record: &UnverifiedScreenRecord,
     ) -> Result<PathBuf, SearchError> {
+        let expected_id = record.compute_screen_id();
+        if record.screen_id != expected_id {
+            return Err(SearchError::CorruptExperimentalState(format!(
+                "unverified screen record digest mismatch: expected {expected_id}, found {}",
+                record.screen_id
+            )));
+        }
+        let bytes = record.to_json().to_pretty_string().into_bytes();
+        if bytes.len() > MAX_SCREEN_RECORD_JSON_BYTES {
+            return Err(SearchError::CorruptExperimentalState(format!(
+                "unverified screen record byte size {} exceeds limit {MAX_SCREEN_RECORD_JSON_BYTES}",
+                bytes.len()
+            )));
+        }
         let screens_dir =
             self.validate_child_path(&self.root.join(SCREENS_SUBDIR), "screens dir", true)?;
         let dest = self.validate_child_path(
@@ -247,7 +279,6 @@ impl ExperimentalJobStore {
                     max_jobs: self.config.max_screen_records,
                 });
             }
-            let bytes = record.to_json().to_pretty_string().into_bytes();
             atomic_write(&dest, &bytes).map_err(|e| SearchError::StorageIo(e.to_string()))?;
             sync_dir(&screens_dir).map_err(|e| SearchError::StorageIo(e.to_string()))?;
         }
@@ -275,7 +306,14 @@ impl ExperimentalJobStore {
         let val = parse_json(&raw).map_err(|e| {
             SearchError::CorruptExperimentalState(format!("corrupt screen record JSON: {e}"))
         })?;
-        UnverifiedScreenRecord::from_json(&val)
+        let rec = UnverifiedScreenRecord::from_json(&val)?;
+        if rec.screen_id != screen_id {
+            return Err(SearchError::CorruptExperimentalState(format!(
+                "screen record filename/digest mismatch: requested {screen_id}, found {}",
+                rec.screen_id
+            )));
+        }
+        Ok(rec)
     }
 
     /// Lists all unverified screen records for `behavior_id` in deterministic `screen_id` order.
@@ -304,12 +342,61 @@ impl ExperimentalJobStore {
                 SearchError::CorruptExperimentalState(format!("corrupt screen record JSON: {e}"))
             })?;
             let rec = UnverifiedScreenRecord::from_json(&val)?;
+            if let Some(stem) = valid_path.file_stem().and_then(|s| s.to_str())
+                && stem != rec.screen_id.to_hex()
+            {
+                return Err(SearchError::CorruptExperimentalState(format!(
+                    "screen record filename '{stem}.json' does not match screen_id {}",
+                    rec.screen_id
+                )));
+            }
             if rec.behavior_id == behavior_id {
                 out.push(rec);
             }
         }
         out.sort_by_key(|r| r.screen_id);
         Ok(out)
+    }
+
+    /// Reads and verifies a staged [`OfflineProposal`] by its [`ProposalContentDigest`], or
+    /// returns `Ok(None)` if not staged in experimental storage.
+    pub fn read_staged_proposal(
+        &self,
+        content_digest: ProposalContentDigest,
+    ) -> Result<Option<OfflineProposal>, SearchError> {
+        let proposals_dir = self.validate_child_path(
+            &self.root.join(PROPOSALS_SUBDIR),
+            "staged proposals dir",
+            true,
+        )?;
+        let path = self.validate_child_path(
+            &proposals_dir.join(format!("{}.json", content_digest.to_hex())),
+            "staged proposal",
+            false,
+        )?;
+        if !path.exists() {
+            return Ok(None);
+        }
+        let raw = fs::read_to_string(&path).map_err(|e| {
+            SearchError::StorageIo(format!(
+                "failed to read staged proposal '{}': {e}",
+                path.display()
+            ))
+        })?;
+        let val = parse_json(&raw).map_err(|e| {
+            SearchError::CorruptExperimentalState(format!("corrupt staged proposal JSON: {e}"))
+        })?;
+        let prop = OfflineProposal::from_json(&val)
+            .map_err(|e| SearchError::CorruptExperimentalState(e.to_string()))?;
+        let actual = prop
+            .content_digest()
+            .map_err(|e| SearchError::CorruptExperimentalState(e.to_string()))?;
+        if actual != content_digest {
+            return Err(SearchError::CorruptExperimentalState(format!(
+                "staged proposal digest mismatch: expected {content_digest}, found {actual}"
+            )));
+        }
+        Ok(Some(prop))
     }
 
     /// Stages a copy of a validated [`OfflineProposal`] metadata record inside experimental
