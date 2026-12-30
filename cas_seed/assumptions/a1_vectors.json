@@ -517,6 +517,42 @@
       "category": "non_vacuous_premise",
       "expected_rust_error_code": "impossible_temporal_deadline",
       "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_impossible_one_exclusive_deadline_rejected"
+    },
+    {
+      "id": "neg_probe_l1_hidden_predicate_tag",
+      "category": "reachable_input_domain",
+      "expected_rust_error_code": "projection_mismatch",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_probe_L1_sneaky_vacuous_flush_rejected"
+    },
+    {
+      "id": "neg_probe_l2_disconnected_trigger_zero_deadline",
+      "category": "reachable_input_domain",
+      "expected_rust_error_code": "projection_mismatch",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_probe_L2_disconnected_tick_zero_deadline_rejected"
+    },
+    {
+      "id": "neg_probe_l3a_bounded_universal_zero",
+      "category": "non_vacuous_premise",
+      "expected_rust_error_code": "vacuous_quantifier",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_probe_L3a_bounded_universal_zero_rejected"
+    },
+    {
+      "id": "neg_probe_l3b_zero_exclusive_deadline",
+      "category": "non_vacuous_premise",
+      "expected_rust_error_code": "impossible_temporal_deadline",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_probe_L3b_zero_exclusive_deadline_rejected"
+    },
+    {
+      "id": "neg_probe_l3c_timeless_epoch_fence_or_clock_faults",
+      "category": "non_vacuous_premise",
+      "expected_rust_error_code": "impossible_temporal_deadline",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_probe_L3c_timeless_epoch_fence_rejected"
+    },
+    {
+      "id": "neg_probe_r1_equal_predicate_tags",
+      "category": "reachable_input_domain",
+      "expected_rust_error_code": "projection_mismatch",
+      "lean_theorem": "WrelaCI.AuAssumptionsTests.neg_equal_tag_tick_rejected"
     }
   ]
 }

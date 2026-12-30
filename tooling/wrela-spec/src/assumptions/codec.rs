@@ -834,6 +834,7 @@ enum JVal {
 }
 
 struct JsonParser<'a> {
+    src: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
@@ -841,6 +842,7 @@ struct JsonParser<'a> {
 impl<'a> JsonParser<'a> {
     fn new(src: &'a str) -> Self {
         Self {
+            src,
             bytes: src.as_bytes(),
             pos: 0,
         }
@@ -1002,13 +1004,18 @@ impl<'a> JsonParser<'a> {
                         "unescaped control character in JSON string".to_string(),
                     ));
                 }
+                0x20..=0x7f => {
+                    out.push(b as char);
+                    self.pos += 1;
+                }
                 _ => {
-                    let rest = std::str::from_utf8(&self.bytes[self.pos..]).map_err(|_| {
-                        ObligationCodecError::JsonSyntax("invalid UTF-8 in string".to_string())
-                    })?;
-                    let ch = rest.chars().next().ok_or_else(|| {
-                        ObligationCodecError::JsonSyntax("unexpected EOF in string".to_string())
-                    })?;
+                    let ch = self
+                        .src
+                        .get(self.pos..)
+                        .and_then(|rest| rest.chars().next())
+                        .ok_or_else(|| {
+                            ObligationCodecError::JsonSyntax("invalid UTF-8 in string".to_string())
+                        })?;
                     out.push(ch);
                     self.pos += ch.len_utf8();
                 }
@@ -1197,6 +1204,23 @@ fn req_opt_u64(
     }
 }
 
+fn req_ident(
+    obj: &BTreeMap<String, JVal>,
+    key: &str,
+    ctx: &str,
+    field: &'static str,
+) -> Result<String, ObligationCodecError> {
+    let s = req_str(obj, key, ctx)?;
+    if s.len() > MAX_OBLIGATION_IDENT_LEN {
+        return Err(ObligationCodecError::LimitExceeded {
+            field,
+            limit: MAX_OBLIGATION_IDENT_LEN,
+            found: s.len(),
+        });
+    }
+    Ok(s.to_string())
+}
+
 fn parse_core_from_jval(val: &JVal) -> Result<PortObligationCore, ObligationCodecError> {
     let obj = expect_obj(val, "semantic_core")?;
     check_allowed_keys(
@@ -1234,7 +1258,7 @@ fn parse_core_from_jval(val: &JVal) -> Result<PortObligationCore, ObligationCode
         "principal_authentic" => {
             check_allowed_keys(pred_obj, &["kind", "claim_tag"], "predicate")?;
             PredicateForm::PrincipalAuthentic {
-                claim_tag: req_str(pred_obj, "claim_tag", "predicate")?.to_string(),
+                claim_tag: req_ident(pred_obj, "claim_tag", "predicate", "predicate.claim_tag")?,
             }
         }
         "ordered_persistent_flush" => {
@@ -1244,60 +1268,70 @@ fn parse_core_from_jval(val: &JVal) -> Result<PortObligationCore, ObligationCode
                 "predicate",
             )?;
             PredicateForm::OrderedPersistentFlush {
-                write_tag: req_str(pred_obj, "write_tag", "predicate")?.to_string(),
-                flush_ack_tag: req_str(pred_obj, "flush_ack_tag", "predicate")?.to_string(),
+                write_tag: req_ident(pred_obj, "write_tag", "predicate", "predicate.write_tag")?,
+                flush_ack_tag: req_ident(
+                    pred_obj,
+                    "flush_ack_tag",
+                    "predicate",
+                    "predicate.flush_ack_tag",
+                )?,
             }
         }
         "idempotent_dedup" => {
             check_allowed_keys(pred_obj, &["kind", "effect_tag", "commit_tag"], "predicate")?;
             PredicateForm::IdempotentDedup {
-                effect_tag: req_str(pred_obj, "effect_tag", "predicate")?.to_string(),
-                commit_tag: req_str(pred_obj, "commit_tag", "predicate")?.to_string(),
+                effect_tag: req_ident(pred_obj, "effect_tag", "predicate", "predicate.effect_tag")?,
+                commit_tag: req_ident(pred_obj, "commit_tag", "predicate", "predicate.commit_tag")?,
             }
         }
         "bounded_tick_progress" => {
             check_allowed_keys(pred_obj, &["kind", "arm_tag", "tick_tag"], "predicate")?;
             PredicateForm::BoundedTickProgress {
-                arm_tag: req_str(pred_obj, "arm_tag", "predicate")?.to_string(),
-                tick_tag: req_str(pred_obj, "tick_tag", "predicate")?.to_string(),
+                arm_tag: req_ident(pred_obj, "arm_tag", "predicate", "predicate.arm_tag")?,
+                tick_tag: req_ident(pred_obj, "tick_tag", "predicate", "predicate.tick_tag")?,
             }
         }
         "correlated_response" => {
             check_allowed_keys(pred_obj, &["kind", "req_tag", "resp_tag"], "predicate")?;
             PredicateForm::CorrelatedResponse {
-                req_tag: req_str(pred_obj, "req_tag", "predicate")?.to_string(),
-                resp_tag: req_str(pred_obj, "resp_tag", "predicate")?.to_string(),
+                req_tag: req_ident(pred_obj, "req_tag", "predicate", "predicate.req_tag")?,
+                resp_tag: req_ident(pred_obj, "resp_tag", "predicate", "predicate.resp_tag")?,
             }
         }
         "causal_order" => {
             check_allowed_keys(pred_obj, &["kind", "before_tag", "after_tag"], "predicate")?;
             PredicateForm::CausalOrder {
-                before_tag: req_str(pred_obj, "before_tag", "predicate")?.to_string(),
-                after_tag: req_str(pred_obj, "after_tag", "predicate")?.to_string(),
+                before_tag: req_ident(pred_obj, "before_tag", "predicate", "predicate.before_tag")?,
+                after_tag: req_ident(pred_obj, "after_tag", "predicate", "predicate.after_tag")?,
             }
         }
         "consumer_progress_self" => {
             check_allowed_keys(pred_obj, &["kind", "target_tag"], "predicate")?;
             PredicateForm::ConsumerProgressSelf {
-                target_tag: req_str(pred_obj, "target_tag", "predicate")?.to_string(),
+                target_tag: req_ident(pred_obj, "target_tag", "predicate", "predicate.target_tag")?,
             }
         }
         "consumer_state_invariant_self" => {
             check_allowed_keys(pred_obj, &["kind", "invariant_name"], "predicate")?;
             PredicateForm::ConsumerStateInvariantSelf {
-                invariant_name: req_str(pred_obj, "invariant_name", "predicate")?.to_string(),
+                invariant_name: req_ident(
+                    pred_obj,
+                    "invariant_name",
+                    "predicate",
+                    "predicate.invariant_name",
+                )?,
             }
         }
         "consumer_self_success" => {
             check_allowed_keys(pred_obj, &["kind", "goal_name"], "predicate")?;
             PredicateForm::ConsumerSelfSuccess {
-                goal_name: req_str(pred_obj, "goal_name", "predicate")?.to_string(),
+                goal_name: req_ident(pred_obj, "goal_name", "predicate", "predicate.goal_name")?,
             }
         }
         "discharge_non_vacuity" => {
             check_allowed_keys(pred_obj, &["kind", "spec_name"], "predicate")?;
             PredicateForm::DischargeNonVacuity {
-                spec_name: req_str(pred_obj, "spec_name", "predicate")?.to_string(),
+                spec_name: req_ident(pred_obj, "spec_name", "predicate", "predicate.spec_name")?,
             }
         }
         "contradictory_false" => {
@@ -1331,7 +1365,12 @@ fn parse_core_from_jval(val: &JVal) -> Result<PortObligationCore, ObligationCode
         "per_key" => {
             check_allowed_keys(sk_obj, &["kind", "key_space"], "scope.scope_kind")?;
             ScopeKind::PerKey {
-                key_space: req_str(sk_obj, "key_space", "scope.scope_kind")?.to_string(),
+                key_space: req_ident(
+                    sk_obj,
+                    "key_space",
+                    "scope.scope_kind",
+                    "scope.scope_kind.key_space",
+                )?,
             }
         }
         "per_session" => {
@@ -1353,8 +1392,8 @@ fn parse_core_from_jval(val: &JVal) -> Result<PortObligationCore, ObligationCode
         }
     };
     let scope = PortScope {
-        port_id: req_str(scope_obj, "port_id", "scope")?.to_string(),
-        domain: req_str(scope_obj, "domain", "scope")?.to_string(),
+        port_id: req_ident(scope_obj, "port_id", "scope", "scope.port_id")?,
+        domain: req_ident(scope_obj, "domain", "scope", "scope.domain")?,
         scope_kind,
     };
 
@@ -1409,7 +1448,12 @@ fn parse_core_from_jval(val: &JVal) -> Result<PortObligationCore, ObligationCode
         "trigger",
     )?;
     let trigger = TriggerDomain {
-        trigger_event_tag: req_str(trig_obj, "trigger_event_tag", "trigger")?.to_string(),
+        trigger_event_tag: req_ident(
+            trig_obj,
+            "trigger_event_tag",
+            "trigger",
+            "trigger.trigger_event_tag",
+        )?,
         lower_bound: req_u64(trig_obj, "lower_bound", "trigger")?,
         upper_bound: req_u64(trig_obj, "upper_bound", "trigger")?,
         upper_inclusive: req_bool(trig_obj, "upper_inclusive", "trigger")?,
@@ -1530,7 +1574,23 @@ fn parse_core_from_jval(val: &JVal) -> Result<PortObligationCore, ObligationCode
     let mut visible_event_tags = Vec::with_capacity(tags_arr.len());
     for item in tags_arr {
         match item {
-            JVal::Str(s) => visible_event_tags.push(s.clone()),
+            JVal::Str(s) => {
+                if s.len() > MAX_OBLIGATION_IDENT_LEN {
+                    return Err(ObligationCodecError::LimitExceeded {
+                        field: "projection.visible_event_tags[]",
+                        limit: MAX_OBLIGATION_IDENT_LEN,
+                        found: s.len(),
+                    });
+                }
+                if let Some(prev) = visible_event_tags.last()
+                    && s <= prev
+                {
+                    return Err(ObligationCodecError::NonCanonicalOrder(
+                        "projection.visible_event_tags",
+                    ));
+                }
+                visible_event_tags.push(s.clone());
+            }
             _ => {
                 return Err(ObligationCodecError::JsonSchema(
                     "projection.visible_event_tags items must be strings".to_string(),
@@ -1539,8 +1599,13 @@ fn parse_core_from_jval(val: &JVal) -> Result<PortObligationCore, ObligationCode
         }
     }
     let projection = EventProjection {
-        port_id: req_str(proj_obj, "port_id", "projection")?.to_string(),
-        correlation_key: req_str(proj_obj, "correlation_key", "projection")?.to_string(),
+        port_id: req_ident(proj_obj, "port_id", "projection", "projection.port_id")?,
+        correlation_key: req_ident(
+            proj_obj,
+            "correlation_key",
+            "projection",
+            "projection.correlation_key",
+        )?,
         visible_event_tags,
         preserves_order: req_bool(proj_obj, "preserves_order", "projection")?,
         hides_private_state: req_bool(proj_obj, "hides_private_state", "projection")?,

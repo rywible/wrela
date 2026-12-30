@@ -28,7 +28,9 @@ fn escape_untrusted_annotation(s: &str) -> String {
 fn describe_scope_kind(kind: &ScopeKind) -> String {
     match kind {
         ScopeKind::PerCall => "per-call".to_string(),
-        ScopeKind::PerKey { key_space } => format!("per-key({key_space})"),
+        ScopeKind::PerKey { key_space } => {
+            format!("per-key({})", escape_untrusted_annotation(key_space))
+        }
         ScopeKind::PerSession => "per-session".to_string(),
         ScopeKind::PerEpoch => "per-epoch".to_string(),
         ScopeKind::ServiceWide => "service-wide".to_string(),
@@ -53,42 +55,67 @@ fn describe_predicate(pred: &PredicateForm) -> String {
     match pred {
         PredicateForm::PrincipalAuthentic { claim_tag } => {
             format!(
-                "every projected '{claim_tag}' event carries an authentic non-consumer principal"
+                "every projected '{}' event carries an authentic non-consumer principal",
+                escape_untrusted_annotation(claim_tag)
             )
         }
         PredicateForm::OrderedPersistentFlush {
             write_tag,
             flush_ack_tag,
         } => format!(
-            "every supplier '{flush_ack_tag}' durably preserves prior ordered '{write_tag}' writes across crash-stop"
+            "every supplier '{}' durably preserves prior ordered '{}' writes across crash-stop",
+            escape_untrusted_annotation(flush_ack_tag),
+            escape_untrusted_annotation(write_tag)
         ),
         PredicateForm::IdempotentDedup {
             effect_tag,
             commit_tag,
         } => format!(
-            "retries of '{effect_tag}' produce at most one logical '{commit_tag}' per correlation key"
+            "retries of '{}' produce at most one logical '{}' per correlation key",
+            escape_untrusted_annotation(effect_tag),
+            escape_untrusted_annotation(commit_tag)
         ),
         PredicateForm::BoundedTickProgress { arm_tag, tick_tag } => format!(
-            "after '{arm_tag}', an advancing correlated '{tick_tag}' arrives within the declared deadline"
+            "after '{}', an advancing correlated '{}' arrives within the declared deadline",
+            escape_untrusted_annotation(arm_tag),
+            escape_untrusted_annotation(tick_tag)
         ),
         PredicateForm::CorrelatedResponse { req_tag, resp_tag } => format!(
-            "every '{req_tag}' receives a correlated '{resp_tag}' within the declared temporal basis"
+            "every '{}' receives a correlated '{}' within the declared temporal basis",
+            escape_untrusted_annotation(req_tag),
+            escape_untrusted_annotation(resp_tag)
         ),
         PredicateForm::CausalOrder {
             before_tag,
             after_tag,
-        } => format!("every '{after_tag}' is causally preceded by a correlated '{before_tag}'"),
+        } => format!(
+            "every '{}' is causally preceded by a correlated '{}'",
+            escape_untrusted_annotation(after_tag),
+            escape_untrusted_annotation(before_tag)
+        ),
         PredicateForm::ConsumerProgressSelf { target_tag } => {
-            format!("FORBIDDEN self-supporting consumer progress on '{target_tag}'")
+            format!(
+                "FORBIDDEN self-supporting consumer progress on '{}'",
+                escape_untrusted_annotation(target_tag)
+            )
         }
         PredicateForm::ConsumerStateInvariantSelf { invariant_name } => {
-            format!("FORBIDDEN self-supporting consumer invariant '{invariant_name}'")
+            format!(
+                "FORBIDDEN self-supporting consumer invariant '{}'",
+                escape_untrusted_annotation(invariant_name)
+            )
         }
         PredicateForm::ConsumerSelfSuccess { goal_name } => {
-            format!("FORBIDDEN self-supporting consumer success '{goal_name}'")
+            format!(
+                "FORBIDDEN self-supporting consumer success '{}'",
+                escape_untrusted_annotation(goal_name)
+            )
         }
         PredicateForm::DischargeNonVacuity { spec_name } => {
-            format!("FORBIDDEN non-vacuity discharge for '{spec_name}'")
+            format!(
+                "FORBIDDEN non-vacuity discharge for '{}'",
+                escape_untrusted_annotation(spec_name)
+            )
         }
         PredicateForm::ContradictoryFalse => "FORBIDDEN contradictory premise (False)".to_string(),
     }
@@ -155,14 +182,15 @@ pub fn render_obligation_english(desc: &PortObligationDescriptor, zoom: AuditZoo
     let pred_desc = describe_predicate(&core.predicate);
     let temporal_desc = describe_temporal_basis(&core.temporal_basis);
 
+    let scope_port = escape_untrusted_annotation(&core.scope.port_id);
+    let scope_domain = escape_untrusted_annotation(&core.scope.domain);
+    let proj_port = escape_untrusted_annotation(&core.projection.port_id);
+    let corr_key = escape_untrusted_annotation(&core.projection.correlation_key);
+
     match zoom {
         AuditZoom::Summary => format!(
-            "{badge} req={} port=\"{}\" domain=\"{}\" scope={} corr_key=\"{}\" | {} ({}) [{}].",
+            "{badge} req={} port=\"{scope_port}\" domain=\"{scope_domain}\" scope={scope_desc} corr_key=\"{corr_key}\" | {} ({}) [{}].",
             req_id.short_hex(),
-            core.scope.port_id,
-            core.scope.domain,
-            scope_desc,
-            core.projection.correlation_key,
             pred_desc,
             temporal_desc,
             describe_trust_role(core.direction),
@@ -174,7 +202,14 @@ pub fn render_obligation_english(desc: &PortObligationDescriptor, zoom: AuditZoo
             } else {
                 ")"
             };
-            let tags = core.projection.canonical_visible_tags().join(", ");
+            let tags = core
+                .projection
+                .canonical_visible_tags()
+                .into_iter()
+                .map(|t| escape_untrusted_annotation(&t))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let trigger_tag = escape_untrusted_annotation(&core.trigger.trigger_event_tag);
 
             let _ = writeln!(out, "{badge} Port Obligation (RequirementId: {req_id})");
             let _ = writeln!(
@@ -185,8 +220,7 @@ pub fn render_obligation_english(desc: &PortObligationDescriptor, zoom: AuditZoo
             );
             let _ = writeln!(
                 out,
-                "  Scope:          port=\"{}\" domain=\"{}\" granularity={scope_desc}",
-                core.scope.port_id, core.scope.domain
+                "  Scope:          port=\"{scope_port}\" domain=\"{scope_domain}\" granularity={scope_desc}",
             );
             let _ = writeln!(
                 out,
@@ -196,8 +230,8 @@ pub fn render_obligation_english(desc: &PortObligationDescriptor, zoom: AuditZoo
             let _ = writeln!(out, "  Predicate:      {pred_desc}");
             let _ = writeln!(
                 out,
-                "  Trigger Domain: event=\"{}\" range=[{}, {}{upper_bracket}",
-                core.trigger.trigger_event_tag, core.trigger.lower_bound, core.trigger.upper_bound
+                "  Trigger Domain: event=\"{trigger_tag}\" range=[{}, {}{upper_bracket}",
+                core.trigger.lower_bound, core.trigger.upper_bound
             );
             let _ = writeln!(
                 out,
@@ -207,11 +241,8 @@ pub fn render_obligation_english(desc: &PortObligationDescriptor, zoom: AuditZoo
             let _ = writeln!(out, "  Temporal Basis: {temporal_desc}");
             let _ = writeln!(
                 out,
-                "  Projection:     port=\"{}\" corr_key=\"{}\" visible=[{tags}] preserves_order={} hides_private_state={}",
-                core.projection.port_id,
-                core.projection.correlation_key,
-                core.projection.preserves_order,
-                core.projection.hides_private_state
+                "  Projection:     port=\"{proj_port}\" corr_key=\"{corr_key}\" visible=[{tags}] preserves_order={} hides_private_state={}",
+                core.projection.preserves_order, core.projection.hides_private_state
             );
             let _ = writeln!(
                 out,
@@ -222,12 +253,18 @@ pub fn render_obligation_english(desc: &PortObligationDescriptor, zoom: AuditZoo
                 "    human_label:      \"{}\"",
                 escape_untrusted_annotation(&desc.human_label)
             );
-            let provider_str = desc
-                .deployed_provider_name
-                .as_deref()
-                .map(escape_untrusted_annotation)
-                .unwrap_or_else(|| "<unbound>".to_string());
-            let _ = writeln!(out, "    deployed_provider: \"{provider_str}\"");
+            match desc.deployed_provider_name.as_deref() {
+                Some(provider) => {
+                    let _ = writeln!(
+                        out,
+                        "    deployed_provider: \"{}\"",
+                        escape_untrusted_annotation(provider)
+                    );
+                }
+                None => {
+                    let _ = writeln!(out, "    deployed_provider: <unbound>");
+                }
+            }
             if let Some(sm) = &desc.source_map {
                 let _ = writeln!(
                     out,

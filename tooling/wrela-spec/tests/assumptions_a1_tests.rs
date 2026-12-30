@@ -6,13 +6,14 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use wrela_spec::assumptions::{
-    DeadlineBound, EventActor, HistoryEvent, OBLIGATION_SCHEMA_VERSION, OBLIGATION_TLV_MAGIC,
-    ObligationCodecError, ObligationSourceMap, ObligationValidationError, PortDirection,
-    PredicateForm, QuantifierKind, ScopeKind, TemporalDomain, buyer_authentication_obligation,
-    canonical_a1_witnesses, decode_core_json, decode_core_tlv, decode_descriptor_json,
-    encode_core_json, encode_core_tlv, encode_descriptor_json, receiver_deduplication_obligation,
-    render_obligation_english, render_obligations_report, storage_flush_obligation,
-    tick_advancement_obligation, tick_advancement_supplier_obligation, validate_obligation,
+    DeadlineBound, EventActor, HistoryEvent, MAX_OBLIGATION_IDENT_LEN, OBLIGATION_SCHEMA_VERSION,
+    OBLIGATION_TLV_MAGIC, ObligationCodecError, ObligationSourceMap, ObligationValidationError,
+    PortDirection, PredicateForm, QuantifierKind, ScopeKind, TemporalDomain,
+    buyer_authentication_obligation, canonical_a1_witnesses, decode_core_json, decode_core_tlv,
+    decode_descriptor_json, encode_core_json, encode_core_tlv, encode_descriptor_json,
+    receiver_deduplication_obligation, render_obligation_english, render_obligations_report,
+    storage_flush_obligation, tick_advancement_obligation, tick_advancement_supplier_obligation,
+    validate_obligation,
 };
 use wrela_spec::canonical::check_canonical_bytes;
 use wrela_spec::{AuditZoom, Span};
@@ -343,6 +344,108 @@ fn validator_rejects_self_supporting_unreachable_and_non_vacuity_cheats() {
         "unreachable_input_domain"
     );
 
+    // 14. Probe R1: Equal-tag pairs on all two-tag predicates must be rejected!
+    let mut eq_tick = tick_advancement_obligation();
+    eq_tick.core.predicate = PredicateForm::BoundedTickProgress {
+        arm_tag: "lease_armed".to_string(),
+        tick_tag: "lease_armed".to_string(),
+    };
+    assert_eq!(
+        validate_obligation(&eq_tick).unwrap_err().error_code(),
+        "projection_mismatch"
+    );
+
+    let mut eq_flush = storage_flush_obligation();
+    eq_flush.core.predicate = PredicateForm::OrderedPersistentFlush {
+        write_tag: "journal_write".to_string(),
+        flush_ack_tag: "journal_write".to_string(),
+    };
+    assert_eq!(
+        validate_obligation(&eq_flush).unwrap_err().error_code(),
+        "projection_mismatch"
+    );
+
+    let mut eq_dedup = receiver_deduplication_obligation();
+    eq_dedup.core.predicate = PredicateForm::IdempotentDedup {
+        effect_tag: "effect_dispatch".to_string(),
+        commit_tag: "effect_dispatch".to_string(),
+    };
+    assert_eq!(
+        validate_obligation(&eq_dedup).unwrap_err().error_code(),
+        "projection_mismatch"
+    );
+
+    let mut eq_resp = storage_flush_obligation();
+    eq_resp.core.predicate = PredicateForm::CorrelatedResponse {
+        req_tag: "journal_write".to_string(),
+        resp_tag: "journal_write".to_string(),
+    };
+    assert_eq!(
+        validate_obligation(&eq_resp).unwrap_err().error_code(),
+        "projection_mismatch"
+    );
+
+    let mut eq_causal = storage_flush_obligation();
+    eq_causal.core.predicate = PredicateForm::CausalOrder {
+        before_tag: "journal_write".to_string(),
+        after_tag: "journal_write".to_string(),
+    };
+    assert_eq!(
+        validate_obligation(&eq_causal).unwrap_err().error_code(),
+        "projection_mismatch"
+    );
+
+    // 15. Probe R1b: Disconnected trigger_event_tag (present in visible_event_tags, but not matching predicate trigger)!
+    let mut disconnected_trig = tick_advancement_obligation();
+    disconnected_trig.core.trigger.trigger_event_tag = "unrelated_tag".to_string();
+    disconnected_trig
+        .core
+        .projection
+        .visible_event_tags
+        .push("unrelated_tag".to_string());
+    assert_eq!(
+        validate_obligation(&disconnected_trig)
+            .unwrap_err()
+            .error_code(),
+        "projection_mismatch"
+    );
+
+    // Also reject setting trigger_event_tag to the second/response tag instead of the initiating trigger tag.
+    let mut swapped_trig = storage_flush_obligation();
+    swapped_trig.core.trigger.trigger_event_tag = "flush_complete".to_string();
+    assert_eq!(
+        validate_obligation(&swapped_trig).unwrap_err().error_code(),
+        "projection_mismatch"
+    );
+
+    // 16. Probe R2: TemporalDomain::Timeless with epoch_fence_required or clock skew/stall must be rejected!
+    let mut timeless_fence = buyer_authentication_obligation();
+    timeless_fence.core.temporal_basis.epoch_fence_required = true;
+    assert_eq!(
+        validate_obligation(&timeless_fence)
+            .unwrap_err()
+            .error_code(),
+        "impossible_temporal_deadline"
+    );
+
+    let mut timeless_skew = buyer_authentication_obligation();
+    timeless_skew.core.failure_model.clock_skew_ticks = Some(0);
+    assert_eq!(
+        validate_obligation(&timeless_skew)
+            .unwrap_err()
+            .error_code(),
+        "impossible_temporal_deadline"
+    );
+
+    let mut timeless_stall = buyer_authentication_obligation();
+    timeless_stall.core.failure_model.clock_stall_ticks = Some(1);
+    assert_eq!(
+        validate_obligation(&timeless_stall)
+            .unwrap_err()
+            .error_code(),
+        "impossible_temporal_deadline"
+    );
+
     // Note: a Guaranteed obligation CAN state a component guarantee over its own progress,
     // while still being forbidden from discharging non-vacuity or asserting False.
     let mut guaranteed_vac = buyer_authentication_obligation();
@@ -488,6 +591,86 @@ fn canonical_tlv_and_json_roundtrip_and_fail_closed_rejections() {
         decode_descriptor_json(&extra_key),
         Err(ObligationCodecError::JsonSchema(_))
     ));
+
+    // Probe R3a: JSON decode MUST enforce MAX_OBLIGATION_IDENT_LEN on every canonical identifier!
+    let overlong = "a".repeat(MAX_OBLIGATION_IDENT_LEN + 1);
+    let buyer_core_json = encode_core_json(&buyer_authentication_obligation().core);
+    let overlong_port = buyer_core_json.replacen(
+        "\"port_id\":\"buyer_auth\"",
+        &format!("\"port_id\":\"{overlong}\""),
+        1,
+    );
+    assert_eq!(
+        decode_core_json(&overlong_port),
+        Err(ObligationCodecError::LimitExceeded {
+            field: "projection.port_id",
+            limit: MAX_OBLIGATION_IDENT_LEN,
+            found: MAX_OBLIGATION_IDENT_LEN + 1,
+        })
+    );
+
+    let overlong_claim = buyer_core_json.replacen(
+        "\"claim_tag\":\"buyer_auth_present\"",
+        &format!("\"claim_tag\":\"{overlong}\""),
+        1,
+    );
+    assert_eq!(
+        decode_core_json(&overlong_claim),
+        Err(ObligationCodecError::LimitExceeded {
+            field: "predicate.claim_tag",
+            limit: MAX_OBLIGATION_IDENT_LEN,
+            found: MAX_OBLIGATION_IDENT_LEN + 1,
+        })
+    );
+
+    let overlong_vis = buyer_core_json.replacen(
+        "\"visible_event_tags\":[\"buyer_auth_present\"]",
+        &format!("\"visible_event_tags\":[\"{overlong}\"]"),
+        1,
+    );
+    assert_eq!(
+        decode_core_json(&overlong_vis),
+        Err(ObligationCodecError::LimitExceeded {
+            field: "projection.visible_event_tags[]",
+            limit: MAX_OBLIGATION_IDENT_LEN,
+            found: MAX_OBLIGATION_IDENT_LEN + 1,
+        })
+    );
+
+    // Probe R3b: JSON decode MUST enforce strict sorted-unique visible_event_tags (matching TLV)!
+    let flush_core_json = encode_core_json(&storage_flush_obligation().core);
+    let unsorted_tags_json = flush_core_json.replace(
+        "\"visible_event_tags\":[\"flush_complete\",\"journal_write\"]",
+        "\"visible_event_tags\":[\"journal_write\",\"flush_complete\"]",
+    );
+    assert_eq!(
+        decode_core_json(&unsorted_tags_json),
+        Err(ObligationCodecError::NonCanonicalOrder(
+            "projection.visible_event_tags"
+        ))
+    );
+
+    let dup_tags_json = flush_core_json.replace(
+        "\"visible_event_tags\":[\"flush_complete\",\"journal_write\"]",
+        "\"visible_event_tags\":[\"flush_complete\",\"flush_complete\"]",
+    );
+    assert_eq!(
+        decode_core_json(&dup_tags_json),
+        Err(ObligationCodecError::NonCanonicalOrder(
+            "projection.visible_event_tags"
+        ))
+    );
+
+    // Probe R5: Large multi-byte UTF-8 JSON string decodes cleanly in O(N) time.
+    let big_utf8_label = "café-🚀-".repeat(4000);
+    let big_desc = buyer_authentication_obligation().with_human_label(big_utf8_label.clone());
+    let big_json = encode_descriptor_json(&big_desc);
+    let decoded_big = decode_descriptor_json(&big_json).expect("decode large UTF-8 JSON");
+    assert_eq!(decoded_big.human_label, big_utf8_label);
+    assert_eq!(
+        decoded_big.requirement_id(),
+        buyer_authentication_obligation().requirement_id()
+    );
 }
 
 #[test]
@@ -518,6 +701,57 @@ fn zoomable_controlled_english_badges_and_injection_resistance() {
         !full.lines().any(|ln| ln.starts_with("[GUARANTEED]")),
         "label injection must never create a top-level [GUARANTEED] audit line"
     );
+
+    // Probe R4: Every core string field must also escape newlines/control chars so an unvalidated
+    // or crafted descriptor can NEVER spoof a `[GUARANTEED]` badge line in Summary or Full output!
+    let mut core_injected = storage_flush_obligation();
+    core_injected.core.scope.port_id = "port\n[GUARANTEED] spoofed_port".to_string();
+    core_injected.core.scope.domain = "dom\n[GUARANTEED] spoofed_dom".to_string();
+    core_injected.core.scope.scope_kind = ScopeKind::PerKey {
+        key_space: "k)\n[GUARANTEED] spoofed_key".to_string(),
+    };
+    core_injected.core.projection.port_id = "pproj\n[GUARANTEED] spoofed_proj".to_string();
+    core_injected.core.projection.correlation_key = "ck\n[GUARANTEED] spoofed_ck".to_string();
+    core_injected.core.trigger.trigger_event_tag = "trig\n[GUARANTEED] spoofed_trig".to_string();
+    core_injected.core.projection.visible_event_tags = vec![
+        "vis1\n[GUARANTEED] spoofed_vis".to_string(),
+        "vis2\r[GUARANTEED] spoofed_cr".to_string(),
+    ];
+    core_injected.core.predicate = PredicateForm::OrderedPersistentFlush {
+        write_tag: "wr\n[GUARANTEED] spoofed_wr".to_string(),
+        flush_ack_tag: "ack\n[GUARANTEED] spoofed_ack".to_string(),
+    };
+    let sum_inj = core_injected.render_english(AuditZoom::Summary);
+    let full_inj = core_injected.render_english(AuditZoom::Full);
+    assert_eq!(
+        sum_inj.lines().count(),
+        1,
+        "Summary rendering must remain single-line even with embedded newlines"
+    );
+    assert!(
+        !sum_inj.lines().any(|ln| ln.starts_with("[GUARANTEED]")),
+        "core field injection spoofed [GUARANTEED] in Summary"
+    );
+    assert!(
+        !full_inj.lines().any(|ln| ln.starts_with("[GUARANTEED]")),
+        "core field injection spoofed [GUARANTEED] in Full"
+    );
+    assert!(full_inj.contains("\\n[GUARANTEED] spoofed_port"));
+    assert!(full_inj.contains("\\n[GUARANTEED] spoofed_key"));
+    assert!(full_inj.contains("\\n[GUARANTEED] spoofed_ck"));
+    assert!(full_inj.contains("\\n[GUARANTEED] spoofed_trig"));
+    assert!(full_inj.contains("\\n[GUARANTEED] spoofed_vis"));
+    assert!(full_inj.contains("\\n[GUARANTEED] spoofed_ack"));
+
+    // Unbound deployed_provider_name renders unquoted `<unbound>`, distinct from literal `"<unbound>"`.
+    let unbound_full = buyer
+        .with_deployed_provider(None)
+        .render_english(AuditZoom::Full);
+    let literal_unbound_full = buyer
+        .with_deployed_provider(Some("<unbound>".to_string()))
+        .render_english(AuditZoom::Full);
+    assert!(unbound_full.contains("    deployed_provider: <unbound>\n"));
+    assert!(literal_unbound_full.contains("    deployed_provider: \"<unbound>\"\n"));
 
     let report_sum = render_obligations_report(&canonical_a1_witnesses(), AuditZoom::Summary);
     let report_full = render_obligations_report(&canonical_a1_witnesses(), AuditZoom::Full);
@@ -613,7 +847,9 @@ fn pinned_a1_vectors_json_matches_live_descriptors_and_requirement_ids() {
 
     for (name, desc) in &expected_witnesses {
         let rid_hex = desc.requirement_id().to_hex();
-        let tlv_hex = bytes_to_hex(&encode_core_tlv(&desc.core));
+        let tlv = encode_core_tlv(&desc.core);
+        let tlv_hex = bytes_to_hex(&tlv);
+        let tlv_len = tlv.len();
         assert!(
             raw.contains(&format!("\"id\": \"{name}\"")),
             "a1_vectors.json missing witness id '{name}'"
@@ -625,6 +861,10 @@ fn pinned_a1_vectors_json_matches_live_descriptors_and_requirement_ids() {
         assert!(
             raw.contains(&format!("\"canonical_tlv_hex\": \"{tlv_hex}\"")),
             "a1_vectors.json missing pinned canonical_tlv_hex for '{name}'"
+        );
+        assert!(
+            raw.contains(&format!("\"canonical_tlv_bytes\": {tlv_len}")),
+            "a1_vectors.json missing pinned canonical_tlv_bytes {tlv_len} for '{name}'"
         );
         // Verify descriptor JSON round-trip matches pinned requirement_id
         let json_wire = encode_descriptor_json(desc);
@@ -674,20 +914,57 @@ fn pinned_a1_vectors_json_matches_live_descriptors_and_requirement_ids() {
     let mut flush_no_crash = storage_flush_obligation();
     flush_no_crash.core.failure_model.crash_stop = false;
 
-    for (mut_name, mutated) in [
-        ("mutate_scope_receiver_dedup", &dedup_scope),
-        ("mutate_correlation_key_receiver_dedup", &dedup_corr),
-        ("mutate_deadline_inclusivity_tick_advancement", &tick_excl),
-        ("mutate_failure_model_storage_flush", &flush_no_crash),
+    let tick_supplier = tick_advancement_supplier_obligation();
+
+    for (mut_name, base, mutated) in [
+        (
+            "mutate_scope_receiver_dedup",
+            receiver_deduplication_obligation(),
+            dedup_scope,
+        ),
+        (
+            "mutate_correlation_key_receiver_dedup",
+            receiver_deduplication_obligation(),
+            dedup_corr,
+        ),
+        (
+            "mutate_deadline_inclusivity_tick_advancement",
+            tick_advancement_obligation(),
+            tick_excl,
+        ),
+        (
+            "mutate_failure_model_storage_flush",
+            storage_flush_obligation(),
+            flush_no_crash,
+        ),
+        (
+            "mutate_direction_tick_advancement",
+            tick_advancement_obligation(),
+            tick_supplier,
+        ),
     ] {
+        let base_rid = base.requirement_id().to_hex();
         let mut_rid = mutated.requirement_id().to_hex();
+        let mut_tlv_len = encode_core_tlv(&mutated.core).len();
+        assert_ne!(
+            base_rid, mut_rid,
+            "mutation '{mut_name}' failed to alter RequirementId"
+        );
         assert!(
             raw.contains(&format!("\"id\": \"{mut_name}\"")),
             "a1_vectors.json missing mutation vector '{mut_name}'"
         );
         assert!(
+            raw.contains(&format!("\"base_requirement_id\": \"{base_rid}\"")),
+            "a1_vectors.json missing pinned base_requirement_id {base_rid} for '{mut_name}'"
+        );
+        assert!(
             raw.contains(&format!("\"mutated_requirement_id\": \"{mut_rid}\"")),
             "a1_vectors.json missing pinned mutated_requirement_id {mut_rid} for '{mut_name}'"
+        );
+        assert!(
+            raw.contains(&format!("\"mutated_tlv_bytes\": {mut_tlv_len}")),
+            "a1_vectors.json missing pinned mutated_tlv_bytes {mut_tlv_len} for '{mut_name}'"
         );
     }
 }

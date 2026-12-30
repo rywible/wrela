@@ -329,38 +329,82 @@ pub fn validate_obligation_core(
         });
     }
 
-    let required_pred_tags: Vec<(&str, &str)> = match &core.predicate {
-        PredicateForm::PrincipalAuthentic { claim_tag } => vec![("claim_tag", claim_tag)],
+    struct PredicateTagSpec<'a> {
+        required: Vec<(&'static str, &'a str)>,
+        distinct_pair: Option<(&'static str, &'a str, &'static str, &'a str)>,
+        expected_trigger: Option<(&'static str, &'a str)>,
+    }
+
+    let pred_tags = match &core.predicate {
+        PredicateForm::PrincipalAuthentic { claim_tag } => PredicateTagSpec {
+            required: vec![("claim_tag", claim_tag)],
+            distinct_pair: None,
+            expected_trigger: Some(("claim_tag", claim_tag)),
+        },
         PredicateForm::OrderedPersistentFlush {
             write_tag,
             flush_ack_tag,
-        } => vec![("write_tag", write_tag), ("flush_ack_tag", flush_ack_tag)],
+        } => PredicateTagSpec {
+            required: vec![("write_tag", write_tag), ("flush_ack_tag", flush_ack_tag)],
+            distinct_pair: Some(("write_tag", write_tag, "flush_ack_tag", flush_ack_tag)),
+            expected_trigger: Some(("write_tag", write_tag)),
+        },
         PredicateForm::IdempotentDedup {
             effect_tag,
             commit_tag,
-        } => vec![("effect_tag", effect_tag), ("commit_tag", commit_tag)],
-        PredicateForm::BoundedTickProgress { arm_tag, tick_tag } => {
-            vec![("arm_tag", arm_tag), ("tick_tag", tick_tag)]
-        }
-        PredicateForm::CorrelatedResponse { req_tag, resp_tag } => {
-            vec![("req_tag", req_tag), ("resp_tag", resp_tag)]
-        }
+        } => PredicateTagSpec {
+            required: vec![("effect_tag", effect_tag), ("commit_tag", commit_tag)],
+            distinct_pair: Some(("effect_tag", effect_tag, "commit_tag", commit_tag)),
+            expected_trigger: Some(("effect_tag", effect_tag)),
+        },
+        PredicateForm::BoundedTickProgress { arm_tag, tick_tag } => PredicateTagSpec {
+            required: vec![("arm_tag", arm_tag), ("tick_tag", tick_tag)],
+            distinct_pair: Some(("arm_tag", arm_tag, "tick_tag", tick_tag)),
+            expected_trigger: Some(("arm_tag", arm_tag)),
+        },
+        PredicateForm::CorrelatedResponse { req_tag, resp_tag } => PredicateTagSpec {
+            required: vec![("req_tag", req_tag), ("resp_tag", resp_tag)],
+            distinct_pair: Some(("req_tag", req_tag, "resp_tag", resp_tag)),
+            expected_trigger: Some(("req_tag", req_tag)),
+        },
         PredicateForm::CausalOrder {
             before_tag,
             after_tag,
-        } => vec![("before_tag", before_tag), ("after_tag", after_tag)],
-        PredicateForm::ConsumerProgressSelf { target_tag } => vec![("target_tag", target_tag)],
+        } => PredicateTagSpec {
+            required: vec![("before_tag", before_tag), ("after_tag", after_tag)],
+            distinct_pair: Some(("before_tag", before_tag, "after_tag", after_tag)),
+            expected_trigger: Some(("before_tag", before_tag)),
+        },
+        PredicateForm::ConsumerProgressSelf { target_tag } => PredicateTagSpec {
+            required: vec![("target_tag", target_tag)],
+            distinct_pair: None,
+            expected_trigger: Some(("target_tag", target_tag)),
+        },
         PredicateForm::ConsumerStateInvariantSelf { invariant_name } => {
             validate_ident("predicate.invariant_name", invariant_name)?;
-            vec![]
+            PredicateTagSpec {
+                required: vec![],
+                distinct_pair: None,
+                expected_trigger: None,
+            }
         }
         PredicateForm::ConsumerSelfSuccess { goal_name } => {
             validate_ident("predicate.goal_name", goal_name)?;
-            vec![]
+            PredicateTagSpec {
+                required: vec![],
+                distinct_pair: None,
+                expected_trigger: None,
+            }
         }
-        PredicateForm::DischargeNonVacuity { .. } | PredicateForm::ContradictoryFalse => vec![],
+        PredicateForm::DischargeNonVacuity { .. } | PredicateForm::ContradictoryFalse => {
+            PredicateTagSpec {
+                required: vec![],
+                distinct_pair: None,
+                expected_trigger: None,
+            }
+        }
     };
-    for (field, tag) in required_pred_tags {
+    for (field, tag) in pred_tags.required {
         validate_ident(&format!("predicate.{field}"), tag)?;
         if !tag_set.contains(tag) {
             return Err(ObligationValidationError::ProjectionMismatch {
@@ -371,15 +415,52 @@ pub fn validate_obligation_core(
             });
         }
     }
+    if let Some((f1, t1, f2, t2)) = pred_tags.distinct_pair
+        && t1 == t2
+    {
+        return Err(ObligationValidationError::ProjectionMismatch {
+            port_id,
+            reason: format!("predicate tags {f1} and {f2} must be distinct (both are '{t1}')"),
+        });
+    }
+    if let Some((field, expected_tag)) = pred_tags.expected_trigger
+        && core.trigger.trigger_event_tag != expected_tag
+    {
+        return Err(ObligationValidationError::ProjectionMismatch {
+            port_id,
+            reason: format!(
+                "trigger_event_tag '{}' does not match predicate triggering tag {field}='{expected_tag}'",
+                core.trigger.trigger_event_tag
+            ),
+        });
+    }
 
     // 7. Temporal basis and deadline realizability (mirrors Lean `NonVacuousPremise`).
-    if core.temporal_basis.domain == TemporalDomain::Timeless
-        && core.temporal_basis.deadline != DeadlineBound::None
-    {
-        return Err(ObligationValidationError::ImpossibleTemporalDeadline {
-            port_id,
-            reason: "timeless temporal domain cannot carry a tick deadline window".to_string(),
-        });
+    if core.temporal_basis.domain == TemporalDomain::Timeless {
+        if core.temporal_basis.deadline != DeadlineBound::None {
+            return Err(ObligationValidationError::ImpossibleTemporalDeadline {
+                port_id,
+                reason: "timeless temporal domain cannot carry a tick deadline window".to_string(),
+            });
+        }
+        if core.temporal_basis.epoch_fence_required {
+            return Err(ObligationValidationError::ImpossibleTemporalDeadline {
+                port_id,
+                reason: "timeless temporal domain cannot require epoch fencing".to_string(),
+            });
+        }
+        if core.failure_model.clock_skew_ticks.is_some() {
+            return Err(ObligationValidationError::ImpossibleTemporalDeadline {
+                port_id,
+                reason: "timeless temporal domain cannot declare clock_skew_ticks".to_string(),
+            });
+        }
+        if core.failure_model.clock_stall_ticks.is_some() {
+            return Err(ObligationValidationError::ImpossibleTemporalDeadline {
+                port_id,
+                reason: "timeless temporal domain cannot declare clock_stall_ticks".to_string(),
+            });
+        }
     }
     if let DeadlineBound::Within {
         ticks: 0,

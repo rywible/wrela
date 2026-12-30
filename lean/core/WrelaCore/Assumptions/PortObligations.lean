@@ -268,7 +268,7 @@ def PredicateForm.holdsOnProjected
       ∀ (j : Nat) (ack : ProjectedEvent),
         evs[j]? = some ack →
         ack.eventTag = flushAckTag →
-        ack.actor = .supplier →
+        ack.actor = .supplier ∧
         ∃ (i : Nat) (wr : ProjectedEvent),
           i < j ∧ evs[i]? = some wr ∧
           wr.eventTag = writeTag ∧ wr.correlationVal = ack.correlationVal
@@ -276,6 +276,7 @@ def PredicateForm.holdsOnProjected
       (∀ (j : Nat) (c : ProjectedEvent),
         evs[j]? = some c →
         c.eventTag = commitTag →
+        c.actor ≠ .consumer ∧
         ∃ (i : Nat) (e : ProjectedEvent),
           i < j ∧ evs[i]? = some e ∧
           e.eventTag = effectTag ∧ e.correlationVal = c.correlationVal) ∧
@@ -292,6 +293,7 @@ def PredicateForm.holdsOnProjected
         a.eventTag = armTag →
         ∃ (j : Nat) (t : ProjectedEvent),
           i < j ∧ evs[j]? = some t ∧
+          t.actor ≠ .consumer ∧
           t.eventTag = tickTag ∧
           t.correlationVal = a.correlationVal ∧
           (basis.epochFenceRequired = true → t.epoch = a.epoch) ∧
@@ -303,6 +305,7 @@ def PredicateForm.holdsOnProjected
         r.eventTag = reqTag →
         ∃ (j : Nat) (p : ProjectedEvent),
           i < j ∧ evs[j]? = some p ∧
+          p.actor ≠ .consumer ∧
           p.eventTag = respTag ∧
           p.correlationVal = r.correlationVal ∧
           r.tick ≤ p.tick ∧
@@ -311,6 +314,7 @@ def PredicateForm.holdsOnProjected
       ∀ (j : Nat) (a : ProjectedEvent),
         evs[j]? = some a →
         a.eventTag = afterTag →
+        a.actor ≠ .consumer ∧
         ∃ (i : Nat) (b : ProjectedEvent),
           i < j ∧ evs[i]? = some b ∧
           b.eventTag = beforeTag ∧ b.correlationVal = a.correlationVal
@@ -344,20 +348,71 @@ def NonSelfSupporting (o : PortObligation) : Prop :=
 
 /-- Anti-Vacuity Law 2 (`ReachableInputDomain`):
     The trigger/input domain is non-empty, its port matches the obligation scope,
-    and its trigger event tag is observable through the port projection. -/
+    its trigger event tag is bound to the predicate's triggering tag, ALL predicate
+    event tags are observable through the port projection, and two-tag predicates
+    use strictly distinct cause/response tags. -/
 def ReachableInputDomain (o : PortObligation) : Prop :=
   o.core.trigger.nonEmpty ∧
   o.core.projection.portId = o.core.scope.portId ∧
-  o.core.trigger.triggerEventTag ∈ o.core.projection.visibleEventTags
+  o.core.trigger.triggerEventTag ∈ o.core.projection.visibleEventTags ∧
+  (match o.core.predicate with
+   | .principalAuthentic claimTag =>
+       o.core.trigger.triggerEventTag = claimTag ∧
+       claimTag ∈ o.core.projection.visibleEventTags
+   | .orderedPersistentFlush writeTag flushAckTag =>
+       o.core.trigger.triggerEventTag = writeTag ∧
+       writeTag ∈ o.core.projection.visibleEventTags ∧
+       flushAckTag ∈ o.core.projection.visibleEventTags ∧
+       writeTag ≠ flushAckTag
+   | .idempotentDedup effectTag commitTag =>
+       o.core.trigger.triggerEventTag = effectTag ∧
+       effectTag ∈ o.core.projection.visibleEventTags ∧
+       commitTag ∈ o.core.projection.visibleEventTags ∧
+       effectTag ≠ commitTag
+   | .boundedTickProgress armTag tickTag =>
+       o.core.trigger.triggerEventTag = armTag ∧
+       armTag ∈ o.core.projection.visibleEventTags ∧
+       tickTag ∈ o.core.projection.visibleEventTags ∧
+       armTag ≠ tickTag
+   | .correlatedResponse reqTag respTag =>
+       o.core.trigger.triggerEventTag = reqTag ∧
+       reqTag ∈ o.core.projection.visibleEventTags ∧
+       respTag ∈ o.core.projection.visibleEventTags ∧
+       reqTag ≠ respTag
+   | .causalOrder beforeTag afterTag =>
+       o.core.trigger.triggerEventTag = beforeTag ∧
+       beforeTag ∈ o.core.projection.visibleEventTags ∧
+       afterTag ∈ o.core.projection.visibleEventTags ∧
+       beforeTag ≠ afterTag
+   | .consumerProgressSelf targetTag =>
+       o.core.trigger.triggerEventTag = targetTag ∧
+       targetTag ∈ o.core.projection.visibleEventTags
+   | .consumerStateInvariantSelf _
+   | .consumerSelfSuccess _
+   | .dischargeNonVacuity _
+   | .contradictoryFalse => True)
 
 /-- Anti-Vacuity Law 3 (`NonVacuousPremise`):
-    An obligation CANNOT discharge non-vacuity via an assumption or assert `False`,
-    and MUST admit at least one concrete history containing an observable trigger
-    in its trigger domain that satisfies the projected predicate. -/
+    An obligation CANNOT discharge non-vacuity via an assumption, assert `False`,
+    quantify over a zero bound (`boundedUniversal 0`), carry an unrealizable temporal
+    basis or deadline (`.within 0 false`; `.timeless` with a deadline, epoch fence,
+    clock skew, or clock stall; or `boundedTickProgress` without a finite tick/epoch
+    deadline), and MUST admit at least one concrete history containing an observable
+    trigger in its trigger domain that satisfies the projected predicate. -/
 def NonVacuousPremise (o : PortObligation) : Prop :=
   (match o.core.predicate with
    | .dischargeNonVacuity _ | .contradictoryFalse => False
+   | .boundedTickProgress _ _ =>
+       o.core.temporalBasis.domain ≠ .timeless ∧
+       o.core.temporalBasis.deadline ≠ .none
    | _ => True) ∧
+  o.core.quantifier ≠ .boundedUniversal 0 ∧
+  o.core.temporalBasis.deadline ≠ .within 0 false ∧
+  (o.core.temporalBasis.domain = .timeless →
+    o.core.temporalBasis.deadline = .none ∧
+    o.core.temporalBasis.epochFenceRequired = false ∧
+    o.core.failureModel.clockSkewTicks = none ∧
+    o.core.failureModel.clockStallTicks = none) ∧
   ∃ h : List HistoryEvent,
     (∃ ev ∈ h,
       o.core.projection.acceptsEvent ev = true ∧
@@ -370,78 +425,112 @@ def AdmissibleObligation (o : PortObligation) : Prop :=
   NonSelfSupporting o ∧ ReachableInputDomain o ∧ NonVacuousPremise o
 
 /-- Canonical semantic equivalence of port obligations:
-    strictly determined by `PortObligationCore`, independent of human labels,
-    source spans, and deployed provider names. -/
+    strictly determined by `PortObligationCore` modulo set-membership equivalence
+    of `projection.visibleEventTags`, independent of human labels, source spans,
+    deployed provider names, and visible-tag list ordering/duplicates. -/
 def ObligEquiv (a b : PortObligation) : Prop :=
-  a.core = b.core
+  a.core.direction = b.core.direction ∧
+  a.core.predicate = b.core.predicate ∧
+  a.core.scope = b.core.scope ∧
+  a.core.quantifier = b.core.quantifier ∧
+  a.core.trigger = b.core.trigger ∧
+  a.core.failureModel = b.core.failureModel ∧
+  a.core.temporalBasis = b.core.temporalBasis ∧
+  a.core.projection.portId = b.core.projection.portId ∧
+  a.core.projection.correlationKey = b.core.projection.correlationKey ∧
+  (∀ t : String, t ∈ a.core.projection.visibleEventTags ↔ t ∈ b.core.projection.visibleEventTags) ∧
+  a.core.projection.preservesOrder = b.core.projection.preservesOrder ∧
+  a.core.projection.hidesPrivateState = b.core.projection.hidesPrivateState
 
 /-! ============================================================================
     6. Semantic Invariance, Strict Discrimination, Projection & Rejection Theorems
     ============================================================================ -/
 
-theorem obligEquiv_refl (a : PortObligation) : ObligEquiv a a := rfl
+theorem obligEquiv_refl (a : PortObligation) : ObligEquiv a a :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ => Iff.rfl, rfl, rfl⟩
 
 theorem obligEquiv_symm {a b : PortObligation} (h : ObligEquiv a b) : ObligEquiv b a :=
-  h.symm
+  ⟨h.1.symm, h.2.1.symm, h.2.2.1.symm, h.2.2.2.1.symm, h.2.2.2.2.1.symm,
+   h.2.2.2.2.2.1.symm, h.2.2.2.2.2.2.1.symm, h.2.2.2.2.2.2.2.1.symm,
+   h.2.2.2.2.2.2.2.2.1.symm, fun t => (h.2.2.2.2.2.2.2.2.2.1 t).symm,
+   h.2.2.2.2.2.2.2.2.2.2.1.symm, h.2.2.2.2.2.2.2.2.2.2.2.symm⟩
 
 theorem obligEquiv_trans {a b c : PortObligation}
     (hab : ObligEquiv a b) (hbc : ObligEquiv b c) : ObligEquiv a c :=
-  hab.trans hbc
+  ⟨hab.1.trans hbc.1,
+   hab.2.1.trans hbc.2.1,
+   hab.2.2.1.trans hbc.2.2.1,
+   hab.2.2.2.1.trans hbc.2.2.2.1,
+   hab.2.2.2.2.1.trans hbc.2.2.2.2.1,
+   hab.2.2.2.2.2.1.trans hbc.2.2.2.2.2.1,
+   hab.2.2.2.2.2.2.1.trans hbc.2.2.2.2.2.2.1,
+   hab.2.2.2.2.2.2.2.1.trans hbc.2.2.2.2.2.2.2.1,
+   hab.2.2.2.2.2.2.2.2.1.trans hbc.2.2.2.2.2.2.2.2.1,
+   fun t => (hab.2.2.2.2.2.2.2.2.2.1 t).trans (hbc.2.2.2.2.2.2.2.2.2.1 t),
+   hab.2.2.2.2.2.2.2.2.2.2.1.trans hbc.2.2.2.2.2.2.2.2.2.2.1,
+   hab.2.2.2.2.2.2.2.2.2.2.2.trans hbc.2.2.2.2.2.2.2.2.2.2.2⟩
 
 /-- Renaming the human label preserves canonical obligation equivalence. -/
 theorem obligEquiv_rename_label (o : PortObligation) (newLabel : String) :
     ObligEquiv o { o with annotation := { o.annotation with humanLabel := newLabel } } :=
-  rfl
+  obligEquiv_refl o
 
 /-- Renaming the deployed provider preserves canonical obligation equivalence. -/
 theorem obligEquiv_rename_provider (o : PortObligation) (newProvider : String) :
     ObligEquiv o { o with annotation := { o.annotation with deployedProviderName := newProvider } } :=
-  rfl
+  obligEquiv_refl o
 
 /-- Moving source file / line / column preserves canonical obligation equivalence. -/
 theorem obligEquiv_relocate_source (o : PortObligation) (file : String) (line col : Nat) :
     ObligEquiv o
       { o with annotation := { o.annotation with
           sourceFile := file, sourceLine := line, sourceCol := col } } :=
-  rfl
+  obligEquiv_refl o
 
 /-- Replacing the entire non-semantic annotation preserves canonical obligation equivalence. -/
 theorem obligEquiv_reannotate (o : PortObligation) (ann : ObligationAnnotation) :
     ObligEquiv o { o with annotation := ann } :=
-  rfl
+  obligEquiv_refl o
+
+/-- Permuting or deduplicating `visibleEventTags` preserves canonical obligation equivalence
+    (matching Rust's canonical sorted-set `RequirementId`). -/
+theorem obligEquiv_of_visibleEventTags_iff (o : PortObligation) (tags : List String)
+    (h : ∀ t : String, t ∈ o.core.projection.visibleEventTags ↔ t ∈ tags) :
+    ObligEquiv o
+      { o with core := { o.core with projection := { o.core.projection with visibleEventTags := tags } } } :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, h, rfl, rfl⟩
 
 theorem not_obligEquiv_of_direction_ne {a b : PortObligation}
-    (h : a.core.direction ≠ b.core.direction) : ¬ ObligEquiv a b := by
-  intro heq; exact h (congrArg PortObligationCore.direction heq)
+    (h : a.core.direction ≠ b.core.direction) : ¬ ObligEquiv a b :=
+  fun heq => h heq.1
 
 theorem not_obligEquiv_of_predicate_ne {a b : PortObligation}
-    (h : a.core.predicate ≠ b.core.predicate) : ¬ ObligEquiv a b := by
-  intro heq; exact h (congrArg PortObligationCore.predicate heq)
+    (h : a.core.predicate ≠ b.core.predicate) : ¬ ObligEquiv a b :=
+  fun heq => h heq.2.1
 
 theorem not_obligEquiv_of_scope_ne {a b : PortObligation}
-    (h : a.core.scope ≠ b.core.scope) : ¬ ObligEquiv a b := by
-  intro heq; exact h (congrArg PortObligationCore.scope heq)
+    (h : a.core.scope ≠ b.core.scope) : ¬ ObligEquiv a b :=
+  fun heq => h heq.2.2.1
 
 theorem not_obligEquiv_of_quantifier_ne {a b : PortObligation}
-    (h : a.core.quantifier ≠ b.core.quantifier) : ¬ ObligEquiv a b := by
-  intro heq; exact h (congrArg PortObligationCore.quantifier heq)
+    (h : a.core.quantifier ≠ b.core.quantifier) : ¬ ObligEquiv a b :=
+  fun heq => h heq.2.2.2.1
 
 theorem not_obligEquiv_of_trigger_ne {a b : PortObligation}
-    (h : a.core.trigger ≠ b.core.trigger) : ¬ ObligEquiv a b := by
-  intro heq; exact h (congrArg PortObligationCore.trigger heq)
+    (h : a.core.trigger ≠ b.core.trigger) : ¬ ObligEquiv a b :=
+  fun heq => h heq.2.2.2.2.1
 
 theorem not_obligEquiv_of_failureModel_ne {a b : PortObligation}
-    (h : a.core.failureModel ≠ b.core.failureModel) : ¬ ObligEquiv a b := by
-  intro heq; exact h (congrArg PortObligationCore.failureModel heq)
+    (h : a.core.failureModel ≠ b.core.failureModel) : ¬ ObligEquiv a b :=
+  fun heq => h heq.2.2.2.2.2.1
 
 theorem not_obligEquiv_of_temporalBasis_ne {a b : PortObligation}
-    (h : a.core.temporalBasis ≠ b.core.temporalBasis) : ¬ ObligEquiv a b := by
-  intro heq; exact h (congrArg PortObligationCore.temporalBasis heq)
+    (h : a.core.temporalBasis ≠ b.core.temporalBasis) : ¬ ObligEquiv a b :=
+  fun heq => h heq.2.2.2.2.2.2.1
 
 theorem not_obligEquiv_of_deadline_ne {a b : PortObligation}
-    (h : a.core.temporalBasis.deadline ≠ b.core.temporalBasis.deadline) : ¬ ObligEquiv a b := by
-  intro heq
-  exact h (congrArg (fun c => c.temporalBasis.deadline) heq)
+    (h : a.core.temporalBasis.deadline ≠ b.core.temporalBasis.deadline) : ¬ ObligEquiv a b :=
+  fun heq => h (congrArg TemporalBasis.deadline heq.2.2.2.2.2.2.1)
 
 /-- Flipping deadline inclusivity (`inclusive` vs `!inclusive`) strictly changes the obligation. -/
 theorem not_obligEquiv_of_deadline_inclusivity_flip {a b : PortObligation}
@@ -453,16 +542,16 @@ theorem not_obligEquiv_of_deadline_inclusivity_flip {a b : PortObligation}
   rw [ha, hb]
   cases inc <;> intro h <;> cases h
 
-theorem not_obligEquiv_of_projection_ne {a b : PortObligation}
-    (h : a.core.projection ≠ b.core.projection) : ¬ ObligEquiv a b := by
-  intro heq; exact h (congrArg PortObligationCore.projection heq)
+theorem not_obligEquiv_of_visibleEventTags_diff {a b : PortObligation} (t : String)
+    (h : ¬ (t ∈ a.core.projection.visibleEventTags ↔ t ∈ b.core.projection.visibleEventTags)) :
+    ¬ ObligEquiv a b :=
+  fun heq => h (heq.2.2.2.2.2.2.2.2.2.1 t)
 
 /-- Mutating the projection's correlation key strictly changes the obligation. -/
 theorem not_obligEquiv_of_correlationKey_ne {a b : PortObligation}
     (h : a.core.projection.correlationKey ≠ b.core.projection.correlationKey) :
-    ¬ ObligEquiv a b := by
-  intro heq
-  exact h (congrArg (fun c => c.projection.correlationKey) heq)
+    ¬ ObligEquiv a b :=
+  fun heq => h heq.2.2.2.2.2.2.2.2.1
 
 /-- `required` (checked supplier) and `declaredExternal` (explicit external premise) are distinct. -/
 theorem required_ne_declaredExternal :
@@ -494,29 +583,97 @@ theorem project_drops_consumer_success_event (p : EventProjection)
     simp [EventProjection.acceptsEvent, hhide, hpriv]
   simp [EventProjection.project, List.filterMap_append, hacc]
 
+theorem acceptsEvent_eq_of_obligEquiv {a b : PortObligation}
+    (heq : ObligEquiv a b) (ev : HistoryEvent) :
+    a.core.projection.acceptsEvent ev = b.core.projection.acceptsEvent ev := by
+  obtain ⟨_, _, _, _, _, _, _, hpid, hck, hvis, _, hpriv⟩ := heq
+  have hcont : a.core.projection.visibleEventTags.contains ev.eventTag =
+      b.core.projection.visibleEventTags.contains ev.eventTag := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [List.contains_iff_mem]
+    exact hvis ev.eventTag
+  simp only [EventProjection.acceptsEvent, hpid, hck, hcont, hpriv]
+
 theorem satisfiedByHistory_of_obligEquiv {a b : PortObligation}
     (heq : ObligEquiv a b) (h : List HistoryEvent) :
     a.core.satisfiedByHistory h ↔ b.core.satisfiedByHistory h := by
-  simp [ObligEquiv] at heq
-  rw [heq]
+  have hproj : a.core.projection.project h = b.core.projection.project h := by
+    induction h with
+    | nil => rfl
+    | cons ev rest ih =>
+      have hacc := acceptsEvent_eq_of_obligEquiv heq ev
+      cases ha : a.core.projection.acceptsEvent ev with
+      | true =>
+        have hb : b.core.projection.acceptsEvent ev = true := hacc.symm.trans ha
+        simp only [EventProjection.project, List.filterMap_cons, ha, hb, ite_true] at ih ⊢
+        exact congrArg _ ih
+      | false =>
+        have hb : b.core.projection.acceptsEvent ev = false := hacc.symm.trans ha
+        simp only [EventProjection.project, List.filterMap_cons, ha, hb] at ih ⊢
+        exact ih
+  unfold PortObligationCore.satisfiedByHistory
+  rw [heq.2.1, heq.2.2.2.2.2.2.1, hproj]
 
 theorem nonSelfSupporting_of_obligEquiv {a b : PortObligation}
     (heq : ObligEquiv a b) (h : NonSelfSupporting a) : NonSelfSupporting b := by
+  obtain ⟨hdir, hpred, _, _, _, _, _, _, _, _, _, hpriv⟩ := heq
   simp only [NonSelfSupporting] at h ⊢
-  rw [← heq]
+  rw [← hdir, ← hpriv, ← hpred]
   exact h
 
 theorem reachableInputDomain_of_obligEquiv {a b : PortObligation}
     (heq : ObligEquiv a b) (h : ReachableInputDomain a) : ReachableInputDomain b := by
-  simp only [ReachableInputDomain] at h ⊢
-  rw [← heq]
-  exact h
+  obtain ⟨_, hpred, hscope, _, htrig, _, _, hpid, _, hvis, _, _⟩ := heq
+  obtain ⟨hne, hmatch, hmem, htags⟩ := h
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · rw [← htrig]; exact hne
+  · rw [← hpid, ← hscope]; exact hmatch
+  · rw [← htrig]; exact (hvis _).mp hmem
+  · rw [← hpred, ← htrig]
+    cases hp : a.core.predicate with
+    | principalAuthentic claimTag =>
+      rw [hp] at htags
+      exact ⟨htags.1, (hvis _).mp htags.2⟩
+    | orderedPersistentFlush writeTag flushAckTag =>
+      rw [hp] at htags
+      exact ⟨htags.1, (hvis _).mp htags.2.1, (hvis _).mp htags.2.2.1, htags.2.2.2⟩
+    | idempotentDedup effectTag commitTag =>
+      rw [hp] at htags
+      exact ⟨htags.1, (hvis _).mp htags.2.1, (hvis _).mp htags.2.2.1, htags.2.2.2⟩
+    | boundedTickProgress armTag tickTag =>
+      rw [hp] at htags
+      exact ⟨htags.1, (hvis _).mp htags.2.1, (hvis _).mp htags.2.2.1, htags.2.2.2⟩
+    | correlatedResponse reqTag respTag =>
+      rw [hp] at htags
+      exact ⟨htags.1, (hvis _).mp htags.2.1, (hvis _).mp htags.2.2.1, htags.2.2.2⟩
+    | causalOrder beforeTag afterTag =>
+      rw [hp] at htags
+      exact ⟨htags.1, (hvis _).mp htags.2.1, (hvis _).mp htags.2.2.1, htags.2.2.2⟩
+    | consumerProgressSelf targetTag =>
+      rw [hp] at htags
+      exact ⟨htags.1, (hvis _).mp htags.2⟩
+    | consumerStateInvariantSelf _ => trivial
+    | consumerSelfSuccess _ => trivial
+    | dischargeNonVacuity _ => trivial
+    | contradictoryFalse => trivial
 
 theorem nonVacuousPremise_of_obligEquiv {a b : PortObligation}
     (heq : ObligEquiv a b) (h : NonVacuousPremise a) : NonVacuousPremise b := by
-  simp only [NonVacuousPremise] at h ⊢
-  rw [← heq]
-  exact h
+  have hpred := heq.2.1
+  have hq := heq.2.2.2.1
+  have htrig := heq.2.2.2.2.1
+  have hfm := heq.2.2.2.2.2.1
+  have htb := heq.2.2.2.2.2.2.1
+  obtain ⟨hstruct, hqnz, hdl0, htimeless, hist, ⟨ev, hev, hacc, hevtag, hdom⟩, hsat⟩ := h
+  refine ⟨?_, ?_, ?_, ?_, hist, ⟨ev, hev, ?_, ?_, ?_⟩, ?_⟩
+  · rw [← hpred, ← htb]; exact hstruct
+  · rw [← hq]; exact hqnz
+  · rw [← htb]; exact hdl0
+  · rw [← htb, ← hfm]; exact htimeless
+  · rw [← acceptsEvent_eq_of_obligEquiv heq ev]; exact hacc
+  · rw [← htrig]; exact hevtag
+  · rw [← htrig]; exact hdom
+  · exact (satisfiedByHistory_of_obligEquiv heq hist).mp hsat
 
 /-- Canonical obligation equivalence preserves full Contract C admissibility. -/
 theorem admissible_of_obligEquiv {a b : PortObligation}
@@ -592,7 +749,7 @@ theorem reject_empty_trigger_tag (d : TriggerDomain) (hempty : d.triggerEventTag
 theorem reject_discharge_non_vacuity (o : PortObligation) (specName : String)
     (hpred : o.core.predicate = .dischargeNonVacuity specName) :
     ¬ NonVacuousPremise o := by
-  intro ⟨hstruct, _⟩
+  intro ⟨hstruct, _, _, _, _⟩
   rw [hpred] at hstruct
   exact hstruct
 
@@ -600,20 +757,31 @@ theorem reject_discharge_non_vacuity (o : PortObligation) (specName : String)
 theorem reject_contradictory_false (o : PortObligation)
     (hpred : o.core.predicate = .contradictoryFalse) :
     ¬ NonVacuousPremise o := by
-  intro ⟨hstruct, _⟩
+  intro ⟨hstruct, _, _, _, _⟩
   rw [hpred] at hstruct
   exact hstruct
 
+/-- Contract C rejection: a zero-bound universal quantifier is vacuously invalid. -/
+theorem reject_vacuous_boundedUniversal_zero (o : PortObligation)
+    (hq : o.core.quantifier = .boundedUniversal 0) :
+    ¬ AdmissibleObligation o :=
+  fun hadm => hadm.2.2.2.1 hq
+
 /-- Contract C semantic anti-vacuity rejection: a `boundedTickProgress` obligation with
-    an impossible deadline (`≤ 0` or `< 1`) admits zero triggered satisfying histories. -/
+    an impossible deadline (`≤ 0` or `< 1`) is inadmissible, without requiring any
+    external trigger-tag side hypothesis (`ReachableInputDomain` binds trigger to `arm`). -/
 theorem reject_impossible_tick_deadline (o : PortObligation) (arm tick : String)
     (limit : Nat) (inclusive : Bool)
     (hpred : o.core.predicate = .boundedTickProgress arm tick)
-    (htrig : o.core.trigger.triggerEventTag = arm)
     (hdl : o.core.temporalBasis.deadline = .within limit inclusive)
     (himp : (inclusive = true ∧ limit = 0) ∨ (inclusive = false ∧ limit ≤ 1)) :
-    ¬ NonVacuousPremise o := by
-  intro ⟨_, h, ⟨ev, hev, hacc, hevtag, _⟩, hsat⟩
+    ¬ AdmissibleObligation o := by
+  intro ⟨_, hreach, hnv⟩
+  have htrig : o.core.trigger.triggerEventTag = arm := by
+    have hp := hreach.2.2.2
+    rw [hpred] at hp
+    exact hp.1
+  obtain ⟨_, _, _, _, h, ⟨ev, hev, hacc, hevtag, _⟩, hsat⟩ := hnv
   let pe : ProjectedEvent :=
     { actor := ev.actor, eventTag := ev.eventTag, correlationVal := ev.correlationVal,
       epoch := ev.epoch, tick := ev.tick, payloadDigest := ev.payloadDigest }
@@ -624,7 +792,7 @@ theorem reject_impossible_tick_deadline (o : PortObligation) (arm tick : String)
   unfold PortObligationCore.satisfiedByHistory at hsat
   rw [hpred] at hsat
   have hpetag : pe.eventTag = arm := by simp [pe, hevtag, htrig]
-  obtain ⟨j, t, _, _, _, _, _, hlt, hbound⟩ := hsat i pe hi hpetag
+  obtain ⟨j, t, _, _, _, _, _, _, hlt, hbound⟩ := hsat i pe hi hpetag
   rw [hdl] at hbound
   rcases himp with ⟨rfl, rfl⟩ | ⟨rfl, hle⟩
   · simp [DeadlineBound.satisfiedBy] at hbound

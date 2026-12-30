@@ -217,8 +217,10 @@ def evBuyerAuthValid : HistoryEvent :=
 
 theorem pos_buyerAuth_admissible : AdmissibleObligation buyerAuthOblig := by
   refine ⟨Or.inr ⟨rfl, trivial⟩,
-    ⟨⟨by decide, ⟨42, by simp [TriggerDomain.contains, buyerAuthOblig]⟩⟩, rfl, by simp [buyerAuthOblig]⟩,
-    ⟨trivial, [evBuyerAuthValid], ?_, ?_⟩⟩
+    ⟨⟨by decide, ⟨42, by simp [TriggerDomain.contains, buyerAuthOblig]⟩⟩,
+      rfl, by simp [buyerAuthOblig], ⟨rfl, by simp [buyerAuthOblig]⟩⟩,
+    ⟨trivial, by decide, by decide, fun _ => ⟨rfl, rfl, rfl, rfl⟩,
+      [evBuyerAuthValid], ?_, ?_⟩⟩
   · exact ⟨evBuyerAuthValid, by simp, rfl, rfl, by simp [TriggerDomain.contains, buyerAuthOblig, evBuyerAuthValid]⟩
   · intro ev hev _
     simp [EventProjection.project, EventProjection.acceptsEvent,
@@ -250,10 +252,13 @@ def evFlushComplete : HistoryEvent :=
 
 theorem pos_storageFlush_admissible : AdmissibleObligation storageFlushOblig := by
   refine ⟨Or.inr ⟨rfl, trivial⟩,
-    ⟨⟨by decide, ⟨10, by simp [TriggerDomain.contains, storageFlushOblig]⟩⟩, rfl, by simp [storageFlushOblig]⟩,
-    ⟨trivial, [evJournalWrite, evFlushComplete], ?_, ?_⟩⟩
+    ⟨⟨by decide, ⟨10, by simp [TriggerDomain.contains, storageFlushOblig]⟩⟩,
+      rfl, by simp [storageFlushOblig],
+      ⟨rfl, by simp [storageFlushOblig], by simp [storageFlushOblig], by decide⟩⟩,
+    ⟨trivial, by decide, by decide, (fun h => by cases h),
+      [evJournalWrite, evFlushComplete], ?_, ?_⟩⟩
   · exact ⟨evJournalWrite, by simp, rfl, rfl, by simp [TriggerDomain.contains, storageFlushOblig, evJournalWrite]⟩
-  · intro j ack hj htag _
+  · intro j ack hj htag
     simp [EventProjection.project, EventProjection.acceptsEvent,
           storageFlushOblig, evJournalWrite, evFlushComplete] at hj
     match j with
@@ -264,7 +269,7 @@ theorem pos_storageFlush_admissible : AdmissibleObligation storageFlushOblig := 
     | 1 =>
       simp at hj
       subst hj
-      refine ⟨0,
+      refine ⟨rfl, 0,
         { actor := .consumer, eventTag := "journal_write", correlationVal := 10,
           epoch := 1, tick := 1, payloadDigest := 2001 },
         by omega, ?_, rfl, rfl⟩
@@ -307,8 +312,11 @@ def evLogicalCommit : HistoryEvent :=
 
 theorem pos_receiverDedup_admissible : AdmissibleObligation receiverDedupOblig := by
   refine ⟨Or.inr ⟨rfl, trivial⟩,
-    ⟨⟨by decide, ⟨7, by simp [TriggerDomain.contains, receiverDedupOblig]⟩⟩, rfl, by simp [receiverDedupOblig]⟩,
-    ⟨trivial, [evEffectDispatch1, evEffectDispatchDup, evLogicalCommit], ?_, ?_⟩⟩
+    ⟨⟨by decide, ⟨7, by simp [TriggerDomain.contains, receiverDedupOblig]⟩⟩,
+      rfl, by simp [receiverDedupOblig],
+      ⟨rfl, by simp [receiverDedupOblig], by simp [receiverDedupOblig], by decide⟩⟩,
+    ⟨trivial, by decide, by decide, (fun h => by cases h),
+      [evEffectDispatch1, evEffectDispatchDup, evLogicalCommit], ?_, ?_⟩⟩
   · exact ⟨evEffectDispatch1, by simp, rfl, rfl,
       by simp [TriggerDomain.contains, receiverDedupOblig, evEffectDispatch1]⟩
   · constructor
@@ -321,7 +329,7 @@ theorem pos_receiverDedup_admissible : AdmissibleObligation receiverDedupOblig :
       | 2 =>
         simp at hj
         subst hj
-        refine ⟨0,
+        refine ⟨by decide, 0,
           { actor := .consumer, eventTag := "effect_dispatch", correlationVal := 7,
             epoch := 1, tick := 1, payloadDigest := 3001 },
           by omega, ?_, rfl, rfl⟩
@@ -366,8 +374,11 @@ def evClockTickAt4 : HistoryEvent :=
 
 theorem pos_tickAdvance_admissible : AdmissibleObligation tickAdvanceOblig := by
   refine ⟨Or.inr ⟨rfl, trivial⟩,
-    ⟨⟨by decide, ⟨1, by simp [TriggerDomain.contains, tickAdvanceOblig]⟩⟩, rfl, by simp [tickAdvanceOblig]⟩,
-    ⟨trivial, [evLeaseArmed, evClockTickAt5], ?_, ?_⟩⟩
+    ⟨⟨by decide, ⟨1, by simp [TriggerDomain.contains, tickAdvanceOblig]⟩⟩,
+      rfl, by simp [tickAdvanceOblig],
+      ⟨rfl, by simp [tickAdvanceOblig], by simp [tickAdvanceOblig], by decide⟩⟩,
+    ⟨⟨by decide, by decide⟩, by decide, by decide, (fun h => by cases h),
+      [evLeaseArmed, evClockTickAt5], ?_, ?_⟩⟩
   · exact ⟨evLeaseArmed, by simp, rfl, rfl, by simp [TriggerDomain.contains, tickAdvanceOblig, evLeaseArmed]⟩
   · intro i a hi htag
     simp [EventProjection.project, EventProjection.acceptsEvent,
@@ -379,7 +390,7 @@ theorem pos_tickAdvance_admissible : AdmissibleObligation tickAdvanceOblig := by
       refine ⟨1,
         { actor := .environment, eventTag := "clock_tick", correlationVal := 1,
           epoch := 1, tick := 15, payloadDigest := 4002 },
-        by decide, ?_, rfl, rfl, fun _ => rfl, by decide, ?_⟩
+        by decide, ?_, by decide, rfl, rfl, fun _ => rfl, by decide, ?_⟩
       · rfl
       · simp [tickAdvanceOblig, DeadlineBound.satisfiedBy]
     | 1 => simp at hi; subst hi; simp at htag
@@ -388,8 +399,11 @@ theorem pos_tickAdvance_admissible : AdmissibleObligation tickAdvanceOblig := by
 theorem pos_tickAdvanceSupplier_admissible : AdmissibleObligation tickAdvanceSupplierOblig := by
   refine ⟨Or.inr ⟨rfl, trivial⟩,
     ⟨⟨by decide, ⟨1, by simp [TriggerDomain.contains, tickAdvanceSupplierOblig, tickAdvanceOblig]⟩⟩,
-      rfl, by simp [tickAdvanceSupplierOblig, tickAdvanceOblig]⟩,
-    ⟨trivial, [evLeaseArmed, evClockTickAt5], ?_, ?_⟩⟩
+      rfl, by simp [tickAdvanceSupplierOblig, tickAdvanceOblig],
+      ⟨rfl, by simp [tickAdvanceSupplierOblig, tickAdvanceOblig],
+        by simp [tickAdvanceSupplierOblig, tickAdvanceOblig], by decide⟩⟩,
+    ⟨⟨by decide, by decide⟩, by decide, by decide, (fun h => by cases h),
+      [evLeaseArmed, evClockTickAt5], ?_, ?_⟩⟩
   · exact ⟨evLeaseArmed, by simp, rfl, rfl,
       by simp [TriggerDomain.contains, tickAdvanceSupplierOblig, tickAdvanceOblig, evLeaseArmed]⟩
   · intro i a hi htag
@@ -402,7 +416,7 @@ theorem pos_tickAdvanceSupplier_admissible : AdmissibleObligation tickAdvanceSup
       refine ⟨1,
         { actor := .environment, eventTag := "clock_tick", correlationVal := 1,
           epoch := 1, tick := 15, payloadDigest := 4002 },
-        by decide, ?_, rfl, rfl, fun _ => rfl, by decide, ?_⟩
+        by decide, ?_, by decide, rfl, rfl, fun _ => rfl, by decide, ?_⟩
       · rfl
       · simp [tickAdvanceSupplierOblig, tickAdvanceOblig, DeadlineBound.satisfiedBy]
     | 1 => simp at hi; subst hi; simp at htag
@@ -458,6 +472,20 @@ theorem pos_projection_erases_consumer_success_on_storage :
     { evJournalWrite with actor := .consumer, isConsumerSuccess := true }
     rfl rfl
 
+/-- Probe L5 closure: permuting `visibleEventTags` preserves `ObligEquiv` (matching Rust's
+    canonical sorted-set `RequirementId`). -/
+theorem obligEquiv_permute_visibleEventTags :
+    ObligEquiv storageFlushOblig
+      { storageFlushOblig with
+        core :=
+          { storageFlushOblig.core with
+            projection :=
+              { storageFlushOblig.core.projection with
+                visibleEventTags := ["journal_write", "flush_complete"] } } } := by
+  apply obligEquiv_of_visibleEventTags_iff
+  intro t
+  simp [storageFlushOblig, or_comm]
+
 /-! ============================================================================
     4. Independent Semantic Mutations Yield Strictly Distinct Obligations
     ============================================================================ -/
@@ -501,8 +529,11 @@ theorem pos_mutate_deadline_inclusivity_distinct :
 theorem pos_tickAdvanceExclusive_admissible : AdmissibleObligation tickAdvanceExclusiveOblig := by
   refine ⟨Or.inr ⟨rfl, trivial⟩,
     ⟨⟨by decide, ⟨1, by simp [TriggerDomain.contains, tickAdvanceExclusiveOblig, tickAdvanceOblig]⟩⟩,
-      rfl, by simp [tickAdvanceExclusiveOblig, tickAdvanceOblig]⟩,
-    ⟨trivial, [evLeaseArmed, evClockTickAt4], ?_, ?_⟩⟩
+      rfl, by simp [tickAdvanceExclusiveOblig, tickAdvanceOblig],
+      ⟨rfl, by simp [tickAdvanceExclusiveOblig, tickAdvanceOblig],
+        by simp [tickAdvanceExclusiveOblig, tickAdvanceOblig], by decide⟩⟩,
+    ⟨⟨by decide, by decide⟩, by decide, by decide, (fun h => by cases h),
+      [evLeaseArmed, evClockTickAt4], ?_, ?_⟩⟩
   · exact ⟨evLeaseArmed, by simp, rfl, rfl,
       by simp [TriggerDomain.contains, tickAdvanceExclusiveOblig, tickAdvanceOblig, evLeaseArmed]⟩
   · intro i a hi htag
@@ -515,7 +546,7 @@ theorem pos_tickAdvanceExclusive_admissible : AdmissibleObligation tickAdvanceEx
       refine ⟨1,
         { actor := .environment, eventTag := "clock_tick", correlationVal := 1,
           epoch := 1, tick := 14, payloadDigest := 4002 },
-        by decide, ?_, rfl, rfl, fun _ => rfl, by decide, ?_⟩
+        by decide, ?_, by decide, rfl, rfl, fun _ => rfl, by decide, ?_⟩
       · rfl
       · simp [tickAdvanceExclusiveOblig, DeadlineBound.satisfiedBy]
     | 1 => simp at hi; subst hi; simp at htag
@@ -655,9 +686,8 @@ def cheatImpossibleZeroDeadlineOblig : PortObligation :=
 
 theorem neg_impossible_zero_deadline_rejected :
     ¬ AdmissibleObligation cheatImpossibleZeroDeadlineOblig :=
-  fun hadm =>
-    reject_impossible_tick_deadline cheatImpossibleZeroDeadlineOblig "lease_armed" "clock_tick"
-      0 true rfl rfl rfl (Or.inl ⟨rfl, rfl⟩) hadm.2.2
+  reject_impossible_tick_deadline cheatImpossibleZeroDeadlineOblig "lease_armed" "clock_tick"
+    0 true rfl rfl (Or.inl ⟨rfl, rfl⟩)
 
 def cheatImpossibleOneExclusiveDeadlineOblig : PortObligation :=
   { tickAdvanceOblig with
@@ -668,9 +698,144 @@ def cheatImpossibleOneExclusiveDeadlineOblig : PortObligation :=
 
 theorem neg_impossible_one_exclusive_deadline_rejected :
     ¬ AdmissibleObligation cheatImpossibleOneExclusiveDeadlineOblig :=
-  fun hadm =>
-    reject_impossible_tick_deadline cheatImpossibleOneExclusiveDeadlineOblig "lease_armed" "clock_tick"
-      1 false rfl rfl rfl (Or.inr ⟨rfl, Nat.le_refl 1⟩) hadm.2.2
+  reject_impossible_tick_deadline cheatImpossibleOneExclusiveDeadlineOblig "lease_armed" "clock_tick"
+    1 false rfl rfl (Or.inr ⟨rfl, Nat.le_refl 1⟩)
+
+/-! ### Adversarial Audit Probes L1, L2, L3 & Equal-Tag Rejection -/
+
+/-- Probe L1: Hiding `flush_complete` from `visibleEventTags` attempts to make
+    `orderedPersistentFlush` vacuously satisfied on write-only traces. MUST fail `AdmissibleObligation`. -/
+def sneakyVacuousFlush : PortObligation :=
+  { storageFlushOblig with
+    core :=
+      { storageFlushOblig.core with
+        projection :=
+          { storageFlushOblig.core.projection with
+            visibleEventTags := ["journal_write"] } } }
+
+theorem neg_probe_L1_sneaky_vacuous_flush_rejected :
+    ¬ AdmissibleObligation sneakyVacuousFlush := by
+  intro ⟨_, hreach, _⟩
+  have hmem : "flush_complete" ∈ (["journal_write"] : List String) := hreach.2.2.2.2.2.1
+  simp at hmem
+
+/-- Probe L2: `boundedTickProgress` with impossible deadline `.within 0 true` and an
+    unrelated `triggerEventTag` MUST fail `AdmissibleObligation` (and `reject_impossible_tick_deadline`
+    rejects it directly without needing any `htrig` side hypothesis!). -/
+def sneakyDisconnectedTickZeroDeadline : PortObligation :=
+  { tickAdvanceOblig with
+    core :=
+      { tickAdvanceOblig.core with
+        trigger := { tickAdvanceOblig.core.trigger with triggerEventTag := "unrelated_tag" }
+        temporalBasis := { tickAdvanceOblig.core.temporalBasis with deadline := .within 0 true }
+        projection :=
+          { tickAdvanceOblig.core.projection with
+            visibleEventTags := ["clock_tick", "lease_armed", "unrelated_tag"] } } }
+
+theorem neg_probe_L2_disconnected_tick_zero_deadline_rejected :
+    ¬ AdmissibleObligation sneakyDisconnectedTickZeroDeadline :=
+  reject_impossible_tick_deadline sneakyDisconnectedTickZeroDeadline "lease_armed" "clock_tick"
+    0 true rfl rfl (Or.inl ⟨rfl, rfl⟩)
+
+/-- Probe L2b: Disconnected `triggerEventTag` even with a valid deadline MUST fail `AdmissibleObligation`. -/
+def sneakyDisconnectedTriggerValidDeadline : PortObligation :=
+  { tickAdvanceOblig with
+    core :=
+      { tickAdvanceOblig.core with
+        trigger := { tickAdvanceOblig.core.trigger with triggerEventTag := "unrelated_tag" }
+        projection :=
+          { tickAdvanceOblig.core.projection with
+            visibleEventTags := ["clock_tick", "lease_armed", "unrelated_tag"] } } }
+
+theorem neg_probe_L2b_disconnected_trigger_rejected :
+    ¬ AdmissibleObligation sneakyDisconnectedTriggerValidDeadline := by
+  intro ⟨_, hreach, _⟩
+  have htag : "unrelated_tag" = "lease_armed" := hreach.2.2.2.1
+  exact absurd htag (by decide)
+
+/-- Probe L3a: Vacuous zero-bound universal quantifier `.boundedUniversal 0` MUST fail `AdmissibleObligation`. -/
+def cheatBoundedUniversalZeroOblig : PortObligation :=
+  { buyerAuthOblig with
+    core := { buyerAuthOblig.core with quantifier := .boundedUniversal 0 } }
+
+theorem neg_probe_L3a_bounded_universal_zero_rejected :
+    ¬ AdmissibleObligation cheatBoundedUniversalZeroOblig :=
+  reject_vacuous_boundedUniversal_zero cheatBoundedUniversalZeroOblig rfl
+
+/-- Probe L3b: Unsatisfiable exclusive deadline `.within 0 false` MUST fail `AdmissibleObligation`. -/
+def cheatZeroExclusiveDeadlineOblig : PortObligation :=
+  { storageFlushOblig with
+    core :=
+      { storageFlushOblig.core with
+        temporalBasis := { storageFlushOblig.core.temporalBasis with deadline := .within 0 false } } }
+
+theorem neg_probe_L3b_zero_exclusive_deadline_rejected :
+    ¬ AdmissibleObligation cheatZeroExclusiveDeadlineOblig :=
+  fun hadm => hadm.2.2.2.2.1 rfl
+
+/-- Probe L3c: `.timeless` domain with `epochFenceRequired = true` MUST fail `AdmissibleObligation`. -/
+def cheatTimelessEpochFenceOblig : PortObligation :=
+  { buyerAuthOblig with
+    core :=
+      { buyerAuthOblig.core with
+        temporalBasis := { buyerAuthOblig.core.temporalBasis with epochFenceRequired := true } } }
+
+theorem neg_probe_L3c_timeless_epoch_fence_rejected :
+    ¬ AdmissibleObligation cheatTimelessEpochFenceOblig := by
+  intro hadm
+  have hf := (hadm.2.2.2.2.2.1 rfl).2.1
+  cases hf
+
+/-- Probe L3d: `.timeless` domain with `clockSkewTicks = some 1` MUST fail `AdmissibleObligation`. -/
+def cheatTimelessClockSkewOblig : PortObligation :=
+  { buyerAuthOblig with
+    core :=
+      { buyerAuthOblig.core with
+        failureModel := { buyerAuthOblig.core.failureModel with clockSkewTicks := some 1 } } }
+
+theorem neg_probe_L3d_timeless_clock_skew_rejected :
+    ¬ AdmissibleObligation cheatTimelessClockSkewOblig := by
+  intro hadm
+  have hsk := (hadm.2.2.2.2.2.1 rfl).2.2.1
+  cases hsk
+
+/-- Probe L3e: `.timeless` domain with `clockStallTicks = some 1` MUST fail `AdmissibleObligation`. -/
+def cheatTimelessClockStallOblig : PortObligation :=
+  { buyerAuthOblig with
+    core :=
+      { buyerAuthOblig.core with
+        failureModel := { buyerAuthOblig.core.failureModel with clockStallTicks := some 1 } } }
+
+theorem neg_probe_L3e_timeless_clock_stall_rejected :
+    ¬ AdmissibleObligation cheatTimelessClockStallOblig := by
+  intro hadm
+  have hst := (hadm.2.2.2.2.2.1 rfl).2.2.2
+  cases hst
+
+/-- Probe L3f: `.timeless` domain with a tick deadline MUST fail `AdmissibleObligation`. -/
+def cheatTimelessDeadlineOblig : PortObligation :=
+  { buyerAuthOblig with
+    core :=
+      { buyerAuthOblig.core with
+        temporalBasis := { buyerAuthOblig.core.temporalBasis with deadline := .within 5 true } } }
+
+theorem neg_probe_L3f_timeless_deadline_rejected :
+    ¬ AdmissibleObligation cheatTimelessDeadlineOblig := by
+  intro hadm
+  have hdl := (hadm.2.2.2.2.2.1 rfl).1
+  cases hdl
+
+/-- Equal cause/response predicate tags (`armTag == tickTag`) MUST fail `AdmissibleObligation`. -/
+def cheatEqualTagTickOblig : PortObligation :=
+  { tickAdvanceOblig with
+    core :=
+      { tickAdvanceOblig.core with
+        predicate := .boundedTickProgress "lease_armed" "lease_armed" } }
+
+theorem neg_equal_tag_tick_rejected :
+    ¬ AdmissibleObligation cheatEqualTagTickOblig := by
+  intro ⟨_, hreach, _⟩
+  exact hreach.2.2.2.2.2.2 rfl
 
 /-! ### Trace-level semantic counterexamples proving predicates are genuinely load-bearing -/
 
@@ -694,8 +859,83 @@ theorem neg_unwritten_flush_ack_violates_storage_flush :
       (storageFlushOblig.core.projection.project [evFlushComplete])[0]? =
         some { actor := .supplier, eventTag := "flush_complete", correlationVal := 10,
                epoch := 1, tick := 2, payloadDigest := 2001 } := rfl
-  obtain ⟨i, _, hlt, _, _, _⟩ := hsat 0 _ hj rfl rfl
+  obtain ⟨_, i, _, hlt, _, _, _⟩ := hsat 0 _ hj rfl
   omega
+
+/-- Consumer-forged flush ACK violates `storageFlushOblig`. -/
+theorem neg_consumer_forged_flush_ack_violates_storage_flush :
+    ¬ storageFlushOblig.core.satisfiedByHistory
+        [evJournalWrite, { evFlushComplete with actor := .consumer }] := by
+  intro hsat
+  have hj :
+      (storageFlushOblig.core.projection.project
+        [evJournalWrite, { evFlushComplete with actor := .consumer }])[1]? =
+        some { actor := .consumer, eventTag := "flush_complete", correlationVal := 10,
+               epoch := 1, tick := 2, payloadDigest := 2001 } := rfl
+  have ⟨hsup, _⟩ := hsat 1 _ hj rfl
+  cases hsup
+
+/-- Consumer-forged logical commit violates `receiverDedupOblig`. -/
+theorem neg_consumer_forged_commit_violates_receiver_dedup :
+    ¬ receiverDedupOblig.core.satisfiedByHistory
+        [evEffectDispatch1, { evLogicalCommit with actor := .consumer }] := by
+  intro hsat
+  have hj :
+      (receiverDedupOblig.core.projection.project
+        [evEffectDispatch1, { evLogicalCommit with actor := .consumer }])[1]? =
+        some { actor := .consumer, eventTag := "logical_commit", correlationVal := 7,
+               epoch := 1, tick := 3, payloadDigest := 3001 } := rfl
+  have ⟨hnotc, _⟩ := hsat.1 1 _ hj rfl
+  exact hnotc rfl
+
+/-- Consumer-forged clock tick violates `tickAdvanceOblig`. -/
+theorem neg_consumer_forged_tick_violates_tick_progress :
+    ¬ tickAdvanceOblig.core.satisfiedByHistory
+        [evLeaseArmed, { evClockTickAt5 with actor := .consumer }] := by
+  intro hsat
+  have hi :
+      (tickAdvanceOblig.core.projection.project
+        [evLeaseArmed, { evClockTickAt5 with actor := .consumer }])[0]? =
+        some { actor := .consumer, eventTag := "lease_armed", correlationVal := 1,
+               epoch := 1, tick := 10, payloadDigest := 4001 } := rfl
+  obtain ⟨j, t, hlt, hj, hnotc, _, _, _, _, _⟩ := hsat 0 _ hi rfl
+  simp [EventProjection.project, EventProjection.acceptsEvent,
+        tickAdvanceOblig, evLeaseArmed, evClockTickAt5] at hj
+  match j with
+  | 0 => omega
+  | 1 => simp at hj; subst hj; exact hnotc rfl
+  | _ + 2 => simp at hj
+
+/-- Consumer-forged correlated response violates `correlatedResponse`. -/
+theorem neg_consumer_forged_correlated_response_violates :
+    let corrBasis : TemporalBasis :=
+      { domain := .logicalTick, epochFenceRequired := false, deadline := .within 5 true }
+    let evs : List ProjectedEvent :=
+      [ { actor := .consumer, eventTag := "req", correlationVal := 1, epoch := 1, tick := 1, payloadDigest := 1 },
+        { actor := .consumer, eventTag := "resp", correlationVal := 1, epoch := 1, tick := 2, payloadDigest := 2 } ]
+    ¬ (PredicateForm.correlatedResponse "req" "resp").holdsOnProjected corrBasis evs := by
+  intro corrBasis evs hsat
+  have hi : evs[0]? = some { actor := .consumer, eventTag := "req", correlationVal := 1,
+                             epoch := 1, tick := 1, payloadDigest := 1 } := rfl
+  obtain ⟨j, p, hlt, hj, hnotc, _, _, _, _⟩ := hsat 0 _ hi rfl
+  match j with
+  | 0 => omega
+  | 1 => simp [evs] at hj; subst hj; exact hnotc rfl
+  | _ + 2 => simp [evs] at hj
+
+/-- Consumer-forged causal follower event violates `causalOrder`. -/
+theorem neg_consumer_forged_causal_order_violates :
+    let basis : TemporalBasis :=
+      { domain := .logicalTick, epochFenceRequired := false, deadline := .none }
+    let evs : List ProjectedEvent :=
+      [ { actor := .consumer, eventTag := "before", correlationVal := 1, epoch := 1, tick := 1, payloadDigest := 1 },
+        { actor := .consumer, eventTag := "after", correlationVal := 1, epoch := 1, tick := 2, payloadDigest := 2 } ]
+    ¬ (PredicateForm.causalOrder "before" "after").holdsOnProjected basis evs := by
+  intro basis evs hsat
+  have hj : evs[1]? = some { actor := .consumer, eventTag := "after", correlationVal := 1,
+                             epoch := 1, tick := 2, payloadDigest := 2 } := rfl
+  have ⟨hnotc, _⟩ := hsat 1 _ hj rfl
+  exact hnotc rfl
 
 /-- Two logical commits for the same `msg_id` violate `receiverDedupOblig`. -/
 theorem neg_double_commit_violates_receiver_dedup :
@@ -725,7 +965,7 @@ theorem neg_stalled_clock_violates_tick_progress :
         [evLeaseArmed, { evClockTickAt5 with tick := 10 }])[0]? =
         some { actor := .consumer, eventTag := "lease_armed", correlationVal := 1,
                epoch := 1, tick := 10, payloadDigest := 4001 } := rfl
-  obtain ⟨j, t, hlt, hj, htag, _, _, htick, _⟩ := hsat 0 _ hi rfl
+  obtain ⟨j, t, hlt, hj, _, htag, _, _, htick, _⟩ := hsat 0 _ hi rfl
   simp [EventProjection.project, EventProjection.acceptsEvent,
         tickAdvanceOblig, evLeaseArmed, evClockTickAt5] at hj
   match j with
@@ -743,7 +983,7 @@ theorem neg_cross_epoch_tick_violates_epoch_fence :
         [evLeaseArmed, { evClockTickAt4 with epoch := 2 }])[0]? =
         some { actor := .consumer, eventTag := "lease_armed", correlationVal := 1,
                epoch := 1, tick := 10, payloadDigest := 4001 } := rfl
-  obtain ⟨j, t, hlt, hj, _, _, hepoch, _, _⟩ := hsat 0 _ hi rfl
+  obtain ⟨j, t, hlt, hj, _, _, _, hepoch, _, _⟩ := hsat 0 _ hi rfl
   simp [EventProjection.project, EventProjection.acceptsEvent,
         tickAdvanceOblig, evLeaseArmed, evClockTickAt4, evClockTickAt5] at hj
   match j with
@@ -765,7 +1005,7 @@ theorem neg_boundary_tick_5_violates_exclusive_deadline :
         [evLeaseArmed, evClockTickAt5])[0]? =
         some { actor := .consumer, eventTag := "lease_armed", correlationVal := 1,
                epoch := 1, tick := 10, payloadDigest := 4001 } := rfl
-  obtain ⟨j, t, hlt, hj, _, _, _, _, hbound⟩ := hsat 0 _ hi rfl
+  obtain ⟨j, t, hlt, hj, _, _, _, _, _, hbound⟩ := hsat 0 _ hi rfl
   simp [EventProjection.project, EventProjection.acceptsEvent,
         tickAdvanceExclusiveOblig, tickAdvanceOblig, evLeaseArmed, evClockTickAt5] at hj
   match j with
@@ -790,6 +1030,13 @@ theorem au_a1_assumptions_bundle :
     AdmissibleObligation tickAdvanceOblig ∧
     AdmissibleObligation tickAdvanceSupplierOblig ∧
     AdmissibleObligation tickAdvanceExclusiveOblig ∧
+    ObligEquiv storageFlushOblig
+      { storageFlushOblig with
+        core :=
+          { storageFlushOblig.core with
+            projection :=
+              { storageFlushOblig.core.projection with
+                visibleEventTags := ["journal_write", "flush_complete"] } } } ∧
     ¬ ObligEquiv receiverDedupOblig receiverDedupMutatedScope ∧
     ¬ ObligEquiv receiverDedupOblig receiverDedupMutatedCorrKey ∧
     ¬ ObligEquiv tickAdvanceOblig tickAdvanceExclusiveOblig ∧
@@ -805,8 +1052,21 @@ theorem au_a1_assumptions_bundle :
     ¬ AdmissibleObligation cheatContradictoryFalseOblig ∧
     ¬ AdmissibleObligation cheatImpossibleZeroDeadlineOblig ∧
     ¬ AdmissibleObligation cheatImpossibleOneExclusiveDeadlineOblig ∧
+    ¬ AdmissibleObligation sneakyVacuousFlush ∧
+    ¬ AdmissibleObligation sneakyDisconnectedTickZeroDeadline ∧
+    ¬ AdmissibleObligation sneakyDisconnectedTriggerValidDeadline ∧
+    ¬ AdmissibleObligation cheatBoundedUniversalZeroOblig ∧
+    ¬ AdmissibleObligation cheatZeroExclusiveDeadlineOblig ∧
+    ¬ AdmissibleObligation cheatTimelessEpochFenceOblig ∧
+    ¬ AdmissibleObligation cheatTimelessClockSkewOblig ∧
+    ¬ AdmissibleObligation cheatTimelessClockStallOblig ∧
+    ¬ AdmissibleObligation cheatTimelessDeadlineOblig ∧
+    ¬ AdmissibleObligation cheatEqualTagTickOblig ∧
     ¬ buyerAuthOblig.core.satisfiedByHistory [{ evBuyerAuthValid with actor := .consumer }] ∧
     ¬ storageFlushOblig.core.satisfiedByHistory [evFlushComplete] ∧
+    ¬ storageFlushOblig.core.satisfiedByHistory [evJournalWrite, { evFlushComplete with actor := .consumer }] ∧
+    ¬ receiverDedupOblig.core.satisfiedByHistory [evEffectDispatch1, { evLogicalCommit with actor := .consumer }] ∧
+    ¬ tickAdvanceOblig.core.satisfiedByHistory [evLeaseArmed, { evClockTickAt5 with actor := .consumer }] ∧
     ¬ receiverDedupOblig.core.satisfiedByHistory [evEffectDispatch1, evLogicalCommit, evLogicalCommit] ∧
     ¬ tickAdvanceOblig.core.satisfiedByHistory [evLeaseArmed, { evClockTickAt5 with tick := 10 }] ∧
     ¬ tickAdvanceOblig.core.satisfiedByHistory [evLeaseArmed, { evClockTickAt4 with epoch := 2 }] ∧
@@ -817,6 +1077,7 @@ theorem au_a1_assumptions_bundle :
   , pos_tickAdvance_admissible
   , pos_tickAdvanceSupplier_admissible
   , pos_tickAdvanceExclusive_admissible
+  , obligEquiv_permute_visibleEventTags
   , pos_mutate_scope_distinct
   , pos_mutate_correlationKey_distinct
   , pos_mutate_deadline_inclusivity_distinct
@@ -832,8 +1093,21 @@ theorem au_a1_assumptions_bundle :
   , neg_contradictory_false_rejected
   , neg_impossible_zero_deadline_rejected
   , neg_impossible_one_exclusive_deadline_rejected
+  , neg_probe_L1_sneaky_vacuous_flush_rejected
+  , neg_probe_L2_disconnected_tick_zero_deadline_rejected
+  , neg_probe_L2b_disconnected_trigger_rejected
+  , neg_probe_L3a_bounded_universal_zero_rejected
+  , neg_probe_L3b_zero_exclusive_deadline_rejected
+  , neg_probe_L3c_timeless_epoch_fence_rejected
+  , neg_probe_L3d_timeless_clock_skew_rejected
+  , neg_probe_L3e_timeless_clock_stall_rejected
+  , neg_probe_L3f_timeless_deadline_rejected
+  , neg_equal_tag_tick_rejected
   , neg_consumer_self_attested_buyer_violates_auth
   , neg_unwritten_flush_ack_violates_storage_flush
+  , neg_consumer_forged_flush_ack_violates_storage_flush
+  , neg_consumer_forged_commit_violates_receiver_dedup
+  , neg_consumer_forged_tick_violates_tick_progress
   , neg_double_commit_violates_receiver_dedup
   , neg_stalled_clock_violates_tick_progress
   , neg_cross_epoch_tick_violates_epoch_fence
