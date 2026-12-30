@@ -1,0 +1,291 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-T1",
+  "gate": "F1_prereq",
+  "track": "T",
+  "owner": "targets_interface_owner",
+  "status": "passed",
+  "base_sha": "52c7a7f50f649f5c0d14885a38a7007f2fadaba1985f557731df63930f36ae03",
+  "branch": "t3/au-t1-cut-rv64-dependencies-at-interface",
+  "timestamp_utc": "2026-12-30T02:21:00Z",
+  "depends_on": [
+    "AU-00"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    "lean/core/WrelaCore/TargetInterface.lean",
+    "lean/core/WrelaCore/TargetMachine.lean",
+    "lean/targets/WrelaTargets/Isa/DataflowWitness.lean",
+    "lean/ci/WrelaCI/AuTargetNeutralTests.lean",
+    "cas_seed/targets/au_t1_audit/audit_rv64_deps.py",
+    "cas_seed/targets/au_t1_audit/dependency_audit.json",
+    ".audit/architectural-unification/au-t1.json"
+  ],
+  "public_interfaces": [
+    {
+      "name": "WrelaCore.TargetInterface",
+      "path": "lean/core/WrelaCore/TargetInterface.lean",
+      "sha256": "05ee35a6b501cc4283bad5458603ee261ae6e13613f719eb5ae38cdbc68bed30"
+    },
+    {
+      "name": "WrelaCore.TargetMachine",
+      "path": "lean/core/WrelaCore/TargetMachine.lean",
+      "sha256": "80e6da04fbd68794f7cfe21f359dee53a82c24574ab3c456997e298e71de5fa4"
+    },
+    {
+      "name": "WrelaTargets.Isa.DataflowWitness",
+      "path": "lean/targets/WrelaTargets/Isa/DataflowWitness.lean",
+      "sha256": "5185c6c5ab36a6da5a319083d52ad1f31a785cf790cc467642f4e21af8ee70f7"
+    },
+    {
+      "name": "WrelaCI.AuTargetNeutralTests",
+      "path": "lean/ci/WrelaCI/AuTargetNeutralTests.lean",
+      "sha256": "c08f21f77fd144215dbfbe560c4d2a1968b99348319c5249b931de4aceaff865"
+    },
+    {
+      "name": "au_t1_rv64_dependency_audit_script",
+      "path": "cas_seed/targets/au_t1_audit/audit_rv64_deps.py",
+      "sha256": "b1732e4167338d9fdd21ca573e9352e64df5370b7108ffc084d73452929c1d62"
+    },
+    {
+      "name": "au_t1_rv64_dependency_audit",
+      "path": "cas_seed/targets/au_t1_audit/dependency_audit.json",
+      "sha256": "7487fc53cd97dce438a0c217dca64c2ce5843bfe71598831db534886bcbffb10"
+    }
+  ],
+  "vector_digests": {
+    "WrelaCore.TargetInterface": "05ee35a6b501cc4283bad5458603ee261ae6e13613f719eb5ae38cdbc68bed30",
+    "WrelaCore.TargetMachine": "80e6da04fbd68794f7cfe21f359dee53a82c24574ab3c456997e298e71de5fa4",
+    "WrelaTargets.Isa.DataflowWitness": "5185c6c5ab36a6da5a319083d52ad1f31a785cf790cc467642f4e21af8ee70f7",
+    "WrelaCI.AuTargetNeutralTests": "c08f21f77fd144215dbfbe560c4d2a1968b99348319c5249b931de4aceaff865",
+    "au_t1_rv64_dependency_audit": "7487fc53cd97dce438a0c217dca64c2ce5843bfe71598831db534886bcbffb10"
+  },
+  "positive_fixtures": [
+    {
+      "id": "au_t1_lake_build_all_zero_regressions",
+      "command": "bash scripts/run_guarded.sh lake build WrelaCore WrelaTargets WrelaCI",
+      "expected": "exit_code=0 across all 131 Lake jobs (including TargetInterface, TargetMachine, TargetMachineTests, WasmTarget, WasmSimdTarget, WasmSharedRegionsTarget, WasmTargetTests, DataflowWitness, AuTargetNeutralTests, All)",
+      "observed": "Build completed successfully (131 jobs), exit_code=0",
+      "passed": true
+    },
+    {
+      "id": "au_t1_target_interface_zero_rv64_imports",
+      "command": "python3 cas_seed/targets/au_t1_audit/audit_rv64_deps.py --verify --verify-lean-env",
+      "expected": "WrelaCore.TargetInterface compiled .olean has rv64=False, forbidden=[], bad_axioms=0",
+      "observed": "WrelaCore.TargetInterface: rv64=False forbidden=[] decls=480 bad_axioms=0 axioms=[Classical.choice, Quot.sound, propext]",
+      "passed": true
+    },
+    {
+      "id": "au_t1_dataflow_witness_zero_rv64_imports",
+      "command": "python3 cas_seed/targets/au_t1_audit/audit_rv64_deps.py --verify --verify-lean-env",
+      "expected": "WrelaTargets.Isa.DataflowWitness compiled .olean has rv64=False, forbidden=[], bad_axioms=0",
+      "observed": "WrelaTargets.Isa.DataflowWitness: rv64=False forbidden=[] decls=268 bad_axioms=0 axioms=[Classical.choice, Quot.sound, propext]",
+      "passed": true
+    },
+    {
+      "id": "au_t1_neutral_tests_zero_rv64_imports",
+      "command": "python3 cas_seed/targets/au_t1_audit/audit_rv64_deps.py --verify --verify-lean-env",
+      "expected": "WrelaCI.AuTargetNeutralTests compiled .olean has rv64=False, forbidden=[], bad_axioms=0",
+      "observed": "WrelaCI.AuTargetNeutralTests: rv64=False forbidden=[] decls=8 bad_axioms=0 axioms=[Classical.choice, Quot.sound, propext]",
+      "passed": true
+    },
+    {
+      "id": "au_t1_dataflow_positive_obligations",
+      "command": "lake env lean --stdin (#print axioms on DataflowWitness & AuTargetNeutralTests theorems)",
+      "expected": "affineFilterWindow_totalCorrect, affineFilterWindow_withinBudget, affineFilterWindow_nonVacuous, pos_dataflow_deterministic_framing, pos_dataflow_interface_laws all proved under {propext, Quot.sound, Classical.choice}",
+      "observed": "All proved; axioms strictly [propext, Classical.choice, Quot.sound]",
+      "passed": true
+    },
+    {
+      "id": "au_t1_tcb_boundaries_strict_and_selftest",
+      "command": "python3 scripts/check_tcb_boundaries.py --strict && python3 scripts/check_tcb_boundaries.py --self-test",
+      "expected": "violations=0 and all synthetic boundary self-tests PASS",
+      "observed": "check_tcb_boundaries [PASS] violations=0; ALL self-test checks PASSED",
+      "passed": true
+    },
+    {
+      "id": "au_t1_complexity_ledger_within_budget",
+      "command": "python3 scripts/au_complexity_ledger.py --check --package AU-T1 --allow-identity-change --json",
+      "expected": "ok=true, T0A Rust delta=0, T0A Lean defs<=35/thms<=60, T0B Lean defs<=55/thms<=80, T1=0",
+      "observed": "ok=true, T0A Rust=0, T0A Lean=+14 defs/+6 thms, T0B Lean=+44 defs/+24 thms, T1=0",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "au_t1_neg_reordered_stream_output",
+      "expected_first_rejection_boundary": "lean_kernel_total_correct_at_target",
+      "observed_first_rejection_boundary": "lean_kernel_total_correct_at_target",
+      "rejected": true,
+      "diagnostic": "WrelaTargets.Isa.DataflowWitness.neg_reordered_output_fails_totalCorrect: valid decodable reorderedOutputDag reverses [12, 18] to [18, 12] on [2, 3, 5] and fails TotalCorrectAtTarget for EVERY DataflowBudget"
+    },
+    {
+      "id": "au_t1_neg_trailing_byte_loader",
+      "expected_first_rejection_boundary": "lean_kernel_program_encoding",
+      "observed_first_rejection_boundary": "lean_kernel_program_encoding",
+      "rejected": true,
+      "diagnostic": "WrelaTargets.Isa.DataflowWitness.neg_inconsistent_loader_breaks_programEncoding (part 1): badTrailingLoader violates ProgramEncoding.rejects_trailing while dataflowInterface32.progEnc rejects encodeStreamDag affineFilterWindowDag ++ [0xFF] (and TotalCorrectAtTarget rejects it)"
+    },
+    {
+      "id": "au_t1_neg_mismatched_entry_loader",
+      "expected_first_rejection_boundary": "lean_kernel_program_encoding",
+      "observed_first_rejection_boundary": "lean_kernel_program_encoding",
+      "rejected": true,
+      "diagnostic": "WrelaTargets.Isa.DataflowWitness.neg_inconsistent_loader_breaks_programEncoding (part 2): badEntryLoader accepts mismatchedEntryDag (entryTap=1 != stages.length=3) and violates ProgramEncoding.decode_entry_consistent while dataflowInterface32.progEnc returns none"
+    },
+    {
+      "id": "au_t1_neg_oversize_and_trailing_stream_frame",
+      "expected_first_rejection_boundary": "lean_kernel_frame_codec",
+      "observed_first_rejection_boundary": "lean_kernel_frame_codec",
+      "rejected": true,
+      "diagnostic": "WrelaCI.AuTargetNeutralTests.pos_dataflow_deterministic_framing: FrameCodec rejects 68-byte oversize input frame (> 3 + 2*32 = 67) and rejects trailing bytes appended to valid encoded input/output stream frames"
+    },
+    {
+      "id": "au_t1_neg_inconsistent_dataflow_obs",
+      "expected_first_rejection_boundary": "lean_kernel_observation_model",
+      "observed_first_rejection_boundary": "lean_kernel_observation_model",
+      "rejected": true,
+      "diagnostic": "WrelaCI.AuTargetNeutralTests.neg_dataflow_counterexamples: spoofed .fault observation relation violates ObservationModel.eraseObs_eq_exec against dataflowInterface32.sem.exec"
+    }
+  ],
+  "commands": [
+    {
+      "command": "bash scripts/run_guarded.sh lake build WrelaCore WrelaTargets WrelaCI",
+      "exit_code": 0,
+      "wall_seconds": 0.18,
+      "peak_rss_mib": 138.98
+    },
+    {
+      "command": "python3 cas_seed/targets/au_t1_audit/audit_rv64_deps.py --verify --verify-lean-env",
+      "exit_code": 0,
+      "wall_seconds": 4.79,
+      "peak_rss_mib": 3536.78
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "exit_code": 0,
+      "wall_seconds": 2.84,
+      "peak_rss_mib": 89.67
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 1.93,
+      "peak_rss_mib": 38.24
+    },
+    {
+      "command": "python3 scripts/au_complexity_ledger.py --check --package AU-T1 --allow-identity-change --json",
+      "exit_code": 0,
+      "wall_seconds": 1.67,
+      "peak_rss_mib": 31.79
+    }
+  ],
+  "proof_scope": {
+    "core_kernel_id_base": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+    "core_kernel_id_new": "47f94c39a575eb0ae52b8f3a20828d3fdc2fa5ac0fac2e074c5b93f78731a2d4",
+    "core_kernel_file_count_new": 52,
+    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+    "runtime_id_unchanged": true,
+    "rv64_file_retained_in_core": true,
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "lean_env_transitive_import_audit": {
+      "WrelaCore.TargetInterface": {
+        "imports_rv64": false,
+        "forbidden_imports_found": [],
+        "audited_decls": 480,
+        "bad_axioms_count": 0,
+        "axioms_used": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ]
+      },
+      "WrelaTargets.Isa.DataflowWitness": {
+        "imports_rv64": false,
+        "forbidden_imports_found": [],
+        "audited_decls": 268,
+        "bad_axioms_count": 0,
+        "axioms_used": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ]
+      },
+      "WrelaCI.AuTargetNeutralTests": {
+        "imports_rv64": false,
+        "forbidden_imports_found": [],
+        "audited_decls": 8,
+        "bad_axioms_count": 0,
+        "axioms_used": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ]
+      },
+      "WrelaCore.TargetMachine": {
+        "imports_rv64": true,
+        "note": "Retains RV64 instances & Canonical bridge for G4 backward compatibility; neutral interfaces live in WrelaCore.TargetInterface."
+      },
+      "WrelaTargets.Isa.WasmTarget": {
+        "imports_rv64": true,
+        "note": "Honestly reported: still reaches WrelaCore.Isa.Rv64 along 15 paths via WrelaCore.Core.Canonical and WrelaCore.TargetMachine until AU-T2/AU-X1 cutover."
+      }
+    },
+    "notes": "AU-T1 extracts the pure zero-import WrelaCore.TargetInterface subgraph, proves a non-register combinational stream transform witness (DataflowWitness) directly over TargetInterface with zero RV64 imports, and delivers a complete mechanical Lean & Rust concrete RV64 dependency audit."
+  },
+  "complexity_delta": {
+    "tier_0a_rust_non_test_delta": 0,
+    "tier_0a_lean_defs_delta": 14,
+    "tier_0a_lean_theorems_delta": 6,
+    "tier_0b_lean_defs_delta": 44,
+    "tier_0b_lean_theorems_delta": 24,
+    "tier_1_rust_non_test_delta": 0,
+    "tier_1_recovery_edges_delta": 0,
+    "within_budget": true
+  },
+  "resource_samples": [
+    {
+      "command": "bash scripts/run_guarded.sh lake build WrelaCore WrelaTargets WrelaCI",
+      "wall_seconds": 0.18,
+      "peak_rss_mib": 138.98
+    },
+    {
+      "command": "python3 cas_seed/targets/au_t1_audit/audit_rv64_deps.py --verify --verify-lean-env",
+      "wall_seconds": 4.79,
+      "peak_rss_mib": 3536.78
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "wall_seconds": 2.84,
+      "peak_rss_mib": 89.67
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "wall_seconds": 1.93,
+      "peak_rss_mib": 38.24
+    },
+    {
+      "command": "python3 scripts/au_complexity_ledger.py --check --package AU-T1 --allow-identity-change --json",
+      "wall_seconds": 1.67,
+      "peak_rss_mib": 31.79
+    }
+  ],
+  "unresolved_assumptions": [
+    "Per Design Contract A, WrelaCore/Isa/Rv64.lean and tcb/wrela-admit/src/elf.rs remain inside Tier 0A core_kernel_id (shared_core_kernel_id_hash); editing RV64 definitions still changes core_kernel_id globally until future physical extraction.",
+    "WrelaTargets.Isa.WasmTarget, WasmSimdTarget, and WasmSharedRegionsTarget still transitively import WrelaCore.Isa.Rv64 via WrelaCore.Core.Canonical and WrelaCore.TargetMachine (15 paths from WasmTarget); cutting these remaining edges is assigned to AU-T2 and AU-X1 in dependency_audit.json.",
+    "WrelaCore.Grammar, WrelaCore.Core.HyperProbReflect, WrelaCore.Constitution.Defaults, WrelaCore.Constitution.Bridge, and WrelaCore.Core.Canonical still directly import WrelaCore.Isa.Rv64; each edge is cataloged with a named destination and downstream AU-T2/AU-X1 proof obligation in cas_seed/targets/au_t1_audit/dependency_audit.json.",
+    "Six Tier 0A Rust admission files import tcb/wrela-admit/src/elf.rs (cas/mod.rs, cas/records.rs, cas/target.rs, cas_write.rs, challenge.rs, main.rs), and Stage-2 K1.bin/C.bin bootstrap artifacts under cas_seed/stage2/ target RV64IM; each is assigned to AU-T2/AU-T3/AU-X1 in dependency_audit.json."
+  ],
+  "host_context": {
+    "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_isolated_worktree_au-t1-impl"
+  }
+}
