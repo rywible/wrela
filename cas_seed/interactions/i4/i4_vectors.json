@@ -12,6 +12,7 @@
     "initial_epoch": 1,
     "initial_tick": 100,
     "max_stall_ticks": 1,
+    "max_skew_ticks": 16,
     "dedup_capacity": 64
   },
   "command_vectors": [

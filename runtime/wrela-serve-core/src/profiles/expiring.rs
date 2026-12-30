@@ -6,6 +6,7 @@ use wrela_admit::sha256::{Digest, Hasher};
 
 pub const EXPIRING_CMD_DIGEST_DOMAIN: &str = "wrela.interaction.expiring.cmd.v1";
 pub const DEFAULT_DEDUP_RING_CAPACITY: usize = 256;
+pub const DEFAULT_MAX_SKEW_TICKS: u64 = 16;
 
 macro_rules! unit_str_enum {
     ($name:ident, $fn_name:ident { $($var:ident => $s:expr),+ $(,)? }) => {
@@ -209,6 +210,7 @@ pub struct ExpiringCommandGuard {
     pub last_tick: u64,
     pub stall_count: u64,
     pub max_stall_ticks: u64,
+    pub max_skew_ticks: u64,
     pub authority_valid: bool,
     pub discontinuity: DiscontinuityKind,
     pub last_executed_seq: u64,
@@ -229,6 +231,7 @@ impl ExpiringCommandGuard {
             last_tick: clk.tick,
             stall_count: 0,
             max_stall_ticks: stall,
+            max_skew_ticks: DEFAULT_MAX_SKEW_TICKS,
             authority_valid: ok,
             discontinuity: DiscontinuityKind::None,
             last_executed_seq: 0,
@@ -240,16 +243,21 @@ impl ExpiringCommandGuard {
     fn auth_ok(&self) -> bool {
         let e = self.epoch;
         let eq = (e, e) == (self.last_authorized_epoch, self.max_observed_epoch);
-        e > 0 && eq && self.discontinuity == DiscontinuityKind::None
+        let ok = self.discontinuity == DiscontinuityKind::None;
+        e > 0 && eq && ok && self.stall_count <= self.max_stall_ticks
     }
     pub fn validate_invariants(&self) -> Result<(), String> {
-        let m = self.max_observed_epoch;
-        let ok = self.dedup_capacity > 0
-            && self.dedup_ring.len() <= self.dedup_capacity
-            && self.epoch <= m
-            && self.last_authorized_epoch <= m
-            && (!self.authority_valid || self.auth_ok());
-        ok.then_some(())
+        let (m, seq) = (self.max_observed_epoch, self.last_executed_seq);
+        let (n, mut seen) = (self.dedup_ring.len(), BTreeSet::new());
+        let r = self
+            .dedup_ring
+            .iter()
+            .all(|&(i, s)| s > 0 && s <= seq && seen.insert(i));
+        let cap_ok = self.dedup_capacity > 0 && n <= self.dedup_capacity;
+        let ep_ok = self.epoch <= m && self.last_authorized_epoch <= m;
+        let ok = cap_ok && ep_ok && r && self.executed_count >= n as u64;
+        (ok && (!self.authority_valid || self.auth_ok()))
+            .then_some(())
             .ok_or_else(|| "invalid guard invariants".into())
     }
     pub fn observe_clock(&mut self, s: &ClockSample) {
@@ -266,8 +274,9 @@ impl ExpiringCommandGuard {
             (self.epoch, self.max_observed_epoch, self.last_tick) = (e, e, t);
             (self.stall_count, self.authority_valid) = (0, false);
         } else if t == self.last_tick {
+            let tripped = self.stall_count >= self.max_stall_ticks;
             self.stall_count = self.stall_count.saturating_add(1);
-            if self.stall_count > self.max_stall_ticks {
+            if tripped {
                 (self.authority_valid, self.discontinuity) = (false, D::StalledClock);
             }
         } else {
@@ -282,19 +291,17 @@ impl ExpiringCommandGuard {
         }
     }
     pub fn revalidate_epoch(&mut self, ev: &EpochEvidence) -> Result<(), String> {
-        let e = ev.new_epoch;
-        let orig_ok = ev.clock_origin_id == self.clock_origin_id;
-        let ep_ok = e > self.last_authorized_epoch && e >= self.max_observed_epoch;
-        if !(orig_ok && ep_ok && ev.quorum_attested && ev.monotone_proof && ev.drain_completed) {
+        use DiscontinuityKind as D;
+        let (e, m) = (ev.new_epoch, self.max_observed_epoch);
+        let strict = !matches!(self.discontinuity, D::None | D::EpochJumped(..));
+        let ep_ok = e > self.last_authorized_epoch && (e > m || (!strict && e == m));
+        let att_ok = ev.quorum_attested && ev.monotone_proof && ev.drain_completed;
+        if !(ev.clock_origin_id == self.clock_origin_id && ep_ok && att_ok) {
             return Err("fresh monotonic attested epoch evidence required".into());
         }
-        (
-            self.epoch,
-            self.last_authorized_epoch,
-            self.max_observed_epoch,
-        ) = (e, e, e);
-        (self.last_tick, self.stall_count, self.authority_valid) = (ev.initial_tick, 0, true);
-        self.discontinuity = DiscontinuityKind::None;
+        (self.epoch, self.last_authorized_epoch) = (e, e);
+        (self.max_observed_epoch, self.last_tick) = (e, ev.initial_tick);
+        (self.stall_count, self.authority_valid, self.discontinuity) = (0, true, D::None);
         Ok(())
     }
     pub fn validate_and_accept(&mut self, c: &ExpiringCommand) -> CommandDecision {
@@ -307,8 +314,10 @@ impl ExpiringCommandGuard {
         let bad = !self.authority_valid || !self.auth_ok();
         let orig = c.clock_origin_id != self.clock_origin_id;
         let cap = !self.allowed_capabilities.contains(&c.capability);
-        let dup = self.dedup_ring.contains(&(r, s));
-        let skew = c.issued_tick.saturating_sub(self.last_tick) > c.max_skew_ticks;
+        let dup = self.dedup_ring.iter().any(|&(id, _)| id == r);
+        let lim = c.max_skew_ticks.min(self.max_skew_ticks);
+        let skew = c.max_skew_ticks > self.max_skew_ticks
+            || c.issued_tick.saturating_sub(self.last_tick) > lim;
         let checks = [
             (bad, R::AuthoritySuspended),
             (orig, R::UnrelatedClockOrigin),

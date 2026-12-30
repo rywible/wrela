@@ -127,7 +127,8 @@ structure EpochWitness where
   deriving DecidableEq, Repr
 
 /-- Persistent authoritative receiver state enforcing monotonic epochs,
-    discontinuity latching, monotonic sequence floor, and bounded dedup ring. -/
+    discontinuity latching, receiver-enforced skew cap, monotonic sequence
+    floor, and bounded dedup ring. -/
 structure ReceiverState where
   ownerId             : Nat
   allowedCapability   : Nat
@@ -138,6 +139,7 @@ structure ReceiverState where
   lastTick            : Nat
   stallCount          : Nat
   maxStallTicks       : Nat
+  maxSkewTicks        : Nat
   authorityValid      : Bool
   discontinuity       : DiscontinuityKind
   lastExecutedSeq     : Nat
@@ -146,9 +148,10 @@ structure ReceiverState where
   executedCount       : Nat
   deriving DecidableEq, Repr
 
-/-- Construct an initialized authorized receiver state (`epoch > 0`). -/
+/-- Construct an initialized authorized receiver state (`epoch > 0`) with
+    authoritative receiver `maxSkewTicks` (default `16`, matching `canonicalLaw .expiring`). -/
 def ReceiverState.init (ownerId allowedCapability clockOrigin epoch initialTick
-    maxStallTicks dedupLimit : Nat) : ReceiverState :=
+    maxStallTicks dedupLimit : Nat) (maxSkewTicks : Nat := 16) : ReceiverState :=
   let valid := decide (0 < epoch)
   { ownerId             := ownerId
     allowedCapability   := allowedCapability
@@ -159,6 +162,7 @@ def ReceiverState.init (ownerId allowedCapability clockOrigin epoch initialTick
     lastTick            := initialTick
     stallCount          := 0
     maxStallTicks       := maxStallTicks
+    maxSkewTicks        := maxSkewTicks
     authorityValid      := valid
     discontinuity       := .none
     lastExecutedSeq     := 0
@@ -249,15 +253,22 @@ def applyClockSamples (st : ReceiverState) : List ReceiverClockSample → Receiv
 
 /-- Re-establish authoritative time-based authority after a clock discontinuity
     ONLY when presented with fresh, strictly monotonic, attested epoch evidence
-    for the same clock origin (`newEpoch > lastAuthorizedEpoch`,
-    `newEpoch ≥ maxObservedEpoch`). Preserves `dedupKeys`, `lastExecutedSeq`,
-    and `executedCount`. -/
+    for the same clock origin (`newEpoch > lastAuthorizedEpoch`, and
+    `newEpoch > maxObservedEpoch` whenever the discontinuity is a fault
+    (`regressedClock`, `stalledClock`, or `unrelatedOrigin`), allowing
+    `newEpoch ≥ maxObservedEpoch` ONLY for `epochJumped` or `none`).
+    Preserves `dedupKeys`, `lastExecutedSeq`, and `executedCount`. -/
 def revalidateWithEpochWitness (st : ReceiverState) (w : EpochWitness) :
     Option ReceiverState :=
+  let maxEpochOk : Bool :=
+    match st.discontinuity with
+    | .none | .epochJumped _ _ => decide (st.maxObservedEpoch ≤ w.newEpoch)
+    | .stalledClock | .regressedClock | .unrelatedOrigin _ _ =>
+        decide (st.maxObservedEpoch < w.newEpoch)
   if (w.clockOrigin == st.clockOrigin) &&
      decide (0 < w.newEpoch) &&
      decide (st.lastAuthorizedEpoch < w.newEpoch) &&
-     decide (st.maxObservedEpoch ≤ w.newEpoch) &&
+     maxEpochOk &&
      w.quorumAttested &&
      w.monotoneProof &&
      w.drainCompleted then
@@ -313,11 +324,12 @@ def checkCommandRejection (st : ReceiverState) (cmd : ExpiringCommand) :
     some .epochMismatch
   else if !withinDeadline cmd.issuedTick cmd.deadline cmd.inclusive then
     some .invalidWindow
-  else if st.dedupKeys.contains (cmd.requestId, cmd.sequence) then
+  else if st.dedupKeys.any (fun p => p.1 == cmd.requestId) then
     some .duplicateCommand
   else if cmd.sequence ≤ st.lastExecutedSeq then
     some .staleSequence
-  else if cmd.issuedTick > st.lastTick + cmd.maxSkewTicks then
+  else if cmd.maxSkewTicks > st.maxSkewTicks ||
+          cmd.issuedTick > st.lastTick + min cmd.maxSkewTicks st.maxSkewTicks then
     some .skewExceeded
   else if !withinDeadline st.lastTick cmd.deadline cmd.inclusive then
     some .expiredAtReceipt
@@ -526,9 +538,10 @@ theorem checkCommandRejection_eq_none {st : ReceiverState} {cmd : ExpiringComman
     cmd.capability = st.allowedCapability ∧
     cmd.epoch = st.epoch ∧
     withinDeadline cmd.issuedTick cmd.deadline cmd.inclusive = true ∧
-    st.dedupKeys.contains (cmd.requestId, cmd.sequence) = false ∧
+    st.dedupKeys.any (fun p => p.1 == cmd.requestId) = false ∧
     st.lastExecutedSeq < cmd.sequence ∧
-    cmd.issuedTick ≤ st.lastTick + cmd.maxSkewTicks ∧
+    cmd.maxSkewTicks ≤ st.maxSkewTicks ∧
+    cmd.issuedTick ≤ st.lastTick + min cmd.maxSkewTicks st.maxSkewTicks ∧
     withinDeadline st.lastTick cmd.deadline cmd.inclusive = true := by
   unfold checkCommandRejection at h
   by_cases h1 : (st.discontinuity != .none) = true
@@ -553,15 +566,16 @@ theorem checkCommandRejection_eq_none {st : ReceiverState} {cmd : ExpiringComman
   by_cases h7 : (!withinDeadline cmd.issuedTick cmd.deadline cmd.inclusive) = true
   · simp only [h7, ↓reduceIte] at h; cases h
   simp only [h7] at h
-  by_cases h8 : st.dedupKeys.contains (cmd.requestId, cmd.sequence) = true
+  by_cases h8 : st.dedupKeys.any (fun p => p.1 == cmd.requestId) = true
   · simp only [h8, ↓reduceIte] at h; cases h
   simp only [h8] at h
   by_cases h9 : cmd.sequence ≤ st.lastExecutedSeq
   · simp only [h9, ↓reduceIte] at h; cases h
   simp only [h9, ↓reduceIte] at h
-  by_cases h10 : cmd.issuedTick > st.lastTick + cmd.maxSkewTicks
+  by_cases h10 : (decide (cmd.maxSkewTicks > st.maxSkewTicks) ||
+                  decide (cmd.issuedTick > st.lastTick + min cmd.maxSkewTicks st.maxSkewTicks)) = true
   · simp only [h10, ↓reduceIte] at h; cases h
-  simp only [h10, ↓reduceIte] at h
+  simp only [h10] at h
   by_cases h11 : (!withinDeadline st.lastTick cmd.deadline cmd.inclusive) = true
   · simp only [h11, ↓reduceIte] at h; cases h
   have hd : st.discontinuity = .none := bne_eq_false_iff_eq.mp (Bool.eq_false_iff.mpr h1)
@@ -574,8 +588,13 @@ theorem checkCommandRejection_eq_none {st : ReceiverState} {cmd : ExpiringComman
   have hown : cmd.ownerId = st.ownerId := bne_eq_false_iff_eq.mp (Bool.eq_false_iff.mpr h4)
   have hcap : cmd.capability = st.allowedCapability := bne_eq_false_iff_eq.mp (Bool.eq_false_iff.mpr h5)
   have hep : cmd.epoch = st.epoch := bne_eq_false_iff_eq.mp (Bool.eq_false_iff.mpr h6)
-  have hndup : st.dedupKeys.contains (cmd.requestId, cmd.sequence) = false :=
+  have hndup : st.dedupKeys.any (fun p => p.1 == cmd.requestId) = false :=
     Bool.eq_false_iff.mpr h8
+  have h10f : (decide (cmd.maxSkewTicks > st.maxSkewTicks) ||
+               decide (cmd.issuedTick > st.lastTick + min cmd.maxSkewTicks st.maxSkewTicks)) = false :=
+    Bool.eq_false_iff.mpr h10
+  simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not] at h10f
+  rcases h10f with ⟨hskewCap, hskewTick⟩
   have hwin : withinDeadline cmd.issuedTick cmd.deadline cmd.inclusive = true := by
     cases hw : withinDeadline cmd.issuedTick cmd.deadline cmd.inclusive
     · exfalso; exact h7 (by simp [hw])
@@ -585,7 +604,7 @@ theorem checkCommandRejection_eq_none {st : ReceiverState} {cmd : ExpiringComman
     · exfalso; exact h11 (by simp [hw])
     · rfl
   exact ⟨hd, hauth, Nat.pos_of_ne_zero hne0, heauth, hemax, horig, hown, hcap, hep,
-         hwin, hndup, by omega, by omega, hdl⟩
+         hwin, hndup, by omega, by omega, by omega, hdl⟩
 
 /-- Any accepted command advances `lastExecutedSeq` to `cmd.sequence`, increments
     `executedCount` by 1, and records `(cmd.requestId, cmd.sequence)` in `dedupKeys`
@@ -619,7 +638,7 @@ theorem receiveCommand_accepted_effects (st st' : ReceiverState) (cmd : Expiring
     rcases hacc with ⟨rfl, rfl, rfl, rfl⟩
     have hc := checkCommandRejection_eq_none hchk
     refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-            hc.2.1, hc.1, hc.2.2.2.2.2.2.2.2.2.2.2.2.2, ?_⟩
+            hc.2.1, hc.1, hc.2.2.2.2.2.2.2.2.2.2.2.2.2.2, ?_⟩
     intro hpos
     exact (recordDedup_mem_and_bounded st.dedupLimit st.dedupKeys
       (cmd.requestId, cmd.sequence) hpos).1
@@ -640,9 +659,10 @@ theorem exact_deadline_boundary_inclusive_vs_exclusive
     (hcap : cmd.capability = st.allowedCapability)
     (hepoch : cmd.epoch = st.epoch)
     (hwin : withinDeadline cmd.issuedTick cmd.deadline cmd.inclusive = true)
-    (hndup : st.dedupKeys.contains (cmd.requestId, cmd.sequence) = false)
+    (hndup : st.dedupKeys.any (fun p => p.1 == cmd.requestId) = false)
     (hseq : st.lastExecutedSeq < cmd.sequence)
-    (hskew : cmd.issuedTick ≤ st.lastTick + cmd.maxSkewTicks)
+    (hskewPolicy : cmd.maxSkewTicks ≤ st.maxSkewTicks)
+    (hskew : cmd.issuedTick ≤ st.lastTick + min cmd.maxSkewTicks st.maxSkewTicks)
     (hatDl : st.lastTick = cmd.deadline) :
     (cmd.inclusive = true →
       (receiveCommand st cmd).2 = .accepted cmd.requestId cmd.sequence st.lastTick) ∧
@@ -650,7 +670,8 @@ theorem exact_deadline_boundary_inclusive_vs_exclusive
       receiveCommand st cmd = (st, .rejected (makeSafeResponse cmd .expiredAtReceipt))) := by
   have hez : (st.epoch == 0) = false := by simp; omega
   have hnotle : ¬ (cmd.sequence ≤ st.lastExecutedSeq) := by omega
-  have hnotgt : ¬ (cmd.issuedTick > cmd.deadline + cmd.maxSkewTicks) := by omega
+  have hnotgtPol : ¬ (cmd.maxSkewTicks > st.maxSkewTicks) := by omega
+  have hnotgt : ¬ (cmd.issuedTick > cmd.deadline + min cmd.maxSkewTicks st.maxSkewTicks) := by omega
   have hne1 : (st.epoch != st.lastAuthorizedEpoch) = false := by simp [heauth]
   have hne2 : (st.epoch != st.maxObservedEpoch) = false := by simp [hemax]
   constructor
@@ -660,8 +681,8 @@ theorem exact_deadline_boundary_inclusive_vs_exclusive
       rw [hwin]
       simp only [hdisc, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte,
                  hauth, Bool.not_true, hez, hne1, hne2, Bool.or_self,
-                 horig, hown, hcap, hepoch, hndup, hnotle, hatDl, hnotgt,
-                 hinc, withinDeadline, Nat.le_refl, decide_true]
+                 horig, hown, hcap, hepoch, hndup, hnotle, hatDl, hnotgtPol, hnotgt,
+                 decide_false, hinc, withinDeadline, Nat.le_refl, decide_true]
     simp [receiveCommand, hchk]
   · intro hexcl
     have hchk : checkCommandRejection st cmd = some .expiredAtReceipt := by
@@ -669,8 +690,8 @@ theorem exact_deadline_boundary_inclusive_vs_exclusive
       rw [hwin]
       simp only [hdisc, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte,
                  hauth, Bool.not_true, hez, hne1, hne2, Bool.or_self,
-                 horig, hown, hcap, hepoch, hndup, hnotle, hatDl, hnotgt,
-                 hexcl, withinDeadline, Nat.lt_irrefl, decide_false, Bool.not_false]
+                 horig, hown, hcap, hepoch, hndup, hnotle, hatDl, hnotgtPol, hnotgt,
+                 decide_false, hexcl, withinDeadline, Nat.lt_irrefl, Bool.not_false]
     simp [receiveCommand, hchk]
 
 /-- **Theorem 2a (Receipt-Boundary Authority — Expiry After Enqueue):**
@@ -687,7 +708,7 @@ theorem receipt_boundary_authority_expired_after_enqueue
   | some r =>
     exact ⟨makeSafeResponse cmd r, by simp [receiveCommand, hchk], by simp [receiveCommand, hchk]⟩
   | none =>
-    have hdl := (checkCommandRejection_eq_none hchk).2.2.2.2.2.2.2.2.2.2.2.2.2
+    have hdl := (checkCommandRejection_eq_none hchk).2.2.2.2.2.2.2.2.2.2.2.2.2.2
     rw [hexp] at hdl
     cases hdl
 
@@ -842,14 +863,20 @@ theorem discontinuity_forbids_commands_until_epoch_witness
   simp [receiveCommand, hchk, makeSafeResponse]
 
 /-- Fresh monotonic `EpochWitness` revalidation strictly advances `lastAuthorizedEpoch`,
-    restores `authorityValid = true` and `discontinuity = .none`, and preserves
-    `dedupKeys`, `lastExecutedSeq`, and `executedCount`. -/
+    strictly advances `maxObservedEpoch` after any clock fault (`regressedClock`,
+    `stalledClock`, or `unrelatedOrigin`), restores `authorityValid = true` and
+    `discontinuity = .none`, and preserves `dedupKeys`, `lastExecutedSeq`, and
+    `executedCount`. -/
 theorem revalidateWithEpochWitness_sound (st st' : ReceiverState) (w : EpochWitness)
     (h : revalidateWithEpochWitness st w = some st') :
     w.clockOrigin = st.clockOrigin ∧
     0 < st'.epoch ∧
     st.lastAuthorizedEpoch < st'.epoch ∧
     st.maxObservedEpoch ≤ st'.epoch ∧
+    ((st.discontinuity = .regressedClock ∨
+      st.discontinuity = .stalledClock ∨
+      ∃ exp obs, st.discontinuity = .unrelatedOrigin exp obs) →
+      st.maxObservedEpoch < st'.epoch) ∧
     st'.lastAuthorizedEpoch = st'.epoch ∧
     st'.maxObservedEpoch = st'.epoch ∧
     st'.authorityValid = true ∧
@@ -858,14 +885,41 @@ theorem revalidateWithEpochWitness_sound (st st' : ReceiverState) (w : EpochWitn
     st'.lastExecutedSeq = st.lastExecutedSeq ∧
     st'.executedCount = st.executedCount := by
   unfold revalidateWithEpochWitness at h
-  split at h
+  dsimp only at h
+  cases hd : st.discontinuity <;> simp only [hd] at h <;> split at h <;> try cases h
   · rename_i hcond
-    simp only [Option.some.injEq] at h
-    subst h
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
-    rcases hcond with ⟨⟨⟨⟨⟨⟨horig, hpos⟩, hgt⟩, hge⟩, _⟩, _⟩, _⟩
-    exact ⟨horig, hpos, hgt, hge, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · simp at h
+    rcases hcond with ⟨⟨⟨⟨⟨⟨horig, hpos⟩, hgt⟩, hle⟩, _⟩, _⟩, _⟩
+    exact ⟨horig, hpos, hgt, hle, fun hf => by
+      rcases hf with hr | hs | ⟨_, _, hu⟩
+      · simp at hr
+      · simp at hs
+      · simp at hu,
+      rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · rename_i hcond
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
+    rcases hcond with ⟨⟨⟨⟨⟨⟨horig, hpos⟩, hgt⟩, hlt⟩, _⟩, _⟩, _⟩
+    exact ⟨horig, hpos, hgt, Nat.le_of_lt hlt, fun _ => hlt,
+      rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · rename_i hcond
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
+    rcases hcond with ⟨⟨⟨⟨⟨⟨horig, hpos⟩, hgt⟩, hlt⟩, _⟩, _⟩, _⟩
+    exact ⟨horig, hpos, hgt, Nat.le_of_lt hlt, fun _ => hlt,
+      rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · rename_i _ _ hcond
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
+    rcases hcond with ⟨⟨⟨⟨⟨⟨horig, hpos⟩, hgt⟩, hle⟩, _⟩, _⟩, _⟩
+    exact ⟨horig, hpos, hgt, hle, fun hf => by
+      rcases hf with hr | hs | ⟨_, _, hu⟩
+      · simp at hr
+      · simp at hs
+      · simp at hu,
+      rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · rename_i _ _ hcond
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
+    rcases hcond with ⟨⟨⟨⟨⟨⟨horig, hpos⟩, hgt⟩, hlt⟩, _⟩, _⟩, _⟩
+    exact ⟨horig, hpos, hgt, Nat.le_of_lt hlt, fun _ => hlt,
+      rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem revalidateWithEpochWitness_rejects_non_monotone (st : ReceiverState)
     (w : EpochWitness) (hle : w.newEpoch ≤ st.lastAuthorizedEpoch) :
@@ -873,6 +927,42 @@ theorem revalidateWithEpochWitness_rejects_non_monotone (st : ReceiverState)
   unfold revalidateWithEpochWitness
   have hnot : ¬ (st.lastAuthorizedEpoch < w.newEpoch) := by omega
   simp [hnot]
+
+/-- A clock fault (`regressedClock`, `stalledClock`, or `unrelatedOrigin`) inside an
+    unvalidated jumped epoch CANNOT be bypassed by witnessing `newEpoch == maxObservedEpoch`;
+    only a strictly newer epoch (`newEpoch > maxObservedEpoch`) is accepted. -/
+theorem revalidateWithEpochWitness_rejects_same_epoch_after_fault
+    (st : ReceiverState) (w : EpochWitness)
+    (hfault : st.discontinuity = .regressedClock ∨
+              st.discontinuity = .stalledClock ∨
+              ∃ exp obs, st.discontinuity = .unrelatedOrigin exp obs)
+    (hle : w.newEpoch ≤ st.maxObservedEpoch) :
+    revalidateWithEpochWitness st w = none := by
+  unfold revalidateWithEpochWitness
+  have hnot : ¬ (st.maxObservedEpoch < w.newEpoch) := by omega
+  rcases hfault with hr | hs | ⟨exp, obs, hu⟩
+  · simp [hr, hnot]
+  · simp [hs, hnot]
+  · simp [hu, hnot]
+
+/-- **Theorem 5a (Authoritative Receiver Skew Cap):**
+    A command may tighten `cmd.maxSkewTicks` below the receiver's `st.maxSkewTicks`,
+    NEVER widen it; widening (`cmd.maxSkewTicks > st.maxSkewTicks`) or exceeding the
+    effective skew bound is strictly rejected with zero execution. -/
+theorem skew_policy_widening_or_excess_rejected
+    (st : ReceiverState) (cmd : ExpiringCommand)
+    (hskew : cmd.maxSkewTicks > st.maxSkewTicks ∨
+             cmd.issuedTick > st.lastTick + min cmd.maxSkewTicks st.maxSkewTicks) :
+    ∃ resp, receiveCommand st cmd = (st, .rejected resp) ∧
+            (receiveCommand st cmd).1.executedCount = st.executedCount := by
+  cases hchk : checkCommandRejection st cmd with
+  | some r =>
+    exact ⟨makeSafeResponse cmd r, by simp [receiveCommand, hchk], by simp [receiveCommand, hchk]⟩
+  | none =>
+    have hc := checkCommandRejection_eq_none hchk
+    have hcap := hc.2.2.2.2.2.2.2.2.2.2.2.2.1
+    have htick := hc.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+    omega
 
 /-- **Theorem 5 (Unrelated Clock Origin Rejection):**
     Comparing or executing a command tagged with a different `clockOrigin` on an
@@ -898,10 +988,11 @@ theorem unrelated_clock_origin_rejected (st : ReceiverState) (cmd : ExpiringComm
 /-- **Theorem 6 (Delayed Duplicate Replay Suppressed Without Double Execution):**
     Once `cmd` is accepted (advancing `lastExecutedSeq` to `cmd.sequence` and
     inserting `(cmd.requestId, cmd.sequence)` into `dedupKeys`), ANY subsequent
-    replay of `cmd` — immediately, after clock advancement, after `restartReceiver`,
+    replay matching `requestId` (even with a bumped `sequence`!) OR at/below
+    `lastExecutedSeq` — immediately, after clock advancement, after `restartReceiver`,
     or after epoch revalidation — is strictly rejected with zero double execution! -/
 theorem duplicate_replay_always_rejected (st : ReceiverState) (cmd : ExpiringCommand)
-    (hsup : st.dedupKeys.contains (cmd.requestId, cmd.sequence) = true ∨
+    (hsup : st.dedupKeys.any (fun p => p.1 == cmd.requestId) = true ∨
             cmd.sequence ≤ st.lastExecutedSeq) :
     ∃ resp, receiveCommand st cmd = (st, .rejected resp) ∧
             (receiveCommand st cmd).1.executedCount = st.executedCount := by
@@ -918,6 +1009,23 @@ theorem duplicate_replay_always_rejected (st : ReceiverState) (cmd : ExpiringCom
     | inr hseq =>
       have hlt := hc.2.2.2.2.2.2.2.2.2.2.2.1
       omega
+
+/-- A bumped-sequence retry carrying the same `requestId` while still in `dedupKeys`
+    is strictly rejected with unchanged `executedCount`, even when `cmd2.sequence > st1.lastExecutedSeq`. -/
+theorem bumped_sequence_duplicate_request_rejected
+    (st st1 : ReceiverState) (cmd1 cmd2 : ExpiringCommand)
+    (req seq tick : Nat)
+    (hpos : 0 < st.dedupLimit)
+    (hacc : receiveCommand st cmd1 = (st1, .accepted req seq tick))
+    (hsameReq : cmd2.requestId = cmd1.requestId) :
+    ∃ resp, receiveCommand st1 cmd2 = (st1, .rejected resp) ∧
+            (receiveCommand st1 cmd2).1.executedCount = st1.executedCount := by
+  have heff := receiveCommand_accepted_effects st st1 cmd1 req seq tick hacc
+  have hmem : (cmd1.requestId, cmd1.sequence) ∈ st1.dedupKeys :=
+    heff.2.2.2.2.2.2.2.2.2.2.2.2.2.2 hpos
+  have hany : st1.dedupKeys.any (fun p => p.1 == cmd2.requestId) = true :=
+    List.any_eq_true.mpr ⟨(cmd1.requestId, cmd1.sequence), hmem, by simp [hsameReq]⟩
+  exact duplicate_replay_always_rejected st1 cmd2 (Or.inl hany)
 
 /-- Preservation of `dedupKeys` and `lastExecutedSeq` across `observeClock` and
     `restartReceiver`, guaranteeing delayed duplicate suppression across restart. -/

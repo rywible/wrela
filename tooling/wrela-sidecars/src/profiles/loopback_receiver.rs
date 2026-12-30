@@ -13,20 +13,21 @@ use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use wrela_admit::json::{JsonValue, parse_json};
-use wrela_admit::sha256::Digest;
+use wrela_admit::sha256::{Digest, Hasher, ct_eq_digest};
 use wrela_serve_core::profiles::expiring::{
     BindingDecision, BindingPolicy, ClockSample, CommandDecision, DEFAULT_DEDUP_RING_CAPACITY,
-    DiscontinuityKind, EnforcementCheck, EpochEvidence, ExpiringCommand, ExpiringCommandGuard,
-    OpenAssumption, ReceiverEnforcementCaps, RejectReason, SafeResponse,
+    DEFAULT_MAX_SKEW_TICKS, DiscontinuityKind, EnforcementCheck, EpochEvidence, ExpiringCommand,
+    ExpiringCommandGuard, OpenAssumption, ReceiverEnforcementCaps, RejectReason, SafeResponse,
 };
 use wrela_serve_core::{
-    CapabilityManifest, atomic_write_private, parse_loopback_addr, reject_symlink_or_non_regular,
+    CapabilityManifest, ExclusiveFileLock, atomic_write_private, parse_loopback_addr,
+    reject_symlink_or_non_regular,
 };
 
 /// Explicit scope notice emitted in every binding report, call log, and metrics summary.
@@ -39,9 +40,58 @@ pub const LOOPBACK_WIRE_MAGIC: [u8; 4] = *b"WEX1";
 pub const MAX_WIRE_FRAME_BYTES: usize = 64 * 1024;
 /// Persisted state format tag for authoritative receiver state across restarts.
 pub const RECEIVER_STATE_FORMAT: &str = "wrela.sidecars.expiring_receiver.state.v1";
+/// Domain separation tag for persisted receiver state SHA-256 integrity digest.
+pub const RECEIVER_STATE_DIGEST_DOMAIN: &str = "wrela.sidecars.expiring_receiver.state.digest.v1";
+/// Upper bound on concurrent in-flight loopback TCP connection handlers.
+pub const MAX_CONCURRENT_LOOPBACK_CONNS: usize = 16;
 
 const SOCKET_IO_TIMEOUT: Duration = Duration::from_secs(3);
+const FRAME_READ_DEADLINE: Duration = Duration::from_secs(2);
+const FRAME_READ_SLICE: Duration = Duration::from_millis(100);
 const ACCEPT_POLL_SLICE: Duration = Duration::from_millis(10);
+
+const STATE_FILE_KEYS: &[&str] = &[
+    "schema_version",
+    "format",
+    "timing_claim_scope",
+    "physical_hardware_timing_claimed",
+    "next_call_index",
+    "guard",
+    "state_sha256",
+];
+const GUARD_STATE_KEYS: &[&str] = &[
+    "owner_id",
+    "allowed_capabilities",
+    "clock_origin_id",
+    "epoch",
+    "last_authorized_epoch",
+    "max_observed_epoch",
+    "last_tick",
+    "stall_count",
+    "max_stall_ticks",
+    "max_skew_ticks",
+    "authority_valid",
+    "discontinuity",
+    "last_executed_seq",
+    "dedup_ring",
+    "dedup_capacity",
+    "executed_count",
+];
+const WIRE_REQUEST_KEYS: &[&str] = &["schema_version", "enqueue_valid_hint", "command"];
+const COMMAND_WIRE_KEYS: &[&str] = &[
+    "owner_id",
+    "epoch",
+    "request_id",
+    "sequence",
+    "capability",
+    "clock_origin_id",
+    "issued_tick",
+    "deadline_tick",
+    "inclusive",
+    "max_skew_ticks",
+    "payload_digest",
+    "compensation_code",
+];
 
 /// Startup binding error when a target receiver lacks required enforcement checks
 /// under `BindingPolicy::StrictRefuseGaps` or fails loopback/persistence checks.
@@ -81,6 +131,7 @@ pub struct LoopbackReceiverConfig {
     pub allowed_capabilities: BTreeSet<String>,
     pub initial_clock: ClockSample,
     pub max_stall_ticks: u64,
+    pub max_skew_ticks: u64,
     pub dedup_capacity: usize,
     pub enforcement_caps: ReceiverEnforcementCaps,
     pub binding_policy: BindingPolicy,
@@ -99,6 +150,7 @@ impl LoopbackReceiverConfig {
             allowed_capabilities: allowed_capabilities.into_iter().collect(),
             initial_clock,
             max_stall_ticks: 1,
+            max_skew_ticks: DEFAULT_MAX_SKEW_TICKS,
             dedup_capacity: DEFAULT_DEDUP_RING_CAPACITY,
             enforcement_caps: ReceiverEnforcementCaps::full(),
             binding_policy: BindingPolicy::StrictRefuseGaps,
@@ -193,8 +245,47 @@ struct SharedReceiverState {
     drop_next_ack: bool,
 }
 
+fn state_body_json(next_call_index: u64, guard: &ExpiringCommandGuard) -> JsonValue {
+    JsonValue::object(vec![
+        ("schema_version", JsonValue::Uint(1)),
+        ("format", JsonValue::from(RECEIVER_STATE_FORMAT)),
+        (
+            "timing_claim_scope",
+            JsonValue::from(LOOPBACK_PROTOCOL_SCOPE_NOTICE),
+        ),
+        ("physical_hardware_timing_claimed", JsonValue::Bool(false)),
+        ("next_call_index", JsonValue::Uint(next_call_index)),
+        ("guard", guard_to_json(guard)),
+    ])
+}
+
+fn compute_state_sha256(body: &JsonValue) -> Digest {
+    let mut h = Hasher::new();
+    h.update_domain(RECEIVER_STATE_DIGEST_DOMAIN);
+    h.update(body.to_canonical_string().as_bytes());
+    h.finalize()
+}
+
+fn check_allowed_keys(v: &JsonValue, allowed: &[&str], label: &str) -> Result<(), String> {
+    let entries = v
+        .as_object()
+        .ok_or_else(|| format!("{label} must be a JSON object"))?;
+    let mut seen = BTreeSet::new();
+    for (k, _) in entries {
+        if !allowed.contains(&k.as_str()) {
+            return Err(format!("unknown key '{k}' in {label}"));
+        }
+        if !seen.insert(k.as_str()) {
+            return Err(format!("duplicate key '{k}' in {label}"));
+        }
+    }
+    Ok(())
+}
+
 impl SharedReceiverState {
     fn persist(&self) -> Result<(), String> {
+        let body = state_body_json(self.next_call_index, &self.guard);
+        let digest = compute_state_sha256(&body);
         let doc = JsonValue::object(vec![
             ("schema_version", JsonValue::Uint(1)),
             ("format", JsonValue::from(RECEIVER_STATE_FORMAT)),
@@ -205,6 +296,7 @@ impl SharedReceiverState {
             ("physical_hardware_timing_claimed", JsonValue::Bool(false)),
             ("next_call_index", JsonValue::Uint(self.next_call_index)),
             ("guard", guard_to_json(&self.guard)),
+            ("state_sha256", JsonValue::Str(digest.to_hex())),
         ]);
         atomic_write_private(&self.state_file, doc.to_canonical_string().as_bytes())
     }
@@ -218,12 +310,14 @@ pub struct LoopbackExpiringReceiver {
     shared: Arc<Mutex<SharedReceiverState>>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    _state_lock: ExclusiveFileLock,
 }
 
 impl LoopbackExpiringReceiver {
     /// Starts a live TCP loopback receiver bound strictly to `127.0.0.1:0`.
-    /// Loads existing persisted authoritative state from `cfg.state_file` if present
-    /// and resumes cleanly via `guard.resume_after_restart(&cfg.initial_clock)`.
+    /// Acquires `ExclusiveFileLock` on `cfg.state_file`, loads and integrity-verifies
+    /// existing persisted authoritative state if present, and resumes cleanly via
+    /// `guard.resume_after_restart(&cfg.initial_clock)`.
     pub fn start(cfg: LoopbackReceiverConfig) -> Result<Self, ReceiverBindingError> {
         let binding_decision = cfg.enforcement_caps.evaluate_binding(cfg.binding_policy);
         let open_assumptions = match &binding_decision {
@@ -237,6 +331,9 @@ impl LoopbackExpiringReceiver {
             }
         };
 
+        let state_lock = ExclusiveFileLock::acquire(&cfg.state_file, "expiring receiver state")
+            .map_err(ReceiverBindingError::Io)?;
+
         let exists = reject_symlink_or_non_regular(&cfg.state_file, "expiring receiver state")
             .map_err(ReceiverBindingError::InvalidState)?;
         let (guard, next_call_index) = if exists {
@@ -244,6 +341,17 @@ impl LoopbackExpiringReceiver {
                 .map_err(|e| ReceiverBindingError::Io(format!("read persisted state: {e}")))?;
             let doc = parse_json(&text)
                 .map_err(|e| ReceiverBindingError::InvalidState(format!("malformed json: {e}")))?;
+            check_allowed_keys(&doc, STATE_FILE_KEYS, "persisted receiver state")
+                .map_err(ReceiverBindingError::InvalidState)?;
+            if doc
+                .req_u64("schema_version")
+                .map_err(ReceiverBindingError::InvalidState)?
+                != 1
+            {
+                return Err(ReceiverBindingError::InvalidState(
+                    "persisted receiver state schema_version must equal 1".into(),
+                ));
+            }
             if doc
                 .req_str("format")
                 .map_err(ReceiverBindingError::InvalidState)?
@@ -253,11 +361,65 @@ impl LoopbackExpiringReceiver {
                     "unexpected persisted receiver state format".into(),
                 ));
             }
+            if doc
+                .req_str("timing_claim_scope")
+                .map_err(ReceiverBindingError::InvalidState)?
+                != LOOPBACK_PROTOCOL_SCOPE_NOTICE
+            {
+                return Err(ReceiverBindingError::InvalidState(
+                    "unexpected persisted timing_claim_scope".into(),
+                ));
+            }
+            if doc
+                .req_bool("physical_hardware_timing_claimed")
+                .map_err(ReceiverBindingError::InvalidState)?
+            {
+                return Err(ReceiverBindingError::InvalidState(
+                    "physical_hardware_timing_claimed must be false".into(),
+                ));
+            }
+            let next_idx = doc
+                .req_u64("next_call_index")
+                .map_err(ReceiverBindingError::InvalidState)?;
+            if next_idx == 0 {
+                return Err(ReceiverBindingError::InvalidState(
+                    "persisted next_call_index must be >= 1".into(),
+                ));
+            }
+            let stored_digest = Digest::from_hex(
+                doc.req_str("state_sha256")
+                    .map_err(ReceiverBindingError::InvalidState)?,
+            )
+            .map_err(|e| {
+                ReceiverBindingError::InvalidState(format!("invalid state_sha256 hex: {e}"))
+            })?;
+            let raw_body_entries: Vec<(String, JsonValue)> = doc
+                .as_object()
+                .ok_or_else(|| {
+                    ReceiverBindingError::InvalidState("persisted state must be JSON object".into())
+                })?
+                .iter()
+                .filter(|(k, _)| k != "state_sha256")
+                .cloned()
+                .collect();
+            let raw_digest = compute_state_sha256(&JsonValue::Object(raw_body_entries));
+            if !ct_eq_digest(stored_digest, raw_digest) {
+                return Err(ReceiverBindingError::InvalidState(
+                    "persisted state_sha256 digest mismatch".into(),
+                ));
+            }
+
             let mut loaded = guard_from_json(
                 doc.req_object("guard")
                     .map_err(ReceiverBindingError::InvalidState)?,
             )
             .map_err(ReceiverBindingError::InvalidState)?;
+            let canon_digest = compute_state_sha256(&state_body_json(next_idx, &loaded));
+            if !ct_eq_digest(stored_digest, canon_digest) {
+                return Err(ReceiverBindingError::InvalidState(
+                    "persisted state_sha256 canonical guard digest mismatch".into(),
+                ));
+            }
             loaded
                 .validate_invariants()
                 .map_err(ReceiverBindingError::InvalidState)?;
@@ -267,19 +429,34 @@ impl LoopbackExpiringReceiver {
                     loaded.owner_id, cfg.owner_id
                 )));
             }
+            if loaded.allowed_capabilities != cfg.allowed_capabilities {
+                return Err(ReceiverBindingError::InvalidState(
+                    "persisted allowed_capabilities does not match receiver config".into(),
+                ));
+            }
+            if loaded.max_stall_ticks != cfg.max_stall_ticks {
+                return Err(ReceiverBindingError::InvalidState(format!(
+                    "persisted max_stall_ticks ({}) does not match configured ({})",
+                    loaded.max_stall_ticks, cfg.max_stall_ticks
+                )));
+            }
+            if loaded.max_skew_ticks != cfg.max_skew_ticks {
+                return Err(ReceiverBindingError::InvalidState(format!(
+                    "persisted max_skew_ticks ({}) does not match configured ({})",
+                    loaded.max_skew_ticks, cfg.max_skew_ticks
+                )));
+            }
             loaded.resume_after_restart(&cfg.initial_clock);
-            let next_idx = doc
-                .req_u64("next_call_index")
-                .map_err(ReceiverBindingError::InvalidState)?;
             (loaded, next_idx)
         } else {
-            let g = ExpiringCommandGuard::new(
+            let mut g = ExpiringCommandGuard::new(
                 cfg.owner_id,
                 cfg.allowed_capabilities,
                 cfg.initial_clock,
                 cfg.max_stall_ticks,
                 cfg.dedup_capacity,
             );
+            g.max_skew_ticks = cfg.max_skew_ticks;
             g.validate_invariants()
                 .map_err(ReceiverBindingError::InvalidState)?;
             (g, 1)
@@ -320,6 +497,7 @@ impl LoopbackExpiringReceiver {
             shared,
             stop,
             worker: Some(worker),
+            _state_lock: state_lock,
         })
     }
 
@@ -393,7 +571,7 @@ impl LoopbackExpiringReceiver {
     }
 
     fn stop_inner(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.store(true, Ordering::Release);
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
         }
@@ -406,18 +584,62 @@ impl Drop for LoopbackExpiringReceiver {
     }
 }
 
+struct ActiveConnGuard {
+    active: Arc<AtomicUsize>,
+}
+
+impl Drop for ActiveConnGuard {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn reap_finished_handles(handles: &mut Vec<JoinHandle<()>>) {
+    let mut i = 0;
+    while i < handles.len() {
+        if handles[i].is_finished() {
+            let handle = handles.swap_remove(i);
+            let _ = handle.join();
+        } else {
+            i += 1;
+        }
+    }
+}
+
 fn run_receiver_loop(
     listener: TcpListener,
     shared: Arc<Mutex<SharedReceiverState>>,
     stop: Arc<AtomicBool>,
 ) {
-    while !stop.load(Ordering::SeqCst) {
+    let active_conns = Arc::new(AtomicUsize::new(0));
+    let mut conn_handles: Vec<JoinHandle<()>> = Vec::new();
+
+    while !stop.load(Ordering::Acquire) {
+        reap_finished_handles(&mut conn_handles);
         match listener.accept() {
             Ok((mut stream, _peer)) => {
-                let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(SOCKET_IO_TIMEOUT));
-                let _ = stream.set_write_timeout(Some(SOCKET_IO_TIMEOUT));
-                handle_connection(&mut stream, &shared);
+                let prev = active_conns.fetch_add(1, Ordering::AcqRel);
+                if prev >= MAX_CONCURRENT_LOOPBACK_CONNS {
+                    active_conns.fetch_sub(1, Ordering::AcqRel);
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    continue;
+                }
+                let conn_guard = ActiveConnGuard {
+                    active: Arc::clone(&active_conns),
+                };
+                let shared_conn = Arc::clone(&shared);
+                let stop_conn = Arc::clone(&stop);
+                if let Ok(handle) = thread::Builder::new()
+                    .name("wrela-expiring-loopback-conn".into())
+                    .spawn(move || {
+                        let _conn_guard = conn_guard;
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_write_timeout(Some(SOCKET_IO_TIMEOUT));
+                        handle_connection(&mut stream, &shared_conn, &stop_conn);
+                    })
+                {
+                    conn_handles.push(handle);
+                }
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
                 thread::sleep(ACCEPT_POLL_SLICE);
@@ -425,10 +647,20 @@ fn run_receiver_loop(
             Err(_) => break,
         }
     }
+
+    drop(listener);
+    for handle in conn_handles {
+        let _ = handle.join();
+    }
 }
 
-fn handle_connection(stream: &mut TcpStream, shared: &Arc<Mutex<SharedReceiverState>>) {
-    let Ok(payload) = read_wire_frame(stream) else {
+fn handle_connection(
+    stream: &mut TcpStream,
+    shared: &Arc<Mutex<SharedReceiverState>>,
+    stop: &AtomicBool,
+) {
+    let deadline = Instant::now() + FRAME_READ_DEADLINE;
+    let Ok(payload) = read_wire_frame(stream, deadline, Some(stop)) else {
         return;
     };
     let Ok(text) = std::str::from_utf8(&payload) else {
@@ -437,15 +669,26 @@ fn handle_connection(stream: &mut TcpStream, shared: &Arc<Mutex<SharedReceiverSt
     let Ok(req_doc) = parse_json(text) else {
         return;
     };
+    if check_allowed_keys(&req_doc, WIRE_REQUEST_KEYS, "wire request").is_err() {
+        return;
+    }
+    if req_doc.req_u64("schema_version") != Ok(1) {
+        return;
+    }
     let Ok(cmd_obj) = req_doc.req_object("command") else {
         return;
     };
+    if check_allowed_keys(cmd_obj, COMMAND_WIRE_KEYS, "wire command").is_err() {
+        return;
+    }
     let Ok(cmd) = command_from_json(cmd_obj) else {
         return;
     };
-    let enqueue_valid_hint = req_doc
-        .get("enqueue_valid_hint")
-        .and_then(JsonValue::as_bool);
+    let enqueue_valid_hint = match req_doc.get("enqueue_valid_hint") {
+        None | Some(JsonValue::Null) => None,
+        Some(JsonValue::Bool(b)) => Some(*b),
+        Some(_) => return,
+    };
 
     let (resp_json, drop_ack) = {
         let Ok(mut st) = shared.lock() else {
@@ -694,7 +937,7 @@ impl LoopbackCommandAdapter {
             .map_err(|e| format!("set_write_timeout failed: {e}"))?;
         write_wire_frame(&mut stream, req_bytes.as_bytes())?;
 
-        let outcome = match read_wire_frame(&mut stream) {
+        let outcome = match read_wire_frame(&mut stream, Instant::now() + SOCKET_IO_TIMEOUT, None) {
             Ok(resp_bytes) => {
                 let wire_rtt_ns = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
                 let text = std::str::from_utf8(&resp_bytes)
@@ -828,11 +1071,52 @@ fn write_wire_frame(stream: &mut TcpStream, payload: &[u8]) -> Result<(), String
         .map_err(|e| format!("wire frame flush failed: {e}"))
 }
 
-fn read_wire_frame(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
+fn read_exact_with_deadline(
+    stream: &mut TcpStream,
+    buf: &mut [u8],
+    deadline: Instant,
+    stop: Option<&AtomicBool>,
+) -> Result<(), String> {
+    let mut read_so_far = 0usize;
+    while read_so_far < buf.len() {
+        if stop.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Err("wire frame read aborted by receiver shutdown".into());
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err("wire frame total read deadline exceeded".into());
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        let slice = remaining
+            .min(FRAME_READ_SLICE)
+            .max(Duration::from_millis(1));
+        stream
+            .set_read_timeout(Some(slice))
+            .map_err(|e| format!("set_read_timeout failed: {e}"))?;
+        match stream.read(&mut buf[read_so_far..]) {
+            Ok(0) => return Err("unexpected EOF while reading wire frame (lost ACK / EOF)".into()),
+            Ok(n) => read_so_far += n,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(e) => return Err(format!("wire frame read failed: {e}")),
+        }
+    }
+    Ok(())
+}
+
+fn read_wire_frame(
+    stream: &mut TcpStream,
+    deadline: Instant,
+    stop: Option<&AtomicBool>,
+) -> Result<Vec<u8>, String> {
     let mut header = [0u8; 8];
-    stream
-        .read_exact(&mut header)
-        .map_err(|e| format!("wire frame header read failed (lost ACK / EOF): {e}"))?;
+    read_exact_with_deadline(stream, &mut header, deadline, stop)?;
     if header[..4] != LOOPBACK_WIRE_MAGIC {
         return Err("invalid loopback wire frame magic".into());
     }
@@ -843,9 +1127,7 @@ fn read_wire_frame(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
         ));
     }
     let mut buf = vec![0u8; len];
-    stream
-        .read_exact(&mut buf)
-        .map_err(|e| format!("wire frame payload read failed: {e}"))?;
+    read_exact_with_deadline(stream, &mut buf, deadline, stop)?;
     Ok(buf)
 }
 
@@ -918,17 +1200,32 @@ fn discontinuity_to_json(d: &DiscontinuityKind) -> JsonValue {
 
 fn discontinuity_from_json(v: &JsonValue) -> Result<DiscontinuityKind, String> {
     match v.req_str("kind")? {
-        "none" => Ok(DiscontinuityKind::None),
-        "stalled_clock" => Ok(DiscontinuityKind::StalledClock),
-        "regressed_clock" => Ok(DiscontinuityKind::RegressedClock),
-        "epoch_jumped" => Ok(DiscontinuityKind::EpochJumped(
-            v.req_u64("old_epoch")?,
-            v.req_u64("new_epoch")?,
-        )),
-        "unrelated_origin" => Ok(DiscontinuityKind::UnrelatedOrigin(
-            v.req_str("expected")?.into(),
-            v.req_str("observed")?.into(),
-        )),
+        "none" => {
+            check_allowed_keys(v, &["kind"], "discontinuity")?;
+            Ok(DiscontinuityKind::None)
+        }
+        "stalled_clock" => {
+            check_allowed_keys(v, &["kind"], "discontinuity")?;
+            Ok(DiscontinuityKind::StalledClock)
+        }
+        "regressed_clock" => {
+            check_allowed_keys(v, &["kind"], "discontinuity")?;
+            Ok(DiscontinuityKind::RegressedClock)
+        }
+        "epoch_jumped" => {
+            check_allowed_keys(v, &["kind", "old_epoch", "new_epoch"], "discontinuity")?;
+            Ok(DiscontinuityKind::EpochJumped(
+                v.req_u64("old_epoch")?,
+                v.req_u64("new_epoch")?,
+            ))
+        }
+        "unrelated_origin" => {
+            check_allowed_keys(v, &["kind", "expected", "observed"], "discontinuity")?;
+            Ok(DiscontinuityKind::UnrelatedOrigin(
+                v.req_str("expected")?.into(),
+                v.req_str("observed")?.into(),
+            ))
+        }
         other => Err(format!("unknown discontinuity kind '{other}'")),
     }
 }
@@ -1056,6 +1353,7 @@ fn guard_to_json(g: &ExpiringCommandGuard) -> JsonValue {
         ("last_tick", JsonValue::Uint(g.last_tick)),
         ("stall_count", JsonValue::Uint(g.stall_count)),
         ("max_stall_ticks", JsonValue::Uint(g.max_stall_ticks)),
+        ("max_skew_ticks", JsonValue::Uint(g.max_skew_ticks)),
         ("authority_valid", JsonValue::Bool(g.authority_valid)),
         ("discontinuity", discontinuity_to_json(&g.discontinuity)),
         ("last_executed_seq", JsonValue::Uint(g.last_executed_seq)),
@@ -1066,6 +1364,7 @@ fn guard_to_json(g: &ExpiringCommandGuard) -> JsonValue {
 }
 
 fn guard_from_json(v: &JsonValue) -> Result<ExpiringCommandGuard, String> {
+    check_allowed_keys(v, GUARD_STATE_KEYS, "persisted guard")?;
     let mut caps = BTreeSet::new();
     for item in v.req_array("allowed_capabilities")? {
         caps.insert(
@@ -1097,6 +1396,7 @@ fn guard_from_json(v: &JsonValue) -> Result<ExpiringCommandGuard, String> {
         last_tick: v.req_u64("last_tick")?,
         stall_count: v.req_u64("stall_count")?,
         max_stall_ticks: v.req_u64("max_stall_ticks")?,
+        max_skew_ticks: v.req_u64("max_skew_ticks")?,
         authority_valid: v.req_bool("authority_valid")?,
         discontinuity: discontinuity_from_json(v.req_object("discontinuity")?)?,
         last_executed_seq: v.req_u64("last_executed_seq")?,

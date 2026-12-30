@@ -299,6 +299,82 @@ fn clock_discontinuities_latch_across_ticks_and_restart_until_fresh_epoch_eviden
     g_rb.observe_clock(&base_clock(101)); // rollback epoch 2 -> 1!
     assert_eq!(g_rb.discontinuity, DiscontinuityKind::RegressedClock);
     assert!(!g_rb.authority_valid);
+    // Witness for new_epoch == max_observed_epoch (2) MUST fail after rollback inside jumped epoch!
+    let ep2_ev = EpochEvidence {
+        clock_origin_id: "rx-mono-clock-a".into(),
+        new_epoch: 2,
+        initial_tick: 10,
+        quorum_attested: true,
+        monotone_proof: true,
+        drain_completed: true,
+    };
+    assert!(g_rb.revalidate_epoch(&ep2_ev).is_err());
+
+    // 3. Faults inside an unvalidated jumped epoch (regression, stall, unrelated origin)
+    //    MUST reject new_epoch == max_observed_epoch (2) and accept ONLY new_epoch > 2!
+    let jump_sample = ClockSample {
+        clock_origin_id: "rx-mono-clock-a".into(),
+        epoch: 2,
+        tick: 10,
+    };
+    let ep3_ev = EpochEvidence {
+        new_epoch: 3,
+        ..ep2_ev.clone()
+    };
+
+    // 3a. Pure epoch jump (no fault) still allows witnessing epoch 2.
+    let mut g_pure_jump = base_guard(100, 1, 16);
+    g_pure_jump.observe_clock(&jump_sample);
+    assert_eq!(
+        g_pure_jump.discontinuity,
+        DiscontinuityKind::EpochJumped(1, 2)
+    );
+    assert!(g_pure_jump.revalidate_epoch(&ep2_ev).is_ok());
+
+    // 3b. Regression inside jumped epoch 2 rejects epoch 2 witness, accepts epoch 3.
+    let mut g_reg_jump = base_guard(100, 1, 16);
+    g_reg_jump.observe_clock(&jump_sample);
+    g_reg_jump.observe_clock(&ClockSample {
+        clock_origin_id: "rx-mono-clock-a".into(),
+        epoch: 2,
+        tick: 9,
+    });
+    assert_eq!(g_reg_jump.discontinuity, DiscontinuityKind::RegressedClock);
+    assert!(g_reg_jump.revalidate_epoch(&ep2_ev).is_err());
+    assert!(g_reg_jump.revalidate_epoch(&ep3_ev).is_ok());
+
+    // 3c. Stall inside jumped epoch 2 rejects epoch 2 witness, accepts epoch 3.
+    let mut g_stall_jump = base_guard(100, 1, 16);
+    g_stall_jump.observe_clock(&jump_sample);
+    g_stall_jump.observe_clock(&jump_sample);
+    g_stall_jump.observe_clock(&jump_sample);
+    assert_eq!(g_stall_jump.discontinuity, DiscontinuityKind::StalledClock);
+    assert!(g_stall_jump.revalidate_epoch(&ep2_ev).is_err());
+    assert!(g_stall_jump.revalidate_epoch(&ep3_ev).is_ok());
+
+    // 3d. Unrelated origin inside jumped epoch 2 rejects epoch 2 witness, accepts epoch 3.
+    let mut g_orig_jump = base_guard(100, 1, 16);
+    g_orig_jump.observe_clock(&jump_sample);
+    g_orig_jump.observe_clock(&ClockSample {
+        clock_origin_id: "foreign-origin".into(),
+        epoch: 2,
+        tick: 11,
+    });
+    assert!(matches!(
+        g_orig_jump.discontinuity,
+        DiscontinuityKind::UnrelatedOrigin(..)
+    ));
+    assert!(g_orig_jump.revalidate_epoch(&ep2_ev).is_err());
+    assert!(g_orig_jump.revalidate_epoch(&ep3_ev).is_ok());
+
+    // 4. u64::MAX stall saturation parity with Lean Nat: once stall_count == max_stall_ticks == u64::MAX,
+    //    one more identical tick MUST latch StalledClock!
+    let mut g_sat = base_guard(100, u64::MAX, 16);
+    g_sat.stall_count = u64::MAX;
+    g_sat.observe_clock(&base_clock(100));
+    assert!(!g_sat.authority_valid);
+    assert_eq!(g_sat.discontinuity, DiscontinuityKind::StalledClock);
+    assert!(g_sat.validate_invariants().is_ok());
 }
 
 #[test]
@@ -375,6 +451,37 @@ fn unrelated_origin_skew_bounds_owner_cap_and_dedup_ring_wraparound() {
     );
 
     // Exact skew boundary (105 - 100 == 5) accepted; 106 - 100 == 6 > 5 rejected!
+    // Receiver max_skew_ticks defaults to 16; widening cmd.max_skew_ticks above 16 (including u64::MAX)
+    // MUST be rejected with SkewExceeded even when issued_tick <= last_tick!
+    assert_eq!(g.max_skew_ticks, 16);
+    let skew_widened = ExpiringCommand {
+        issued_tick: 100,
+        deadline_tick: 120,
+        max_skew_ticks: u64::MAX,
+        ..base_cmd(139, 1, 120, true)
+    };
+    assert_eq!(
+        g.validate_and_accept(&skew_widened),
+        CommandDecision::Rejected(SafeResponse::RejectStale(
+            139,
+            1,
+            RejectReason::SkewExceeded
+        ))
+    );
+    let skew_widened_17 = ExpiringCommand {
+        issued_tick: 100,
+        deadline_tick: 120,
+        max_skew_ticks: 17,
+        ..base_cmd(140, 1, 120, true)
+    };
+    assert_eq!(
+        g.validate_and_accept(&skew_widened_17),
+        CommandDecision::Rejected(SafeResponse::RejectStale(
+            140,
+            1,
+            RejectReason::SkewExceeded
+        ))
+    );
     let skew_bad = ExpiringCommand {
         issued_tick: 106,
         deadline_tick: 120,
@@ -402,6 +509,32 @@ fn unrelated_origin_skew_bounds_owner_cap_and_dedup_ring_wraparound() {
             RejectReason::DuplicateCommand
         ))
     );
+
+    // Bumped-sequence retry matching request_id in dedup ring MUST reject with DuplicateCommand,
+    // while a distinct request_id at/below last_executed_seq rejects with StaleSequence!
+    let mut g_bump = base_guard(100, 1, 16);
+    assert!(
+        g_bump
+            .validate_and_accept(&base_cmd(1005, 5, 120, true))
+            .is_accepted()
+    );
+    assert_eq!(
+        g_bump.validate_and_accept(&base_cmd(1005, 6, 120, true)),
+        CommandDecision::Rejected(SafeResponse::RejectStale(
+            1005,
+            6,
+            RejectReason::DuplicateCommand
+        ))
+    );
+    assert_eq!(
+        g_bump.validate_and_accept(&base_cmd(9999, 5, 120, true)),
+        CommandDecision::Rejected(SafeResponse::RejectStale(
+            9999,
+            5,
+            RejectReason::StaleSequence
+        ))
+    );
+    assert_eq!(g_bump.executed_count, 1);
 
     // Fill & wrap dedup ring (cap=2) with seq 2 and seq 3; replaying evicted seq 1 is STILL blocked!
     assert!(
@@ -491,6 +624,41 @@ fn persisted_guard_invariant_validator_rejects_tampered_state() {
     bad_epoch.epoch = 3;
     bad_epoch.max_observed_epoch = 2;
     assert!(bad_epoch.validate_invariants().is_err());
+
+    // authority_valid=true with stall_count > max_stall_ticks MUST fail!
+    let mut bad_stall = g.clone();
+    bad_stall.stall_count = 2;
+    bad_stall.max_stall_ticks = 1;
+    bad_stall.authority_valid = true;
+    assert!(bad_stall.validate_invariants().is_err());
+
+    // dedup_ring entry with seq == 0 or seq > last_executed_seq MUST fail!
+    let mut bad_zero_seq = g.clone();
+    bad_zero_seq.executed_count = 1;
+    bad_zero_seq.last_executed_seq = 5;
+    bad_zero_seq.dedup_ring.push_back((1001, 0));
+    assert!(bad_zero_seq.validate_invariants().is_err());
+
+    let mut bad_hi_seq = g.clone();
+    bad_hi_seq.executed_count = 1;
+    bad_hi_seq.last_executed_seq = 5;
+    bad_hi_seq.dedup_ring.push_back((1001, 6));
+    assert!(bad_hi_seq.validate_invariants().is_err());
+
+    // executed_count < dedup_ring.len() MUST fail!
+    let mut bad_count = g.clone();
+    bad_count.executed_count = 0;
+    bad_count.last_executed_seq = 5;
+    bad_count.dedup_ring.push_back((1001, 5));
+    assert!(bad_count.validate_invariants().is_err());
+
+    // Duplicate request_id inside dedup_ring MUST fail!
+    let mut bad_dup_id = g.clone();
+    bad_dup_id.executed_count = 2;
+    bad_dup_id.last_executed_seq = 6;
+    bad_dup_id.dedup_ring.push_back((1001, 5));
+    bad_dup_id.dedup_ring.push_back((1001, 6));
+    assert!(bad_dup_id.validate_invariants().is_err());
 
     g.observe_clock(&ClockSample {
         clock_origin_id: "foreign".into(),

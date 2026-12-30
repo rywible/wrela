@@ -99,6 +99,38 @@ def freshEpoch2Witness : EpochWitness :=
 def staleEpoch1Witness : EpochWitness :=
   { freshEpoch2Witness with newEpoch := 1 }
 
+def freshEpoch3Witness : EpochWitness :=
+  { freshEpoch2Witness with newEpoch := 3 }
+
+def cmdWidenedSkew : ExpiringCommand :=
+  { cmdInclusiveAt100 with
+      requestId    := 1006
+      sequence     := 6
+      issuedTick   := 100
+      deadline     := 120
+      maxSkewTicks := 17 }
+
+def cmdBumpedSeqRetry : ExpiringCommand :=
+  { cmdInclusiveAt100 with
+      requestId  := 1005
+      sequence   := 6
+      issuedTick := 100
+      deadline   := 120 }
+
+def cmdLostAckReplay : ExpiringCommand :=
+  { cmdInclusiveAt100 with
+      requestId  := 1005
+      sequence   := 5
+      issuedTick := 100
+      deadline   := 120 }
+
+def cmdFreshReqStaleSeq : ExpiringCommand :=
+  { cmdInclusiveAt100 with
+      requestId  := 9999
+      sequence   := 5
+      issuedTick := 100
+      deadline   := 120 }
+
 /-! ============================================================================
     2. Positive & Negative Counterexample Theorems
     ============================================================================ -/
@@ -164,18 +196,60 @@ theorem ci_scenario3_stalled_and_regressed_clock_discontinuity_and_epoch_witness
     (receiveCommand stRec cmdEp2).2 = .accepted 2001 1 10 := by
   decide
 
+/-- Scenario 3c: A clock fault (regression, stall, or unrelated origin) occurring
+    inside an unvalidated jumped epoch (`maxObservedEpoch = 2`, `lastAuthorizedEpoch = 1`)
+    MUST reject a witness for `newEpoch == maxObservedEpoch` (`2`) and accept ONLY a
+    strictly newer epoch (`3 > 2`). -/
+theorem ci_scenario3c_fault_in_jumped_epoch_rejects_same_epoch_witness :
+    let stJump := observeClock baseReceiver { clockOrigin := 42, epoch := 2, tick := 10 }
+    let stRegInJump := observeClock stJump { clockOrigin := 42, epoch := 2, tick := 9 }
+    let stStall1InJump := observeClock stJump { clockOrigin := 42, epoch := 2, tick := 10 }
+    let stStall2InJump := observeClock stStall1InJump { clockOrigin := 42, epoch := 2, tick := 10 }
+    let stOrigInJump := observeClock stJump { clockOrigin := 999, epoch := 2, tick := 10 }
+    stJump.discontinuity = .epochJumped 1 2 ∧
+    (revalidateWithEpochWitness stJump freshEpoch2Witness).isSome = true ∧
+    stRegInJump.discontinuity = .regressedClock ∧
+    revalidateWithEpochWitness stRegInJump freshEpoch2Witness = none ∧
+    (revalidateWithEpochWitness stRegInJump freshEpoch3Witness).isSome = true ∧
+    stStall2InJump.discontinuity = .stalledClock ∧
+    revalidateWithEpochWitness stStall2InJump freshEpoch2Witness = none ∧
+    (revalidateWithEpochWitness stStall2InJump freshEpoch3Witness).isSome = true ∧
+    stOrigInJump.discontinuity = .unrelatedOrigin 42 999 ∧
+    revalidateWithEpochWitness stOrigInJump freshEpoch2Witness = none ∧
+    (revalidateWithEpochWitness stOrigInJump freshEpoch3Witness).isSome = true := by
+  decide
+
 /-- Scenario 4: Unrelated clock origin rejected (both on command and on clock sample),
-    and excessive sender-ahead skew rejected! -/
+    and both excessive sender-ahead skew AND widening `cmd.maxSkewTicks` past
+    receiver policy (`16`) are rejected with `.skewExceeded`! -/
 theorem ci_scenario4_unrelated_origin_and_skew_rejected :
     let (_, decOrig) := receiveCommand baseReceiver cmdUnrelatedOrigin
     let stBadClock := observeClock baseReceiver { clockOrigin := 999, epoch := 1, tick := 101 }
     let (_, decBadClock) := receiveCommand stBadClock cmdInclusiveAt100
     let (_, decSkew) := receiveCommand baseReceiver cmdExcessiveSkew
+    let (stWide, decWide) := receiveCommand baseReceiver cmdWidenedSkew
     decOrig = .rejected (.rejectStale 1004 4 .unrelatedClockOrigin) ∧
     stBadClock.authorityValid = false ∧
     stBadClock.discontinuity = .unrelatedOrigin 42 999 ∧
     decBadClock = .rejected (.holdUntilFreshEpoch 1001 (.unrelatedOrigin 42 999)) ∧
-    decSkew = .rejected (.rejectStale 1005 5 .skewExceeded) := by
+    decSkew = .rejected (.rejectStale 1005 5 .skewExceeded) ∧
+    decWide = .rejected (.rejectStale 1006 6 .skewExceeded) ∧
+    stWide.executedCount = 0 := by
+  decide
+
+/-- Scenario 5b: Bumped-sequence retry `(1005, 5)` -> `(1005, 6)` rejects with
+    `.duplicateCommand` (`executedCount == 1`), while fresh requestId with stale
+    sequence `(9999, 5)` rejects with `.staleSequence` (`executedCount == 1`)! -/
+theorem ci_scenario5b_bumped_sequence_duplicate_vs_stale_sequence :
+    let (st1, dec1) := receiveCommand baseReceiver cmdLostAckReplay
+    let (stBumped, decBumped) := receiveCommand st1 cmdBumpedSeqRetry
+    let (stStale, decStale) := receiveCommand st1 cmdFreshReqStaleSeq
+    dec1 = .accepted 1005 5 100 ∧
+    st1.executedCount = 1 ∧
+    decBumped = .rejected (.rejectStale 1005 6 .duplicateCommand) ∧
+    stBumped.executedCount = 1 ∧
+    decStale = .rejected (.rejectStale 9999 5 .staleSequence) ∧
+    stStale.executedCount = 1 := by
   decide
 
 /-- Scenario 5 & 6: Lost ACK + delayed duplicate replay (immediate & post-restart)
@@ -234,8 +308,8 @@ def toDurableClockState (st : ReceiverState) : DurableClockState :=
     accepted by `revalidateWithEpochWitness` yields an epoch revalidation accepted
     by `ClockMonitor.clockRevalidateEpoch` when the receiver already jumped to `w.newEpoch`. -/
 theorem receiver_init_toDurableClockState_wellFormed
-    (owner cap orig ep tick maxStall lim : Nat) (hpos : 0 < ep) :
-    (toDurableClockState (ReceiverState.init owner cap orig ep tick maxStall lim)).WellFormed := by
+    (owner cap orig ep tick maxStall lim maxSkew : Nat) (hpos : 0 < ep) :
+    (toDurableClockState (ReceiverState.init owner cap orig ep tick maxStall lim maxSkew)).WellFormed := by
   unfold toDurableClockState ReceiverState.init DurableClockState.WellFormed
   simp [hpos]
 
@@ -257,6 +331,10 @@ theorem receiver_epoch_jump_revalidate_matches_clockMonitor
     horig hgt hfloor
   have hrevS := revalidateWithEpochWitness_sound stJumped stRec w hrev
   unfold revalidateWithEpochWitness at hrev
+  dsimp only at hrev
+  have hdiscEq : stJumped.discontinuity = .epochJumped st.epoch w.newEpoch := by
+    rw [hjump]; exact hj.2.2.2
+  simp only [hdiscEq] at hrev
   split at hrev
   · rename_i hcond
     simp only [Option.some.injEq] at hrev
@@ -302,8 +380,11 @@ theorem receiver_epoch_jump_revalidate_matches_clockMonitor
 #print axioms WrelaTargets.Domains.InteractionExpiring.discontinuity_forbids_commands_until_epoch_witness
 #print axioms WrelaTargets.Domains.InteractionExpiring.revalidateWithEpochWitness_sound
 #print axioms WrelaTargets.Domains.InteractionExpiring.revalidateWithEpochWitness_rejects_non_monotone
+#print axioms WrelaTargets.Domains.InteractionExpiring.revalidateWithEpochWitness_rejects_same_epoch_after_fault
+#print axioms WrelaTargets.Domains.InteractionExpiring.skew_policy_widening_or_excess_rejected
 #print axioms WrelaTargets.Domains.InteractionExpiring.unrelated_clock_origin_rejected
 #print axioms WrelaTargets.Domains.InteractionExpiring.duplicate_replay_always_rejected
+#print axioms WrelaTargets.Domains.InteractionExpiring.bumped_sequence_duplicate_request_rejected
 #print axioms WrelaTargets.Domains.InteractionExpiring.observeClock_preserves_dedup_and_seq
 #print axioms WrelaTargets.Domains.InteractionExpiring.restartReceiver_preserves_dedup_and_seq
 #print axioms WrelaTargets.Domains.InteractionExpiring.delayed_duplicate_after_restart_suppressed
@@ -313,8 +394,10 @@ theorem receiver_epoch_jump_revalidate_matches_clockMonitor
 #print axioms WrelaCI.AuInteractionExpiringTests.ci_scenario1_exact_deadline_boundary
 #print axioms WrelaCI.AuInteractionExpiringTests.ci_scenario2_valid_at_enqueue_expired_at_receipt
 #print axioms WrelaCI.AuInteractionExpiringTests.ci_scenario3_stalled_and_regressed_clock_discontinuity_and_epoch_witness
+#print axioms WrelaCI.AuInteractionExpiringTests.ci_scenario3c_fault_in_jumped_epoch_rejects_same_epoch_witness
 #print axioms WrelaCI.AuInteractionExpiringTests.ci_scenario4_unrelated_origin_and_skew_rejected
 #print axioms WrelaCI.AuInteractionExpiringTests.ci_scenario5_6_lost_ack_duplicate_and_restart_suppression
+#print axioms WrelaCI.AuInteractionExpiringTests.ci_scenario5b_bumped_sequence_duplicate_vs_stale_sequence
 #print axioms WrelaCI.AuInteractionExpiringTests.ci_scenario7_limited_device_capability_binding
 #print axioms WrelaCI.AuInteractionExpiringTests.receiver_init_toDurableClockState_wellFormed
 #print axioms WrelaCI.AuInteractionExpiringTests.receiver_epoch_jump_revalidate_matches_clockMonitor
