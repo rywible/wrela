@@ -14,6 +14,7 @@ pub mod lineage;
 pub mod mining;
 pub mod policy;
 pub mod procgen;
+pub mod ranking;
 pub mod scratch;
 pub mod search;
 pub mod zstd_codec;

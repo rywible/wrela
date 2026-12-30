@@ -1,0 +1,377 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-O2",
+  "gate": null,
+  "track": "O",
+  "owner": "search_ranking_owner",
+  "status": "passed",
+  "base_sha": "7b20263b03fdbbbbf64f760c8c8cf2b2b3fb446b285abeed3837f333b583d6d2",
+  "candidate_sha": "c1d614368d48e4cd67cba5ead27c4cb11009bd06df947794965565bd05de6210",
+  "branch": "t3/au-o2-compatibility-aware-eligibility",
+  "timestamp_utc": "2026-12-30T04:15:00Z",
+  "depends_on": [
+    "AU-O1",
+    "AU-E2"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    "tooling/wrela-policy/src/lib.rs",
+    "tooling/wrela-policy/src/ranking/mod.rs",
+    "tooling/wrela-policy/src/ranking/eligibility.rs",
+    "tooling/wrela-policy/src/ranking/niche.rs",
+    "tooling/wrela-policy/src/ranking/stats.rs",
+    "tooling/wrela-policy/src/ranking/ranker.rs",
+    "tooling/wrela-policy/tests/ranking_o2_tests.rs",
+    "docs/unification/vectors/ranking_o2_vectors.json",
+    ".audit/architectural-unification/au-o2.json"
+  ],
+  "public_interfaces": [
+    {
+      "name": "wrela_policy::ranking",
+      "path": "tooling/wrela-policy/src/ranking/mod.rs",
+      "sha256": "852a8fe691b24718547552f924a6745358d10a6b873a382ceb6ceee7c28a77eb"
+    },
+    {
+      "name": "wrela_policy::ranking::eligibility",
+      "path": "tooling/wrela-policy/src/ranking/eligibility.rs",
+      "sha256": "ba2432a9657485445c8e611df939bb45543d25c2de56add8de900f3944b56072"
+    },
+    {
+      "name": "wrela_policy::ranking::niche",
+      "path": "tooling/wrela-policy/src/ranking/niche.rs",
+      "sha256": "09994b6dc9ad598c0dc3448a682f9eeecbf5931dc8fd0d99b0a09309a2c0ed00"
+    },
+    {
+      "name": "wrela_policy::ranking::stats",
+      "path": "tooling/wrela-policy/src/ranking/stats.rs",
+      "sha256": "31ef9ff86d21206118e5f52e0d123f8d4ddf13077bee307d38e1f6f485e3a717"
+    },
+    {
+      "name": "wrela_policy::ranking::ranker",
+      "path": "tooling/wrela-policy/src/ranking/ranker.rs",
+      "sha256": "c1f50357109d1495d5457cf438ab565885b010e3a8d0d5029af59c2dd4417cf7"
+    },
+    {
+      "name": "ranking_o2_vectors",
+      "path": "docs/unification/vectors/ranking_o2_vectors.json",
+      "sha256": "1f9ef27f80bc7b120be496c0950eb545951d7f641c7c505188d16772ba598cf2"
+    }
+  ],
+  "vector_digests": {
+    "ranking_o2_vectors_file_sha256": "1f9ef27f80bc7b120be496c0950eb545951d7f641c7c505188d16772ba598cf2",
+    "ranking_o2_tests_file_sha256": "83b522bc5ee714c258f04fc3893bedc37d7d8db24b34e4289bcd7173fa95e8a0",
+    "policy_latency_v1_digest": "1a90e115f1e77b505535b24766756b7901b1a4527082de74291fdf538cdaa7ad",
+    "policy_memory_v2_digest": "d3ce00f7e10832cf78d5b0b2409def52de51b359b63d01b0a43e1e495e296016",
+    "statistical_protocol_v1_digest": "6b9f35a361188823991f8c43eda166effe2108c8b5d17b3bbbd990803f7c8efb"
+  },
+  "positive_fixtures": [
+    {
+      "id": "test_01_retain_modular_and_fused_select_different_winners_under_two_policies",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "both Modular and Fused verified candidates retained in distinct MAP-Elites cells and proved Pareto frontier; latency policy selects Fused, proved memory & energy policies select Modular; advisory_ranking_only authority with activation_authorized=false and cas_mutated=false",
+      "observed": "PASS (0.006s)",
+      "passed": true
+    },
+    {
+      "id": "test_02_reject_faster_incompatible_candidate_and_isolate_cross_cost_models",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "numerically faster incompatible Wasm candidate and forged cost-model candidate rejected on RV64 host; cross-cost-model Pareto comparisons fail closed with IncompatibleComparison while partition-scoped ranking succeeds",
+      "observed": "PASS (0.005s)",
+      "passed": true
+    },
+    {
+      "id": "test_03_reject_incomplete_plan_closure_missing_plan_soundness_and_unsatisfied_premise",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "non-serial SplitJoin plans missing PlanSoundness, missing premise, or missing component realization rejected via Tier 0A validate_admission_root as IncompletePlanClosure; complete parallel plan accepted",
+      "observed": "PASS (0.005s)",
+      "passed": true
+    },
+    {
+      "id": "test_04_reject_unknown_expired_denied_and_unverified_supplier_residual_assumptions",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "absent, explicit Unknown, expired, denied, and unverified-supplier residual assumptions rejected fail-closed; unexpired Approved plus closure-verified DischargedBySupplier accepted",
+      "observed": "PASS (0.005s)",
+      "passed": true
+    },
+    {
+      "id": "test_05_reject_unsupported_simd_wasm_simd128_on_host_without_simd",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "wasm_simd128 accepted on host with simd128 and rejected specifically with UnsupportedSimdFeature(simd128) on wasm_private_default host without SIMD",
+      "observed": "PASS (0.004s)",
+      "passed": true
+    },
+    {
+      "id": "test_06_reject_stale_host_measurement_evidence_binding_and_unavailable_axis",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "stale measurement (>max_age), future clock skew, and binary executable_digest replay rejected fail-closed; Unavailable energy axis has value=None (never 0) and is refused by MinimizeEnergy; measured memory refused by require_proved=true",
+      "observed": "PASS (0.004s)",
+      "passed": true
+    },
+    {
+      "id": "test_07_handle_empty_eligible_set_cleanly_no_ineligible_fallback",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "all-ineligible pool and empty pool both return explicit RankingOutcome::NoEligibleCandidate with recommended_root_id=None and zero fallback",
+      "observed": "PASS (0.004s)",
+      "passed": true
+    },
+    {
+      "id": "test_08_reject_lucky_seed_overfitting_and_accept_consistent_multi_seed_winner",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "lucky-seed overfitter (lower raw mean via 1 lucky seed), single-seed, search/held-out leakage, and look-budget-exceeded challengers rejected retaining incumbent; consistent 8-seed held-out winner accepted via float-free Empirical-Bernstein CI",
+      "observed": "PASS (0.004s)",
+      "passed": true
+    },
+    {
+      "id": "test_09_verify_indexed_lookup_exact_parity_with_exhaustive_across_diverse_corpus",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "exact 1-to-1 parity between HMAC-authenticated indexed Stage-1+Stage-2 lookup and exhaustive Stage-2 filtering across 12-candidate diverse corpus and 4 host/Tier-0B-invalidation scenarios, with genuine Stage-1 pruning (>=8-10 Tier 0A validations saved)",
+      "observed": "PASS (0.012s)",
+      "passed": true
+    },
+    {
+      "id": "test_10_preference_switch_cpu_to_memory_retains_proofs_invalidates_and_reranks",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "switching CPU/latency -> memory invalidates prior selection, rejects stale epoch-1 measurements, retains both Modular & Fused candidates and their proof/evidence digests bit-for-bit with zero store mutation, and re-ranks cleanly on fresh epoch-2 measurements",
+      "observed": "PASS (0.004s)",
+      "passed": true
+    },
+    {
+      "id": "test_11_delete_or_corrupt_experimental_index_preserves_verified_results_bit_for_bit",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "CAS path overlap rejected; deleting index dir, corrupting disk JSON, dropping winner, wiping index, and stripping SIMD/hiding WasmSimd module all lose zero verified candidates and produce bit-for-bit identical eligible sets, Pareto partitions, and winning recommendation via exhaustive fallback",
+      "observed": "PASS (0.020s)",
+      "passed": true
+    },
+    {
+      "id": "test_12_deterministic_tie_breaking_and_pinned_vectors_verification",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "versioned tie-breaking rules (PreferSmallerCodeBytes vs PreferIncumbentOnTie), all pinned policy/protocol digests, and all 5 positive/negative statistical JSON vectors in docs/unification/vectors/ranking_o2_vectors.json verified live",
+      "observed": "PASS (0.004s)",
+      "passed": true
+    },
+    {
+      "id": "probe_1_simpson_unpaired_seed_sample_counts_rejected",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "heterogeneous 8-seed Simpson's Paradox weighting skew (sample_count=2000 on Seed 1 regression, sample_count=2 on Seeds 2..8) rejected fail-closed as UnpairedSeedSampleCounts and zero sample_count rejected as InvalidMeasurement; incumbent retained end-to-end",
+      "observed": "PASS (0.005s)",
+      "passed": true
+    },
+    {
+      "id": "probe_2_hoeffding_range_width_violation_fails_closed",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "spread 850 under range_width=100 (both with and without variance_scaled) and combined within/between-seed Popoviciu violations fail closed with InvalidMeasurement, never silently falling back to narrow Hoeffding CI",
+      "observed": "PASS (0.004s)",
+      "passed": true
+    },
+    {
+      "id": "probe_3a_and_3b_post_gate_pareto_prevents_worse_promotion_and_winner_shadowing",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "post-gate Pareto over {incumbent} U {statistically_accepted_challengers} with explicit incumbent-beat check prevents 30x worse memory_disaster promotion and multi-axis lucky cheating, and promotes genuine 8/8-seed winner even when shadowed by lucky_overfitter",
+      "observed": "PASS (0.005s)",
+      "passed": true
+    },
+    {
+      "id": "probe_4a_and_4b_proved_step_cost_eval_n_and_representative_n_mismatch",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "MinimizeProvedStepCost { eval_n: 1024 } selects Candidate B (4024 < 10240) despite losing at rep_n=256 and refuses out-of-domain eval_n=2048; compare_axis_pareto rejects mismatched rep_n (1 vs 1000) with IncompatibleComparison",
+      "observed": "PASS (0.005s)",
+      "passed": true
+    },
+    {
+      "id": "probe_5_fake_supplier_discharge_claim_kind_and_wrong_assumption_rejected",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "pointing DischargedBySupplier at Refinement EvidenceId or SupplierDischarge bound to a different assumption rejected as UnverifiedSupplierDischarge; valid ClaimKind::SupplierDischarge bound to contract_id and exact assumption_digest accepted",
+      "observed": "PASS (0.004s)",
+      "passed": true
+    },
+    {
+      "id": "probe_6_experimental_index_symlink_reverse_mutation_and_hmac_poisoning",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "symlinked compatibility_index.json -> .cas/ (dangling and existing) returns CasPathOverlap with zero CAS write; mutated reverse_evidence_index and unkeyed-rehashed is_refutation=true poisoning fail HMAC-SHA256 and trigger ExhaustiveFallbackCorruptIndex preserving winner",
+      "observed": "PASS (0.021s)",
+      "passed": true
+    },
+    {
+      "id": "probe_7_decoupled_held_out_axis_key_unit_and_scalar_mismatch_rejected",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "mismatched held_out_evals map key vs bundle.axis/unit, non-empirical keys, and conflicting scalar latency_ns=Some(1) vs pooled mean 500 fail closed as HostMeasurementBindingMismatch; None derives Measured(500) and matching Some(500) succeeds",
+      "observed": "PASS (0.004s)",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "neg_faster_incompatible_target_and_cost_model",
+      "expected_first_rejection_boundary": "target_compatibility",
+      "observed_first_rejection_boundary": "target_compatibility",
+      "rejected": true,
+      "diagnostic": "IncompatibleTarget (wasm_int on rv64 host) and IncompatibleCostModel (forged wasm_5axis_cost on rv64im) rejected before ranking; cross-partition comparison returns IncompatibleComparison"
+    },
+    {
+      "id": "neg_incomplete_plan_closure_missing_plan_soundness_premise_or_component",
+      "expected_first_rejection_boundary": "plan_closure",
+      "observed_first_rejection_boundary": "plan_closure",
+      "rejected": true,
+      "diagnostic": "Tier 0A validate_admission_root rejected SplitJoin missing GoalSlot::PlanSoundness, missing premise EvidenceId, and missing component RealizationId as IncompletePlanClosure"
+    },
+    {
+      "id": "neg_unknown_expired_denied_and_unverified_supplier_residual",
+      "expected_first_rejection_boundary": "residual_policy",
+      "observed_first_rejection_boundary": "residual_policy",
+      "rejected": true,
+      "diagnostic": "UnknownResidualAssumption, ExpiredResidualApproval, DeniedResidualAssumption, and UnverifiedSupplierDischarge (absent node, Refinement ClaimKind, or wrong discharged assumption) all rejected fail-closed"
+    },
+    {
+      "id": "neg_unsupported_simd_wasm_simd128",
+      "expected_first_rejection_boundary": "simd_and_features",
+      "observed_first_rejection_boundary": "simd_and_features",
+      "rejected": true,
+      "diagnostic": "UnsupportedSimdFeature { feature: \"simd128\", isa_profile: \"wasm_simd128\" } rejected on wasm_private_default host"
+    },
+    {
+      "id": "neg_stale_future_replayed_and_decoupled_host_measurement_evidence",
+      "expected_first_rejection_boundary": "host_evidence_freshness",
+      "observed_first_rejection_boundary": "host_evidence_freshness",
+      "rejected": true,
+      "diagnostic": "StaleHostEvidence, FutureHostEvidence, StaleMeasurementEpoch, binary executable_digest replay, mismatched held_out_evals axis/unit/non-empirical key, and scalar latency_ns=Some(1) vs held-out pooled mean 500 rejected fail-closed"
+    },
+    {
+      "id": "neg_unavailable_energy_axis_and_unproved_memory_axis",
+      "expected_first_rejection_boundary": "axis_availability",
+      "observed_first_rejection_boundary": "axis_availability",
+      "rejected": true,
+      "diagnostic": "Unavailable EnergyMicroJoules (value=None, never 0) refused by MinimizeEnergy; Measured PeakMemoryBytes refused by require_proved=true; out-of-domain eval_n=2048 refused by MinimizeProvedStepCost"
+    },
+    {
+      "id": "neg_mismatched_representative_n_proved_pareto_comparison",
+      "expected_first_rejection_boundary": "target_compatibility",
+      "observed_first_rejection_boundary": "target_compatibility",
+      "rejected": true,
+      "diagnostic": "compare_axis_pareto rejected ProvedStepCost and proved PeakMemoryBytes with representative_n=1 vs 1000 as IncompatibleComparison"
+    },
+    {
+      "id": "neg_empty_eligible_set_no_fallback",
+      "expected_first_rejection_boundary": "eligibility_gate",
+      "observed_first_rejection_boundary": "eligibility_gate",
+      "rejected": true,
+      "diagnostic": "RankingOutcome::NoEligibleCandidate returned with recommended_root_id=None for all-ineligible pool and empty pool"
+    },
+    {
+      "id": "neg_simpson_hoeffding_range_lucky_seed_leakage_and_look_budget",
+      "expected_first_rejection_boundary": "statistical_promotion_gate",
+      "observed_first_rejection_boundary": "statistical_promotion_gate",
+      "rejected": true,
+      "diagnostic": "UnpairedSeedSampleCounts (Simpson 2000 vs 25), InvalidMeasurement (spread 850 > range_width 100 with/without variance & Popoviciu violation), LuckySeedOverfitting (1/8 and 5/8), InsufficientHeldOutSeeds, SearchHeldOutLeakage, LookBudgetExceeded, and 30x worse memory_disaster all rejected retaining incumbent"
+    },
+    {
+      "id": "neg_symlink_corrupt_reverse_mutation_and_hmac_poisoned_index",
+      "expected_first_rejection_boundary": "experimental_index_isolation",
+      "observed_first_rejection_boundary": "experimental_index_isolation",
+      "rejected": true,
+      "diagnostic": "CasPathOverlap rejected saving/loading inside .cas/ or via dangling/live symlinked compatibility_index.json -> .cas/; mutated reverse_evidence_index and unkeyed-rehashed is_refutation=true poisoning failed HMAC-SHA256 and triggered ExhaustiveFallbackCorruptIndex preserving winner bit-for-bit"
+    },
+    {
+      "id": "neg_invalid_policy_weights_missing_unit_scale_and_non_increasing_epoch",
+      "expected_first_rejection_boundary": "policy_validation",
+      "observed_first_rejection_boundary": "policy_validation",
+      "rejected": true,
+      "diagnostic": "InvalidPolicy rejected non-10000 bps weights, missing unit_scales, and unsupported policy_version; InvalidStatisticalConfig rejected min_distinct_held_out_seeds < 2; EpochTransitionError rejected non-increasing policy_epoch"
+    }
+  ],
+  "commands": [
+    {
+      "command": "cargo fmt --all -- --check",
+      "exit_code": 0,
+      "wall_seconds": 2.65,
+      "peak_rss_mib": 95.89
+    },
+    {
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "exit_code": 0,
+      "wall_seconds": 0.14,
+      "peak_rss_mib": 37.37
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "exit_code": 0,
+      "wall_seconds": 2.17,
+      "peak_rss_mib": 33.66
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "exit_code": 0,
+      "wall_seconds": 3.16,
+      "peak_rss_mib": 95.66
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 2.03,
+      "peak_rss_mib": 38.27
+    }
+  ],
+  "proof_scope": {
+    "core_kernel_id": "1578f8c9891bdf60afcd5e1b0275acf3a9e4c338c73d715078cac2a58e5fbe1b",
+    "runtime_id": "6577473ce10a57882b80fb3dba1214c04f83d9fa1c1ebeb3f3308feac96285a5",
+    "core_kernel_id_unchanged": true,
+    "runtime_id_unchanged": true,
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "notes": "AU-O2 hardening pass modifies strictly Tier 2A wrela-policy ranking modules, live adversarial regression tests (Probes 1-7), deterministic vectors, and audit evidence. Zero Tier 0A, Tier 0B, or Tier 1 files touched (git diff 7b20263 -- lean/ tcb/ runtime/ wrela/ .cargo/ Cargo.toml is 0 bytes); core_kernel_id and runtime_id are bit-for-bit unchanged vs base 7b20263. All authoritative eligibility checks delegate directly to Tier 0A wrela_admit::evidence::validate_admission_root and verify SupplierDischarge claims, HMAC-SHA256 index tags, exact 256-bit Popoviciu bounds, paired per-seed sample counts, and post-gate Pareto dominance."
+  },
+  "complexity_delta": {
+    "tier_0a_rust_non_test_delta": 0,
+    "tier_0a_lean_defs_delta": 0,
+    "tier_0a_lean_theorems_delta": 0,
+    "tier_0b_lean_defs_delta": 0,
+    "tier_0b_lean_theorems_delta": 0,
+    "tier_1_rust_non_test_delta": 0,
+    "tier_1_recovery_edges_delta": 0,
+    "within_budget": true
+  },
+  "resource_samples": [
+    {
+      "command": "cargo fmt --all -- --check",
+      "wall_seconds": 2.65,
+      "peak_rss_mib": 95.89
+    },
+    {
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "wall_seconds": 0.14,
+      "peak_rss_mib": 37.37
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "wall_seconds": 2.17,
+      "peak_rss_mib": 33.66
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "wall_seconds": 3.16,
+      "peak_rss_mib": 95.66
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "wall_seconds": 2.03,
+      "peak_rss_mib": 38.27
+    }
+  ],
+  "unresolved_assumptions": [
+    "AU-O2 ranking recommendations are strictly advisory (RecommendationAuthority::AdvisoryRankingOnly) and never authorize live activation or mutate .cas/heads/; live activation authority belongs to Track H / AU-X4.",
+    "Physical host measurement axes (LatencyNs, PeakMemoryBytes, EnergyMicroJoules) depend on host telemetry integrity and freshness bounds enforced by HostEligibilityContext; unmeasured axes stay explicitly Unavailable."
+  ],
+  "host_context": {
+    "vm_class": "wrela-aws-heavy (ip-172-31-3-39, m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_sccache_remote_worktree_au_o2_fix",
+    "remote_workspace": "au-o2-fix",
+    "cargo_jobs": 4,
+    "lean_threads": 2
+  }
+}
