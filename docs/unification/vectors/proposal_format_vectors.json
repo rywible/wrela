@@ -1,0 +1,381 @@
+{
+  "schema_version": "wrela.au.proposal_format_vectors.v1",
+  "package_id": "AU-O1",
+  "proposal_schema_kind": "wrela.search.offline_proposal",
+  "proposal_schema_version": 1,
+  "content_digest_domain": "wrela.search.proposal.content.v1",
+  "pinned_core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+  "pinned_target_ids": {
+    "rv64im": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+    "wasm_int": "69d2e4cc367fae599e996d5de9670f8df90a4bc9e3f13b6088ced2451d716e57"
+  },
+  "positive_vectors": [
+    {
+      "id": "vec_prop_rv64_min_u64_unattributed_direct",
+      "description": "Direct offline RV64IM proposal for G4 min_u64 with ZERO producer, queue, or transcript metadata.",
+      "fixture_paths": {
+        "spec": "cas_seed/canonical/min_u64/spec.wrela",
+        "candidate": "cas_seed/canonical/min_u64/prog.bin",
+        "proof": "cas_seed/canonical/min_u64/Solution.lean"
+      },
+      "expected_content_digest": "10a8ab80050b0fc2354b9be23fc5b45f7467e3d5118837558071a008f7a9a032",
+      "proposal": {
+        "schema_kind": "wrela.search.offline_proposal",
+        "schema_version": 1,
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "deploy_id": "5fde39ac7576bf3ba4bbf59616a2ff68e05a75d2c28fb9a404ffecfcd4949551",
+        "spec_digest": "60db535f1c5a743fcc66be98754d18257674f77c7a0412ae4cc9ad6866aeeaf4",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "target_name": "rv64im",
+        "target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+        "memory_mode": "private",
+        "plan_kind": "serial",
+        "candidate_artifact_sha256": "9400371067e642852edc41dd375c7d70058fea5fefc2136148532ff3c0045491",
+        "candidate_artifact_len": 20,
+        "proof_artifact_sha256": "6f7e4f34acd6ceb6c9b1ca6e4b7dffeb1bed35a14380f96f621152d29af8be4d",
+        "proof_artifact_len": 16354,
+        "claimed_cost_bound_csv": "0,1,0,0,3,0,1,0,0,0,0,1,0,0,2,0,1,0,0,0",
+        "dependencies": [],
+        "evidence_route": {
+          "route": "direct_lean_refinement",
+          "challenge_digest": null,
+          "solution_digest": "6f7e4f34acd6ceb6c9b1ca6e4b7dffeb1bed35a14380f96f621152d29af8be4d"
+        },
+        "attribution": null
+      }
+    },
+    {
+      "id": "vec_prop_rv64_min_u64_attributed_same_content_digest",
+      "description": "Identical G4 min_u64 proposal carrying coordinator/producer attribution MUST yield the EXACT SAME content_digest as the unattributed direct offline vector.",
+      "fixture_paths": {
+        "spec": "cas_seed/canonical/min_u64/spec.wrela",
+        "candidate": "cas_seed/canonical/min_u64/prog.bin",
+        "proof": "cas_seed/canonical/min_u64/Solution.lean"
+      },
+      "expected_content_digest": "10a8ab80050b0fc2354b9be23fc5b45f7467e3d5118837558071a008f7a9a032",
+      "proposal": {
+        "schema_kind": "wrela.search.offline_proposal",
+        "schema_version": 1,
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "deploy_id": "5fde39ac7576bf3ba4bbf59616a2ff68e05a75d2c28fb9a404ffecfcd4949551",
+        "spec_digest": "60db535f1c5a743fcc66be98754d18257674f77c7a0412ae4cc9ad6866aeeaf4",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "target_name": "rv64im",
+        "target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+        "memory_mode": "private",
+        "plan_kind": "serial",
+        "candidate_artifact_sha256": "9400371067e642852edc41dd375c7d70058fea5fefc2136148532ff3c0045491",
+        "candidate_artifact_len": 20,
+        "proof_artifact_sha256": "6f7e4f34acd6ceb6c9b1ca6e4b7dffeb1bed35a14380f96f621152d29af8be4d",
+        "proof_artifact_len": 16354,
+        "claimed_cost_bound_csv": "0,1,0,0,3,0,1,0,0,0,0,1,0,0,2,0,1,0,0,0",
+        "dependencies": [],
+        "evidence_route": {
+          "route": "direct_lean_refinement",
+          "challenge_digest": null,
+          "solution_digest": "6f7e4f34acd6ceb6c9b1ca6e4b7dffeb1bed35a14380f96f621152d29af8be4d"
+        },
+        "attribution": {
+          "producer_id": "bounded_rv64_miner_alpha",
+          "queue_job_id": "job-000001",
+          "search_transcript_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    {
+      "id": "vec_prop_rv64_seats_bitset_with_prooflib_dep",
+      "description": "G4 seats_bitset transition machine RV64IM proposal binding WrelaIR prooflib dependency.",
+      "fixture_paths": {
+        "spec": "specs/machines/seats_bitset.wrela",
+        "candidate": "cas_seed/corpus_core/bins/seats.bin",
+        "proof": "cas_seed/ir/fixtures/seats_bitset/Solution.lean"
+      },
+      "expected_content_digest": "05bd0ba660c43df676445b78513347ee03d6eb63f44f3cee083d835610404bc3",
+      "proposal": {
+        "schema_kind": "wrela.search.offline_proposal",
+        "schema_version": 1,
+        "behavior_id": "cd40097a2c7c90cb39940def93e0a2936b4bf1eb3fa35e15945b57265ceb3979",
+        "deploy_id": "03c137f7be8b159bc05e15bdfb180655f9abecaecd3bcdce8e34dc99627d2c9f",
+        "spec_digest": "8bf45db05325fc76b574265a889e8bd6546f5f5cd67099079a9c1bcf7dc46ec7",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "target_name": "rv64im",
+        "target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+        "memory_mode": "private",
+        "plan_kind": "serial",
+        "candidate_artifact_sha256": "62ad8689b4f5c8777e962f0a4eb3f35ad35d71b2f25d9be52bd052c30e1ab549",
+        "candidate_artifact_len": 168,
+        "proof_artifact_sha256": "81601265c62a16fbf5ccdf85752c265e8c765ad40af15a30638f0623eee34e78",
+        "proof_artifact_len": 51697,
+        "claimed_cost_bound_csv": "0,1,0,0,204,0,1,0,0,10,0,1,0,0,134,0,1,0,0,0",
+        "dependencies": [
+          {
+            "kind": "prooflib_module",
+            "name": "WrelaIR",
+            "digest": "9ef72b15405469029657acbebbbc05d7300f847185e20be44bb48802820eb239"
+          }
+        ],
+        "evidence_route": {
+          "route": "direct_lean_refinement",
+          "challenge_digest": null,
+          "solution_digest": "81601265c62a16fbf5ccdf85752c265e8c765ad40af15a30638f0623eee34e78"
+        },
+        "attribution": null
+      }
+    },
+    {
+      "id": "vec_prop_wasm_add_u64_direct_with_target_cone",
+      "description": "Direct offline wasm_int proposal for G4 smoke_add_u64 binding Wasm target cone modules and challenge digest.",
+      "fixture_paths": {
+        "spec": "cas_seed/targets/wasm/smoke/smoke_add_u64.wrela",
+        "candidate": "cas_seed/targets/wasm/smoke/smoke_add_u64.wasm",
+        "proof": "cas_seed/targets/wasm/smoke/smoke_add_u64_solution.lean"
+      },
+      "expected_content_digest": "e218f8bf6694c44bf75251b5ef5bcecc9d9269940f1e49cb6c4aaac866f612c3",
+      "proposal": {
+        "schema_kind": "wrela.search.offline_proposal",
+        "schema_version": 1,
+        "behavior_id": "0e60593575629b9332c97ef29154957c3f9064505ebc05348020244a68201df0",
+        "deploy_id": "dc720e5c98bdc8d9ea45fc3e613b1d6044f7a55a532f7e4f4551cb596b8b4a15",
+        "spec_digest": "71029d824f132d9cf7eea411222217e92eef8336fbb57ba53bf2a0a29b25d695",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "target_name": "wasm_int",
+        "target_id": "69d2e4cc367fae599e996d5de9670f8df90a4bc9e3f13b6088ced2451d716e57",
+        "memory_mode": "private",
+        "plan_kind": "serial",
+        "candidate_artifact_sha256": "fe776c12725eac8e9b328d09f5bb9036319e84766e743c8cf0be25d357a81e18",
+        "candidate_artifact_len": 107,
+        "proof_artifact_sha256": "fa230fc842a1e02ab95517dd3ab5c77c0c3848818556e3c8ab9f5477fcd24c0c",
+        "proof_artifact_len": 25782,
+        "claimed_cost_bound_csv": "0,1,0,0,11,0,1,0,0,3,0,1,0,0,2,0,1,0,0,0",
+        "dependencies": [
+          {
+            "kind": "target_cone_module",
+            "name": "WrelaTargets.Isa.WasmTarget",
+            "digest": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215"
+          },
+          {
+            "kind": "target_cone_module",
+            "name": "WrelaTargets.Isa.Wasm",
+            "digest": "ad676458052d6c5014bc08ef5d1396214de513e8032237eb46336cd7abca9215"
+          }
+        ],
+        "evidence_route": {
+          "route": "direct_lean_refinement",
+          "challenge_digest": "0fceca7e046f0ffe7decbecd3a2579d9f08f56159cee1597f9b69346856188d1",
+          "solution_digest": "fa230fc842a1e02ab95517dd3ab5c77c0c3848818556e3c8ab9f5477fcd24c0c"
+        },
+        "attribution": null
+      }
+    }
+  ],
+  "negative_vectors": [
+    {
+      "id": "neg_prop_wrong_schema_version",
+      "expected_error_substring": "unsupported offline proposal schema_version",
+      "proposal": {
+        "schema_kind": "wrela.search.offline_proposal",
+        "schema_version": 2,
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "deploy_id": null,
+        "spec_digest": "60db535f1c5a743fcc66be98754d18257674f77c7a0412ae4cc9ad6866aeeaf4",
+        "core_kernel_id": null,
+        "target_name": "rv64im",
+        "target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+        "memory_mode": "private",
+        "plan_kind": "serial",
+        "candidate_artifact_sha256": "9400371067e642852edc41dd375c7d70058fea5fefc2136148532ff3c0045491",
+        "candidate_artifact_len": 20,
+        "proof_artifact_sha256": "6f7e4f34acd6ceb6c9b1ca6e4b7dffeb1bed35a14380f96f621152d29af8be4d",
+        "proof_artifact_len": 16354,
+        "claimed_cost_bound_csv": "0,1,0,0,3,0,1,0,0,0,0,1,0,0,2,0,1,0,0,0",
+        "dependencies": [],
+        "evidence_route": {
+          "route": "direct_lean_refinement",
+          "challenge_digest": null,
+          "solution_digest": "6f7e4f34acd6ceb6c9b1ca6e4b7dffeb1bed35a14380f96f621152d29af8be4d"
+        },
+        "attribution": null
+      }
+    },
+    {
+      "id": "neg_prop_unknown_extra_field",
+      "expected_error_substring": "unknown field 'activate_immediately'",
+      "proposal": {
+        "schema_kind": "wrela.search.offline_proposal",
+        "schema_version": 1,
+        "activate_immediately": true,
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "deploy_id": null,
+        "spec_digest": "60db535f1c5a743fcc66be98754d18257674f77c7a0412ae4cc9ad6866aeeaf4",
+        "core_kernel_id": null,
+        "target_name": "rv64im",
+        "target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+        "memory_mode": "private",
+        "plan_kind": "serial",
+        "candidate_artifact_sha256": "9400371067e642852edc41dd375c7d70058fea5fefc2136148532ff3c0045491",
+        "candidate_artifact_len": 20,
+        "proof_artifact_sha256": "6f7e4f34acd6ceb6c9b1ca6e4b7dffeb1bed35a14380f96f621152d29af8be4d",
+        "proof_artifact_len": 16354,
+        "claimed_cost_bound_csv": "0,1,0,0,3,0,1,0,0,0,0,1,0,0,2,0,1,0,0,0",
+        "dependencies": [],
+        "evidence_route": {
+          "route": "direct_lean_refinement",
+          "challenge_digest": null,
+          "solution_digest": "6f7e4f34acd6ceb6c9b1ca6e4b7dffeb1bed35a14380f96f621152d29af8be4d"
+        },
+        "attribution": null
+      }
+    },
+    {
+      "id": "neg_prop_mismatched_target_id",
+      "expected_error_substring": "target_id mismatch",
+      "proposal": {
+        "schema_kind": "wrela.search.offline_proposal",
+        "schema_version": 1,
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "deploy_id": null,
+        "spec_digest": "60db535f1c5a743fcc66be98754d18257674f77c7a0412ae4cc9ad6866aeeaf4",
+        "core_kernel_id": null,
+        "target_name": "rv64im",
+        "target_id": "69d2e4cc367fae599e996d5de9670f8df90a4bc9e3f13b6088ced2451d716e57",
+        "memory_mode": "private",
+        "plan_kind": "serial",
+        "candidate_artifact_sha256": "9400371067e642852edc41dd375c7d70058fea5fefc2136148532ff3c0045491",
+        "candidate_artifact_len": 20,
+        "proof_artifact_sha256": "6f7e4f34acd6ceb6c9b1ca6e4b7dffeb1bed35a14380f96f621152d29af8be4d",
+        "proof_artifact_len": 16354,
+        "claimed_cost_bound_csv": "0,1,0,0,3,0,1,0,0,0,0,1,0,0,2,0,1,0,0,0",
+        "dependencies": [],
+        "evidence_route": {
+          "route": "direct_lean_refinement",
+          "challenge_digest": null,
+          "solution_digest": "6f7e4f34acd6ceb6c9b1ca6e4b7dffeb1bed35a14380f96f621152d29af8be4d"
+        },
+        "attribution": null
+      }
+    },
+    {
+      "id": "neg_prop_forbidden_adapter_target",
+      "expected_error_substring": "wasm_frame_adapter",
+      "proposal": {
+        "schema_kind": "wrela.search.offline_proposal",
+        "schema_version": 1,
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "deploy_id": null,
+        "spec_digest": "60db535f1c5a743fcc66be98754d18257674f77c7a0412ae4cc9ad6866aeeaf4",
+        "core_kernel_id": null,
+        "target_name": "wasm_frame_adapter",
+        "target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+        "memory_mode": "private",
+        "plan_kind": "serial",
+        "candidate_artifact_sha256": "9400371067e642852edc41dd375c7d70058fea5fefc2136148532ff3c0045491",
+        "candidate_artifact_len": 20,
+        "proof_artifact_sha256": "6f7e4f34acd6ceb6c9b1ca6e4b7dffeb1bed35a14380f96f621152d29af8be4d",
+        "proof_artifact_len": 16354,
+        "claimed_cost_bound_csv": "0,1,0,0,3,0,1,0,0,0,0,1,0,0,2,0,1,0,0,0",
+        "dependencies": [],
+        "evidence_route": {
+          "route": "direct_lean_refinement",
+          "challenge_digest": null,
+          "solution_digest": "6f7e4f34acd6ceb6c9b1ca6e4b7dffeb1bed35a14380f96f621152d29af8be4d"
+        },
+        "attribution": null
+      }
+    },
+    {
+      "id": "neg_prop_conflicting_dependencies",
+      "expected_error_substring": "conflicting dependency digests",
+      "proposal": {
+        "schema_kind": "wrela.search.offline_proposal",
+        "schema_version": 1,
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "deploy_id": null,
+        "spec_digest": "60db535f1c5a743fcc66be98754d18257674f77c7a0412ae4cc9ad6866aeeaf4",
+        "core_kernel_id": null,
+        "target_name": "rv64im",
+        "target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+        "memory_mode": "private",
+        "plan_kind": "serial",
+        "candidate_artifact_sha256": "9400371067e642852edc41dd375c7d70058fea5fefc2136148532ff3c0045491",
+        "candidate_artifact_len": 20,
+        "proof_artifact_sha256": "6f7e4f34acd6ceb6c9b1ca6e4b7dffeb1bed35a14380f96f621152d29af8be4d",
+        "proof_artifact_len": 16354,
+        "claimed_cost_bound_csv": "0,1,0,0,3,0,1,0,0,0,0,1,0,0,2,0,1,0,0,0",
+        "dependencies": [
+          {
+            "kind": "prooflib_module",
+            "name": "WrelaIR",
+            "digest": "1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          {
+            "kind": "prooflib_module",
+            "name": "WrelaIR",
+            "digest": "2222222222222222222222222222222222222222222222222222222222222222"
+          }
+        ],
+        "evidence_route": {
+          "route": "direct_lean_refinement",
+          "challenge_digest": null,
+          "solution_digest": "6f7e4f34acd6ceb6c9b1ca6e4b7dffeb1bed35a14380f96f621152d29af8be4d"
+        },
+        "attribution": null
+      }
+    },
+    {
+      "id": "neg_prop_evidence_route_digest_mismatch",
+      "expected_error_substring": "does not match proof_artifact_sha256",
+      "proposal": {
+        "schema_kind": "wrela.search.offline_proposal",
+        "schema_version": 1,
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "deploy_id": null,
+        "spec_digest": "60db535f1c5a743fcc66be98754d18257674f77c7a0412ae4cc9ad6866aeeaf4",
+        "core_kernel_id": null,
+        "target_name": "rv64im",
+        "target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+        "memory_mode": "private",
+        "plan_kind": "serial",
+        "candidate_artifact_sha256": "9400371067e642852edc41dd375c7d70058fea5fefc2136148532ff3c0045491",
+        "candidate_artifact_len": 20,
+        "proof_artifact_sha256": "6f7e4f34acd6ceb6c9b1ca6e4b7dffeb1bed35a14380f96f621152d29af8be4d",
+        "proof_artifact_len": 16354,
+        "claimed_cost_bound_csv": "0,1,0,0,3,0,1,0,0,0,0,1,0,0,2,0,1,0,0,0",
+        "dependencies": [],
+        "evidence_route": {
+          "route": "direct_lean_refinement",
+          "challenge_digest": null,
+          "solution_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        "attribution": null
+      }
+    },
+    {
+      "id": "neg_prop_oversized_rv64_candidate",
+      "expected_error_substring": "candidate_artifact_len",
+      "proposal": {
+        "schema_kind": "wrela.search.offline_proposal",
+        "schema_version": 1,
+        "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+        "deploy_id": null,
+        "spec_digest": "60db535f1c5a743fcc66be98754d18257674f77c7a0412ae4cc9ad6866aeeaf4",
+        "core_kernel_id": null,
+        "target_name": "rv64im",
+        "target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+        "memory_mode": "private",
+        "plan_kind": "serial",
+        "candidate_artifact_sha256": "9400371067e642852edc41dd375c7d70058fea5fefc2136148532ff3c0045491",
+        "candidate_artifact_len": 8192,
+        "proof_artifact_sha256": "6f7e4f34acd6ceb6c9b1ca6e4b7dffeb1bed35a14380f96f621152d29af8be4d",
+        "proof_artifact_len": 16354,
+        "claimed_cost_bound_csv": "0,1,0,0,3,0,1,0,0,0,0,1,0,0,2,0,1,0,0,0",
+        "dependencies": [],
+        "evidence_route": {
+          "route": "direct_lean_refinement",
+          "challenge_digest": null,
+          "solution_digest": "6f7e4f34acd6ceb6c9b1ca6e4b7dffeb1bed35a14380f96f621152d29af8be4d"
+        },
+        "attribution": null
+      }
+    }
+  ]
+}
