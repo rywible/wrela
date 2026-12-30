@@ -1,0 +1,186 @@
+{
+  "schema_version": "wrela.au.interactions.i4_vectors.v1",
+  "package_id": "AU-I4",
+  "design_contract": "D",
+  "digest_domain": "wrela.interaction.expiring.cmd.v1",
+  "timing_claim_scope": "bounded_loopback_device_protocol_only_not_physical_hardware_timing",
+  "physical_hardware_timing_claimed": false,
+  "receiver_defaults": {
+    "owner_id": 7,
+    "allowed_capabilities": ["leased_cmd"],
+    "clock_origin_id": "rx-mono-clock-a",
+    "initial_epoch": 1,
+    "initial_tick": 100,
+    "max_stall_ticks": 1,
+    "max_skew_ticks": 16,
+    "dedup_capacity": 64
+  },
+  "command_vectors": [
+    {
+      "id": "cmd_exact_deadline_inclusive",
+      "owner_id": 7,
+      "epoch": 1,
+      "request_id": 1001,
+      "sequence": 1,
+      "capability": "leased_cmd",
+      "clock_origin_id": "rx-mono-clock-a",
+      "issued_tick": 95,
+      "deadline_tick": 100,
+      "inclusive": true,
+      "max_skew_ticks": 5,
+      "payload_digest": "d8f4358e1af70bb614a20784f6277a62cb49b2daf49a0b156b6927722975aa76",
+      "compensation_code": null,
+      "expected_command_digest": "c9da694b3149ef1fb354b057bd3b0a163e3f8f4ced5a83e4374393fbfdfd7879"
+    },
+    {
+      "id": "cmd_exact_deadline_exclusive",
+      "owner_id": 7,
+      "epoch": 1,
+      "request_id": 1002,
+      "sequence": 2,
+      "capability": "leased_cmd",
+      "clock_origin_id": "rx-mono-clock-a",
+      "issued_tick": 95,
+      "deadline_tick": 100,
+      "inclusive": false,
+      "max_skew_ticks": 5,
+      "payload_digest": "63ffba8b7ba7c5ccb96f3076e22ce3fb2230cd931ba188b512d282190fa9fc9f",
+      "compensation_code": 77,
+      "expected_command_digest": "eeb17470f5244e5189aa2f1122ddabdc47370e1279857977cf56c233fb536df3"
+    },
+    {
+      "id": "cmd_delayed_past_deadline",
+      "owner_id": 7,
+      "epoch": 1,
+      "request_id": 1003,
+      "sequence": 3,
+      "capability": "leased_cmd",
+      "clock_origin_id": "rx-mono-clock-a",
+      "issued_tick": 90,
+      "deadline_tick": 100,
+      "inclusive": true,
+      "max_skew_ticks": 5,
+      "payload_digest": "30bf18b374a28fc49289bf5c012588bc8532bebe376793ed665d1b5535746d3c",
+      "compensation_code": 88,
+      "expected_command_digest": "f5dad1ed89b8acbfba6accff3660c148a7945d50467a5465a54fb7e089202e74"
+    },
+    {
+      "id": "cmd_unrelated_origin",
+      "owner_id": 7,
+      "epoch": 1,
+      "request_id": 1004,
+      "sequence": 4,
+      "capability": "leased_cmd",
+      "clock_origin_id": "foreign-wall-clock-z",
+      "issued_tick": 95,
+      "deadline_tick": 110,
+      "inclusive": true,
+      "max_skew_ticks": 5,
+      "payload_digest": "2377946d29c89940b80a2c4b58a6a2132aee57ec7aa3cf0f4dd615b5df1bb5ce",
+      "compensation_code": null,
+      "expected_command_digest": "c28815da9193917a651231989eeaf150c6e6807bb1c49ed34b74beb024260444"
+    },
+    {
+      "id": "cmd_lost_ack_and_replay",
+      "owner_id": 7,
+      "epoch": 1,
+      "request_id": 1005,
+      "sequence": 5,
+      "capability": "leased_cmd",
+      "clock_origin_id": "rx-mono-clock-a",
+      "issued_tick": 100,
+      "deadline_tick": 120,
+      "inclusive": true,
+      "max_skew_ticks": 5,
+      "payload_digest": "39cf9003ffbb6aa5e1879e4e2beac3bb78f18f123681b9f76df415359d486d58",
+      "compensation_code": null,
+      "expected_command_digest": "9a74f9685e0f350109ad19293b7ebc26d7271225e92963c9427c147528993595"
+    },
+    {
+      "id": "cmd_post_epoch2_fresh",
+      "owner_id": 7,
+      "epoch": 2,
+      "request_id": 2001,
+      "sequence": 6,
+      "capability": "leased_cmd",
+      "clock_origin_id": "rx-mono-clock-a",
+      "issued_tick": 10,
+      "deadline_tick": 25,
+      "inclusive": true,
+      "max_skew_ticks": 5,
+      "payload_digest": "58bc5e5ba445a27ceabc2935784331d6b6303eece8a076d02a050bcabc681a2a",
+      "compensation_code": null,
+      "expected_command_digest": "1da12913ab8b58a7624ea1f1f93cf4e92769380a14c7f337033ec68d692bd563"
+    }
+  ],
+  "live_adversarial_scenarios": [
+    {
+      "id": "scenario_1_exact_deadline_inclusive_vs_exclusive",
+      "description": "At exact deadline tick=100, inclusive=true is accepted while inclusive=false is rejected with compensation code 77.",
+      "command_ids": ["cmd_exact_deadline_inclusive", "cmd_exact_deadline_exclusive"],
+      "receipt_tick": 100,
+      "expected_decisions": ["accepted", "compensate:77:expired_at_receipt"],
+      "expected_executed_delta": 1
+    },
+    {
+      "id": "scenario_2_valid_at_enqueue_expired_at_receipt",
+      "description": "Valid at enqueue tick=98, delayed in transit until authoritative receiver reaches tick=101 -> rejected at receipt.",
+      "command_id": "cmd_delayed_past_deadline",
+      "enqueue_tick": 98,
+      "receipt_tick": 101,
+      "expected_enqueue_valid": true,
+      "expected_decision": "compensate:88:expired_at_receipt",
+      "expected_executed_delta": 0
+    },
+    {
+      "id": "scenario_3a_stalled_clock_discontinuity_latch",
+      "description": "Consecutive identical clock ticks exceeding max_stall_ticks=1 latch stalled_clock discontinuity and emit hold_until_fresh_epoch until attested epoch 2 witness arrives.",
+      "stall_samples": 2,
+      "expected_discontinuity": "stalled_clock",
+      "expected_pre_witness_decision": "hold_until_fresh_epoch:stalled_clock",
+      "expected_stale_epoch_witness_rejected": true,
+      "expected_fresh_epoch2_command_decision": "accepted"
+    },
+    {
+      "id": "scenario_3b_regressed_clock_discontinuity_latch",
+      "description": "Same-epoch tick regression (100 -> 99) latches regressed_clock discontinuity; advancing ticks cannot silently clear it; fresh epoch 2 witness restores authority.",
+      "regressed_tick": 99,
+      "expected_discontinuity": "regressed_clock",
+      "expected_pre_witness_decision": "hold_until_fresh_epoch:regressed_clock",
+      "expected_post_advance_decision": "hold_until_fresh_epoch:regressed_clock",
+      "expected_fresh_epoch2_command_decision": "accepted"
+    },
+    {
+      "id": "scenario_4_unrelated_clock_origin_rejected",
+      "description": "Command tagged with foreign-wall-clock-z is rejected as unrelated_clock_origin; foreign clock sample latches unrelated_origin discontinuity.",
+      "command_id": "cmd_unrelated_origin",
+      "expected_command_decision": "reject_stale:unrelated_clock_origin",
+      "expected_sample_discontinuity": "unrelated_origin"
+    },
+    {
+      "id": "scenario_5_lost_ack_and_delayed_duplicate_replay",
+      "description": "Receiver executes and persists cmd_lost_ack_and_replay then drops ACK on wire; delayed duplicate replay is suppressed with duplicate_command and executed_count remains 1.",
+      "command_id": "cmd_lost_ack_and_replay",
+      "expected_first_adapter_outcome": "lost_ack",
+      "expected_replay_decision": "reject_stale:duplicate_command",
+      "expected_executed_count": 1
+    },
+    {
+      "id": "scenario_6_receiver_restart_preserves_epoch_and_dedup",
+      "description": "Receiver restarts from persisted 0600 state file; replayed executed command is still rejected as duplicate_command and expired command after restart tick advance is rejected as expired_at_receipt.",
+      "resume_tick": 105,
+      "expected_replay_decision": "reject_stale:duplicate_command",
+      "expected_expired_decision": "compensate:88:expired_at_receipt",
+      "expected_executed_delta_after_restart": 0
+    },
+    {
+      "id": "scenario_7_limited_device_capability_open_assumption_or_refusal",
+      "description": "Receiver lacking enforces_epoch and enforces_receipt_deadline is refused under strict_refuse_gaps and emits explicit named OpenAssumptions under allow_declared_open_assumptions.",
+      "missing_checks": ["epoch_check", "receipt_deadline_check"],
+      "expected_open_assumptions": [
+        "external_receiver_monotonic_epoch_check",
+        "external_receiver_deadline_at_receipt"
+      ]
+    }
+  ]
+}
