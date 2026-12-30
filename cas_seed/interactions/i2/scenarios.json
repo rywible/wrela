@@ -1,0 +1,125 @@
+{
+  "schema_version": "wrela.au.interactions.i2_scenarios.v1",
+  "package_id": "AU-I2",
+  "design_contract": "D",
+  "domains": {
+    "payload_digest": "wrela.interaction.durable.payload.v1",
+    "effect_id": "wrela.interaction.durable.effect_id.v1",
+    "dedup_key": "wrela.interaction.durable.dedup_key.v1"
+  },
+  "fixtures": {
+    "funded_ledger_rv64_bin": "cas_seed/corpus_core/bins/funded_ledger.bin",
+    "rmq_pg_worker_rv64_bin": "cas_seed/machines/rmq_pg_worker/rmq_pg_worker_rv64.bin",
+    "resident_kv_65k_rv64_bin": "cas_seed/scale/resident_kv_65k_rv64.bin",
+    "resident_kv_65k_wasm": "cas_seed/scale/resident_kv_65k.wasm",
+    "scale_frame_adapter_wasm": "cas_seed/scale/scale_frame_adapter.wasm"
+  },
+  "identity_vectors": [
+    {
+      "id": "funded_ledger_transfer_unique_effect_id",
+      "behavior_seed": "au-i2:funded_ledger",
+      "seq": 1,
+      "index": 0,
+      "tag": 0,
+      "port": "transferred",
+      "args": [0, 1, 250],
+      "secret_arg_mask": 0,
+      "dedup_mode": "unique_effect_id",
+      "behavior_id_hex": "d58a9e65e893c872d3ecea3b148cccc90eae6dfd0ef2558617ab101d87e5eddb",
+      "payload_digest_hex": "d1984b963e9df8861a3ced4de45d92cc45bbe7e96a4f28b55d0bc18592179fc1",
+      "effect_id_hex": "73527627d74df497c35b4e6a25d400386be844c25ae9b81f68083adb0157dfee",
+      "dedup_key_hex": "73527627d74df497c35b4e6a25d400386be844c25ae9b81f68083adb0157dfee"
+    },
+    {
+      "id": "rmq_pg_worker_upsert_delivery_1",
+      "behavior_seed": "au-i2:rmq_pg_worker",
+      "seq": 1,
+      "index": 1,
+      "tag": 1,
+      "port": "worker_eff_1",
+      "args": [1, 7, 42],
+      "secret_arg_mask": 0,
+      "dedup_mode": "unique_payload_arg",
+      "dedup_port": "worker_eff_1",
+      "dedup_arg_index": 1,
+      "behavior_id_hex": "7a81aaef4093efffcc6e0ebab30126c088859cbaf7f100de7caa694c02905b92",
+      "payload_digest_hex": "138f6a7c6e6cca50c1c275de20fdfd74858b9f70be0605c57f2c748ed942f74c",
+      "effect_id_hex": "60a79a0febafb09ca47e43622e6c46a98d04be73c7676b51a485e515daf87f82",
+      "dedup_key_hex": "24c8bed722afbd4f180fea4546001407621e76ad0574712ed2f143f278d4b349"
+    },
+    {
+      "id": "rmq_pg_worker_upsert_redelivery_2",
+      "behavior_seed": "au-i2:rmq_pg_worker",
+      "seq": 3,
+      "index": 1,
+      "tag": 1,
+      "port": "worker_eff_1",
+      "args": [2, 7, 42],
+      "secret_arg_mask": 0,
+      "dedup_mode": "unique_payload_arg",
+      "dedup_port": "worker_eff_1",
+      "dedup_arg_index": 1,
+      "behavior_id_hex": "7a81aaef4093efffcc6e0ebab30126c088859cbaf7f100de7caa694c02905b92",
+      "payload_digest_hex": "b140465d65e88957911862a48844375abfcd3c9dd0a9db49f255425c95e4ce37",
+      "effect_id_hex": "ec404939d8c25612f40fd459e02d825eeb861c68232e6b382d91d275e5a1e208",
+      "dedup_key_hex": "24c8bed722afbd4f180fea4546001407621e76ad0574712ed2f143f278d4b349"
+    },
+    {
+      "id": "secret_vault_audit_redacted_invariant",
+      "behavior_seed": "au-i2:secret_vault",
+      "seq": 1,
+      "index": 0,
+      "tag": 0,
+      "port": "audit",
+      "args": [6829681350522354366, 17],
+      "secret_arg_mask": 1,
+      "dedup_mode": "unique_effect_id",
+      "behavior_id_hex": "93bc549ab4de931767d57bd9237cdc6192b418ae1b9e4f41fd38d6b672212fe2",
+      "payload_digest_hex": "a303a286f88a3fa66933c23483458609c2d1df2cd837c277fd9d76f1f4cff07d",
+      "effect_id_hex": "d4352e4c986ed0355d09a848aa5e00da12e0f6edde68b7abf02579fe4b11fdcf",
+      "dedup_key_hex": "d4352e4c986ed0355d09a848aa5e00da12e0f6edde68b7abf02579fe4b11fdcf"
+    }
+  ],
+  "fault_scenarios": [
+    {
+      "id": "s0_sync_ledger_rejection",
+      "description": "Insufficient balance, self-transfer, and zero-amount transfer on real funded_ledger.bin commit zero state mutation and emit zero external work.",
+      "expected": "EventOutcome::Rejected, durable_seq unchanged, 0 outbox entries, 0 deliveries, total supply conserved at 4000"
+    },
+    {
+      "id": "s1_crash_before_commit",
+      "description": "Uncommitted outbox.wal staged at seq+1 while DurableStateFile stays at seq; restart via ServeCoreRuntime::load discards uncommitted entry cleanly.",
+      "expected": "0 committed fact, 0 pending outbox entries, 0 deliveries"
+    },
+    {
+      "id": "s2_crash_after_commit_before_dispatch",
+      "description": "Durable state and outbox.wal fsynced at seq=1, receiver unavailable before dispatch; restart recovers pending outbox and dispatches exact stable effect_id and dedup_key.",
+      "expected": "1 logical apply, exact effect_id parity across restart, empty outbox.wal after drain"
+    },
+    {
+      "id": "s3_crash_after_receiver_action_before_ack",
+      "description": "File-backed fsynced idempotent receiver applies logical effect to disk then returns Ambiguous; restart replays under declared dedup_key without double-applying.",
+      "expected": "Ambiguous never acked in outbox, replay yields DuplicateAcked, logical_apply_count == 1"
+    },
+    {
+      "id": "s4_duplicate_delivery_and_worker_redelivery",
+      "description": "Real rmq_pg_worker_rv64.bin redelivers msg_id=7 with fresh delivery_tag=2 after ambiguous timeout; distinct effect_id maps to identical dedup_key and DuplicateAcked correlation.",
+      "expected": "logical_apply_count == 1, DuplicateAcked correlated explicitly, ack_duplicate emits rmq_ack"
+    },
+    {
+      "id": "s5_partial_torn_wal_recovery_and_fail_closed",
+      "description": "Bounded trailing truncation recovery on delta.wal preserves last intact committed prefix; mid-log checksum corruption in delta.wal and torn JSON in outbox.wal fail closed.",
+      "expected": "intact prefix seq=5 preserved on torn tail; corrupt mid-log delta.wal and torn outbox.wal rejected without corrupting state"
+    },
+    {
+      "id": "s6_stalled_adapter_fifo_and_secret_0600_isolation",
+      "description": "Stalled durable adapter + stalled loopback TCP sidecar on secret_vault RV64 binary commit 3 secret-bearing transactions without blocking, preserving FIFO outbox order, 0600 secret storage, and zero canary leakage.",
+      "expected": "3 FIFO entries queued with 0 drops, 0600 .secret_state preserved, 0 canary leaks, clean drain when unstalled"
+    },
+    {
+      "id": "s7_zero_full_state_copy_and_zero_mandatory_sidecar_wait",
+      "description": "Warm sandboxed resident_kv_65k_rv64.bin and resident_kv_65k.wasm seeded at 1024 vs 4096 keys under stalled 2000ms TCP sidecar and optional BestEffort drops.",
+      "expected": "29 B delta, identical O(1) wal_bytes_persisted at 1024 and 4096 keys (<1% full snapshot), commit wall << 1000ms despite stalled sidecar"
+    }
+  ]
+}
