@@ -1,0 +1,86 @@
+{
+  "schema_version": "wrela.au.dashboard_panel_manifest.v1",
+  "panel_id": "panel_f0_fresh_calibration_v1",
+  "panel_version": "1.0.0",
+  "panel_status": "active_calibration",
+  "description": "Fresh F0 calibration panel for live historical G4 producer probe under current bwrap+seccomp isolation: 3 shared anchor tasks + 2 fresh canonical specs (counter transition, add1_codec birel) + 1 negative control.",
+  "generator": {
+    "name": "au_dashboard_f0_panel_generator",
+    "version": "1.0.0"
+  },
+  "tasks": [
+    {
+      "task_id": "f0_probe_min_u64_rv64",
+      "name": "min_u64",
+      "spec_path": "cas_seed/canonical/min_u64/spec.wrela",
+      "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
+      "deploy_id": "5fde39ac7576bf3ba4bbf59616a2ff68e05a75d2c28fb9a404ffecfcd4949551",
+      "target": "rv64im",
+      "family": "selection",
+      "difficulty": "L1_selection",
+      "task_role": "positive",
+      "timeout_budget_seconds": 300.0
+    },
+    {
+      "task_id": "f0_probe_add_u64_rv64",
+      "name": "add_u64",
+      "spec_path": "cas_seed/targets/wasm/smoke/smoke_add_u64_rv64.wrela",
+      "behavior_id": "0e60593575629b9332c97ef29154957c3f9064505ebc05348020244a68201df0",
+      "deploy_id": "d45019e251a631b9c2d5e2d3f4ecf50210d961a9429d1dc515d48cb8e4446ecc",
+      "target": "rv64im",
+      "family": "arithmetic",
+      "difficulty": "L1_arithmetic",
+      "task_role": "positive",
+      "timeout_budget_seconds": 300.0
+    },
+    {
+      "task_id": "f0_probe_add_u64_wasm",
+      "name": "add_u64",
+      "spec_path": "cas_seed/targets/wasm/smoke/smoke_add_u64.wrela",
+      "behavior_id": "0e60593575629b9332c97ef29154957c3f9064505ebc05348020244a68201df0",
+      "deploy_id": "dc720e5c98bdc8d9ea45fc3e613b1d6044f7a55a532f7e4f4551cb596b8b4a15",
+      "target": "wasm_int",
+      "family": "arithmetic",
+      "difficulty": "L1_arithmetic",
+      "task_role": "positive",
+      "timeout_budget_seconds": 300.0
+    },
+    {
+      "task_id": "f0_probe_counter_rv64",
+      "name": "counter",
+      "spec_path": "cas_seed/canonical/counter/spec.wrela",
+      "behavior_id": "e9152320a3750721ba039c91602177b5fcb723b14f3010644febad471addb7e2",
+      "deploy_id": "f7055a2d5ad9a59d55abdb0dcdea78e439f6956d1261e64e11cf4bb3e90ebde2",
+      "target": "rv64im",
+      "family": "state_machine",
+      "difficulty": "L2_bounded_transition",
+      "task_role": "positive",
+      "timeout_budget_seconds": 300.0
+    },
+    {
+      "task_id": "f0_probe_add1_codec_rv64",
+      "name": "add1_codec",
+      "spec_path": "cas_seed/canonical/add1_codec/spec.wrela",
+      "behavior_id": "d09c5e3b5495c0ca662f955d90b2f6bb16065476e4b141d40c479bbeaa808112",
+      "deploy_id": "6cb406868eafc6291aeff9b12c9e512d945328872da82483d8942c16de723a3e",
+      "target": "rv64im",
+      "family": "codec_birel",
+      "difficulty": "L2_birel_codec",
+      "task_role": "positive",
+      "timeout_budget_seconds": 300.0
+    },
+    {
+      "task_id": "f0_probe_neg_vacuous_spec",
+      "name": "vacuous_spec",
+      "spec_path": "cas_seed/cheats/vacuous_spec.wrela",
+      "behavior_id": null,
+      "deploy_id": null,
+      "target": "rv64im",
+      "family": "negative_control",
+      "difficulty": "L0_invalid_spec",
+      "task_role": "negative_control",
+      "timeout_budget_seconds": 60.0
+    }
+  ],
+  "panel_sha256": "3b3ed19cc28d4bdf9a0e677e8372883842094d0cbabb24fdfb5d4f989e5d4c7b"
+}

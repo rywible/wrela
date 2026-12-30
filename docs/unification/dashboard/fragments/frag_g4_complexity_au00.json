@@ -1,0 +1,165 @@
+{
+  "schema_version": "wrela.au.dashboard_fragment.v1",
+  "fragment_id": "frag_g4_complexity_au00",
+  "generation_id": "gen0_g4_seed",
+  "fragment_kind": "complexity_observation",
+  "immutable": true,
+  "captured_utc": "2026-12-30T01:59:34Z",
+  "source_provenance": [
+    {
+      "path": "docs/unification/complexity_ledger_g4.json",
+      "sha256": "f3aec7f93754747d6adfcadc55823cb2b972e0fb41a3e0c3fe3c3b86ee8b5f4e",
+      "role": "g4_complexity_ledger"
+    },
+    {
+      "path": ".audit/architectural-unification/au-00.json",
+      "sha256": "15e86a1f5469a2af719622987bd444b4f955b9ae96407910bb47669e330cda07",
+      "role": "au00_live_evidence"
+    }
+  ],
+  "environment_pin": {
+    "producer_id": "g4_curated_reference_calibration",
+    "producer_version": "G4-762bef7",
+    "producer_digest": "654f21ef50d440ad3ae32b8a40f46b220eea2c72702d47d11e3dec1dfcdcd138",
+    "tool_digests": {
+      "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+      "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+      "wrela_bin_sha256": null,
+      "wrela_admit_bin_sha256": null,
+      "lean_toolchain": "leanprover/lean4:v4.37.1"
+    },
+    "library_digests": {
+      "stdlib_manifest_sha256": "ad835b22acb657a691f2342ec15be081cb1b12861339b1ed2d526a739c92a3a5",
+      "prooflib_digests": {
+        "WrelaIR": "7a60551ce54ba9af3ea17eb56c0b53b94df1425d952c355be7fdf407bd897e03"
+      }
+    },
+    "benchmark_generator": {
+      "name": "au_dashboard_au00_seeder",
+      "version": "1.0.0",
+      "digest": "174be6d74b946de78f0ce9cf178dce81e6960f0597da639d45b38372da09e809"
+    },
+    "task_manifest": null,
+    "evaluation_epoch": "epoch_g4_au00_2026_12",
+    "resource_units": {
+      "compute_unit": "vcpu_hours",
+      "time_unit": "wall_seconds",
+      "memory_unit": "mib",
+      "storage_unit": "bytes",
+      "spend_unit": "usd",
+      "gpu_unit": null,
+      "implicit_cpu_gpu_conversion": false
+    },
+    "host_class": {
+      "vm_name": "ip-172-31-3-39",
+      "instance_type": "m7i.8xlarge",
+      "cpu_model": "Intel(R) Xeon(R) Platinum 8488C",
+      "vcpus": 32,
+      "ram_gib": 123.8,
+      "arch": "x86_64",
+      "os": "Linux 7.0.0-1021-aws (x86_64)"
+    },
+    "cache_state": "warm_base_with_isolated_temp_cas",
+    "comparator": {
+      "name": "wrela-admit-6kernel-comparator",
+      "quorum": "6/6",
+      "sandboxed": true,
+      "isolation_policy": "bwrap+seccomp-bpf+clean-temp-cas"
+    },
+    "historical_reproduction": true,
+    "authorizes_installation": false
+  },
+  "payload": {
+    "revision_sha": "db36f14a3ab15e6dff04ca7e7eda15af8cc21f9690e7e33a73b108597f506d2d",
+    "package_id": "AU-00",
+    "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+    "ledger_check_ok": true,
+    "package_allocation": {
+      "tiers_touched": [],
+      "tier_0a_rust_non_test_loc_delta": 0,
+      "tier_0a_lean_non_thm_defs_delta": 0,
+      "tier_0a_lean_theorems_delta": 0,
+      "tier_0b_lean_non_thm_defs_delta": 0,
+      "tier_0b_lean_theorems_delta": 0,
+      "tier_1_rust_non_test_loc_delta": 0,
+      "new_tier_1_recovery_edges": 0,
+      "rationale": "F0 baseline gate is strictly read-only on Tier 0A, Tier 0B, and Tier 1."
+    },
+    "tiers": {
+      "tier_0a": {
+        "counts": {
+          "rust_non_test_loc": 28189,
+          "lean_non_theorem_defs": 1551,
+          "lean_theorems": 1487,
+          "rust_decision_branches": 5937,
+          "rust_pub_interfaces": 816,
+          "parsers": 6,
+          "durable_formats": 5
+        },
+        "deltas_vs_g4": {
+          "rust_non_test_loc": 0,
+          "lean_non_theorem_defs": 0,
+          "lean_theorems": 0
+        },
+        "f0_ceilings": {
+          "rust_non_test_loc": 28189,
+          "lean_non_theorem_defs": 1551,
+          "lean_theorems": 1487
+        },
+        "f5_ceilings": {
+          "rust_non_test_loc": 29469,
+          "lean_non_theorem_defs": 1816,
+          "lean_theorems": 2142
+        },
+        "explicit_violations": []
+      },
+      "tier_0b": {
+        "counts": {
+          "lean_non_theorem_defs": 2197,
+          "lean_theorems": 2166,
+          "lean_files": 28,
+          "registered_target_cones": 8
+        },
+        "deltas_vs_g4": {
+          "lean_non_theorem_defs": 0,
+          "lean_theorems": 0
+        },
+        "f0_ceilings": {
+          "lean_non_theorem_defs": 2197,
+          "lean_theorems": 2166
+        },
+        "f5_ceilings": {
+          "lean_non_theorem_defs": 2922,
+          "lean_theorems": 3236
+        },
+        "explicit_violations": []
+      },
+      "tier_1": {
+        "counts": {
+          "rust_non_test_loc": 20572,
+          "rust_decision_branches": 2963,
+          "rust_pub_interfaces": 627,
+          "parsers": 7,
+          "durable_formats": 7,
+          "runner_states": 22,
+          "normal_edges": 14,
+          "recovery_edges": 22
+        },
+        "deltas_vs_g4": {
+          "rust_non_test_loc": 0,
+          "recovery_edges": 0
+        },
+        "f0_ceilings": {
+          "rust_non_test_loc": 20572,
+          "recovery_edges": 22
+        },
+        "f5_ceilings": {
+          "rust_non_test_loc": 22572
+        },
+        "explicit_violations": []
+      }
+    }
+  },
+  "payload_sha256": "a746370d967bb60e9aa991a7bb08d952c819cdd9b90eebb656bbed26ffe8826b"
+}

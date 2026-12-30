@@ -1,0 +1,5 @@
+{
+  "schema_version": "wrela.au.dashboard_corrections_ledger.v1",
+  "policy": "Append-only provenance ledger. Historical snapshots under docs/unification/dashboard/ are NEVER overwritten in place. Corrections append a content-addressed correction record referencing the exact untouched target_snapshot_sha256 and target_fragment_id.",
+  "corrections": []
+}
