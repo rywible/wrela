@@ -679,8 +679,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-H1, AU-R2, AU-R3, AU-I1. **Owners:** temporal, paired-run and conditional-distribution handoff theorems.
 
-- [ ] Establish the prefix/continuation rule, its composition over successive eligible cuts, and the progress condition for unbounded replacement attempts. Require selection policy to respect public observations and conditional entropy. Cover inherited grants, time and obligations after the switch, not just data conversion.
-- [ ] **Live:** prove the five-tick lease, auction and two-draw examples in contract E. Reject deadline reset, stale capability, secret-conditioned switch, biased restart and an indefinitely preempting switch policy. Check exact finite weights and all small cut positions; do not count replay alone as a theorem.
+- [x] Establish the prefix/continuation rule, its composition over successive eligible cuts, and the progress condition for unbounded replacement attempts. Require selection policy to respect public observations and conditional entropy. Cover inherited grants, time and obligations after the switch, not just data conversion.
+- [x] **Live:** prove the five-tick lease, auction and two-draw examples in contract E. Reject deadline reset, stale capability, secret-conditioned switch, biased restart and an indefinitely preempting switch policy. Check exact finite weights and all small cut positions; do not count replay alone as a theorem.
 
 ### AU-H4 · Bind handoff evidence to an executable cut check
 
