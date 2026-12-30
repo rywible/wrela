@@ -1,0 +1,205 @@
+{
+  "schema_version": "wrela.au.interactions.i1_vectors.v1",
+  "package_id": "AU-I1",
+  "design_contract": "D",
+  "digest_domains": {
+    "profile_law": "wrela.interaction.profile.law.v1",
+    "deployment_binding": "wrela.interaction.deploy.binding.v1"
+  },
+  "closed_profiles": [
+    {
+      "profile_kind": "durable",
+      "status": "required",
+      "max_payload_bytes": 4096,
+      "fixed_initialized": true,
+      "deadline": "no_expiry",
+      "recovery": "persist_and_replay_idempotent",
+      "loss": "zero_loss",
+      "visibility": "redacted_public",
+      "requires_capability": true,
+      "expected_semantic_digest": "046a28ce0c076da5f4dd8019e608bcd123fb9bfb8bef6af07e1921eeab0a604c"
+    },
+    {
+      "profile_kind": "supersedable",
+      "status": "required",
+      "max_payload_bytes": 65536,
+      "fixed_initialized": true,
+      "deadline": "supersede_before_present",
+      "recovery": "discard_partial_retain_last_complete",
+      "loss": "supersede_unpresented_only",
+      "visibility": "public_only",
+      "requires_capability": true,
+      "expected_semantic_digest": "aa280df3986abc51a194132137569ce4d78e77faf7309dceb345c066ac892962"
+    },
+    {
+      "profile_kind": "best_effort",
+      "status": "optional",
+      "max_payload_bytes": 1024,
+      "fixed_initialized": false,
+      "deadline": "drop_on_pressure",
+      "recovery": "drop_and_count",
+      "loss": "bounded_drop_with_accounting",
+      "visibility": "public_only",
+      "requires_capability": true,
+      "expected_semantic_digest": "bf824b65a964f1383ad3573060b947b6ab1e66f2c9c992fd5e26342faefcdc1b"
+    },
+    {
+      "profile_kind": "expiring",
+      "status": "required",
+      "max_payload_bytes": 1024,
+      "fixed_initialized": true,
+      "deadline": {
+        "kind": "epoch_validity_window",
+        "inclusive": true,
+        "max_skew_ticks": 16
+      },
+      "recovery": "reject_stale_or_compensate",
+      "loss": "expire_with_safe_response",
+      "visibility": "public_only",
+      "requires_capability": true,
+      "expected_semantic_digest": "af6245452a4e686a73d854ec95b64c3fdc0714bd399c7eeea468b21ff1f6f82c"
+    }
+  ],
+  "deployment_vs_semantic_edit_vectors": [
+    {
+      "id": "deploy_only_label_endpoint_capacity_edit",
+      "category": "deployment_only",
+      "base_profile_kind": "durable",
+      "deployment_a": {
+        "label": "booking.receipt.prod",
+        "endpoint": "127.0.0.1:9101",
+        "buffer_capacity": 256,
+        "physical_sla_ticks": 50,
+        "expected_deployment_digest": "efc16f3d9d09f174081a6954cf429544fd0cb90808030866b41e9e098ff11ec1"
+      },
+      "deployment_b": {
+        "label": "booking.receipt.staging",
+        "endpoint": "127.0.0.1:19101",
+        "buffer_capacity": 512,
+        "physical_sla_ticks": 200,
+        "expected_deployment_digest": "c876d4e398661354d9ed9302b3d6e3efa778e6ebe585cc71d097f30c0967ac82"
+      },
+      "expected_semantic_digest_equal": true,
+      "expected_deployment_digest_equal": false,
+      "expected_semantic_digest": "046a28ce0c076da5f4dd8019e608bcd123fb9bfb8bef6af07e1921eeab0a604c"
+    },
+    {
+      "id": "semantic_visibility_edit_changes_digest",
+      "category": "semantic_law_change",
+      "base_profile_kind": "durable",
+      "mutated_visibility": "public_only",
+      "expected_base_semantic_digest": "046a28ce0c076da5f4dd8019e608bcd123fb9bfb8bef6af07e1921eeab0a604c",
+      "expected_mutated_semantic_digest": "8bd0dbd1ea66608405f6315d9337165e75cd1b7d79a42203c66bb487cc88e425",
+      "expected_semantic_digest_equal": false
+    }
+  ],
+  "positive_mixed_decision_vectors": [
+    {
+      "id": "pos_mixed_receipt_and_sample_ready",
+      "description": "Single mixed transition commits a required durable booking receipt and emits an optional best-effort public sample in exact cross-port order.",
+      "obs": { "owner_epoch": 1, "clock_epoch": 1, "clock_tick": 100, "authority_valid": true },
+      "pre_state": [1000, 0],
+      "candidate_post_state": [750, 250],
+      "prev_seq": 0,
+      "business_accepted": true,
+      "optional_sink_ready": true,
+      "allowed_effects": ["booking_receipt", "public_sample"],
+      "proposed_ports": ["booking_receipt", "public_sample"],
+      "expected_outcome": "committed",
+      "expected_commit_seq": 1,
+      "expected_emitted_ports": ["booking_receipt", "public_sample"],
+      "expected_dropped_count": 0,
+      "expected_phases": ["observe", "transition", "commit", "interact"]
+    },
+    {
+      "id": "pos_mixed_receipt_commits_when_optional_sink_saturated",
+      "description": "Saturated best-effort optional sink drops sample with accounting without aborting durable booking commit.",
+      "obs": { "owner_epoch": 1, "clock_epoch": 1, "clock_tick": 100, "authority_valid": true },
+      "pre_state": [1000, 0],
+      "candidate_post_state": [750, 250],
+      "prev_seq": 4,
+      "business_accepted": true,
+      "optional_sink_ready": false,
+      "allowed_effects": ["booking_receipt", "public_sample"],
+      "proposed_ports": ["booking_receipt", "public_sample"],
+      "expected_outcome": "committed",
+      "expected_commit_seq": 5,
+      "expected_emitted_ports": ["booking_receipt"],
+      "expected_dropped_count": 1,
+      "expected_phases": ["observe", "transition", "commit", "interact"]
+    },
+    {
+      "id": "pos_supersedable_complete_frame_and_expiring_valid_cmd",
+      "description": "Complete initialized supersedable frame and in-window expiring command commit together in order.",
+      "obs": { "owner_epoch": 2, "clock_epoch": 2, "clock_tick": 50, "authority_valid": true },
+      "pre_state": [1, 2],
+      "candidate_post_state": [2, 3],
+      "prev_seq": 10,
+      "business_accepted": true,
+      "optional_sink_ready": true,
+      "allowed_effects": ["public_frame", "leased_cmd"],
+      "proposed_ports": ["public_frame", "leased_cmd"],
+      "expiring_epoch_deadline": [2, 50],
+      "expected_outcome": "committed",
+      "expected_commit_seq": 11,
+      "expected_emitted_ports": ["public_frame", "leased_cmd"],
+      "expected_dropped_count": 0,
+      "expected_phases": ["observe", "transition", "commit", "interact"]
+    }
+  ],
+  "negative_rejection_vectors": [
+    {
+      "id": "neg_contradictory_durable_with_expiry_window",
+      "category": "contradictory_deadline_recovery",
+      "expected_error": "ContradictoryDeadlineRecovery"
+    },
+    {
+      "id": "neg_contradictory_expiring_with_idempotent_replay",
+      "category": "contradictory_deadline_recovery",
+      "expected_error": "ContradictoryDeadlineRecovery"
+    },
+    {
+      "id": "neg_lossy_best_effort_substitute_for_durable_receipt",
+      "category": "lossy_substitute_for_required",
+      "expected_error": "LossySubstituteForRequired"
+    },
+    {
+      "id": "neg_capability_free_profile_law",
+      "category": "capability_free_adapter_write",
+      "expected_error": "CapabilityRequired"
+    },
+    {
+      "id": "neg_capability_denied_adapter_write_atomic_reject",
+      "category": "capability_free_adapter_write",
+      "expected_outcome": "atomic_rejected",
+      "expected_emitted_count": 0,
+      "expected_phases": ["observe", "transition"]
+    },
+    {
+      "id": "neg_secret_widening_on_best_effort_port",
+      "category": "secret_disclosure_widening",
+      "expected_error": "SecretDisclosureWidening"
+    },
+    {
+      "id": "neg_uninitialized_supersedable_frame_atomic_reject",
+      "category": "partial_frame_forbidden",
+      "expected_outcome": "atomic_rejected",
+      "expected_emitted_count": 0,
+      "expected_phases": ["observe", "transition"]
+    },
+    {
+      "id": "neg_expired_command_at_authoritative_boundary",
+      "category": "stale_expiring_command",
+      "expected_outcome": "atomic_rejected",
+      "expected_emitted_count": 0,
+      "expected_phases": ["observe", "transition"]
+    },
+    {
+      "id": "neg_optional_sample_cannot_authorize_rejected_business_tx",
+      "category": "optional_non_authorization",
+      "expected_outcome": "atomic_rejected",
+      "expected_emitted_count": 0,
+      "expected_phases": ["observe", "transition"]
+    }
+  ]
+}
