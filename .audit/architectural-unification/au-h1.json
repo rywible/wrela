@@ -6,8 +6,9 @@
   "owner": "handoff_judgment_owner",
   "status": "passed",
   "base_sha": "52c7a7f50f649f5c0d14885a38a7007f2fadaba1985f557731df63930f36ae03",
+  "candidate_sha": "9e16a3137a5b47b8bde8253da9a0753281f8e407c7753185e6b45f4b6315eb4d",
   "branch": "t3/au-h1-handoff-judgment-cut-class",
-  "timestamp_utc": "2026-12-30T02:29:17Z",
+  "timestamp_utc": "2026-12-30T02:53:22Z",
   "depends_on": [
     "AU-00"
   ],
@@ -25,12 +26,12 @@
     {
       "name": "WrelaTargets.Domains.Handoff.Judgment",
       "path": "lean/targets/WrelaTargets/Domains/Handoff/Judgment.lean",
-      "sha256": "5a8c5bec49ca8cb80e4cf6cededd25476aa23c5db5e4542a338cd49687aaf71c"
+      "sha256": "3eb48a8d8c021cec6147ed38a8374c103bb70d0331cc2514d4d27b2c210a3baf"
     },
     {
       "name": "wrela_serve_core::handoff",
       "path": "runtime/wrela-serve-core/src/handoff/mod.rs",
-      "sha256": "4dcd1ba95907bfd53cf614d6b88d5f950d23948f3b01c7d59c6157278c685936"
+      "sha256": "ec4c13b45e011f3c012b19d0416bb8aac388bdd8acdfd54cabae9e8f4cea4d51"
     },
     {
       "name": "au_h1_cuts_fixture",
@@ -40,42 +41,49 @@
     {
       "name": "WrelaCI.AuHandoffTests",
       "path": "lean/ci/WrelaCI/AuHandoffTests.lean",
-      "sha256": "cdef478fe19e0478e3698510ad83fb34f91ab56253ffbd29a5cbb7d0fab12ffb"
+      "sha256": "3a1bb841165ac6804014d311c71bbc2e1469879e1a982d053d2caf9a3bd9fc57"
     }
   ],
   "vector_digests": {
-    "WrelaTargets.Domains.Handoff.Judgment": "5a8c5bec49ca8cb80e4cf6cededd25476aa23c5db5e4542a338cd49687aaf71c",
-    "wrela_serve_core::handoff": "4dcd1ba95907bfd53cf614d6b88d5f950d23948f3b01c7d59c6157278c685936",
+    "WrelaTargets.Domains.Handoff.Judgment": "3eb48a8d8c021cec6147ed38a8374c103bb70d0331cc2514d4d27b2c210a3baf",
+    "wrela_serve_core::handoff": "ec4c13b45e011f3c012b19d0416bb8aac388bdd8acdfd54cabae9e8f4cea4d51",
     "au_h1_cuts_fixture": "ac1566f85e1053dc8cbbebbce8f7782c47e71e9170f2d1e13b8b43aba355c55b",
-    "WrelaCI.AuHandoffTests": "cdef478fe19e0478e3698510ad83fb34f91ab56253ffbd29a5cbb7d0fab12ffb"
+    "WrelaCI.AuHandoffTests": "3a1bb841165ac6804014d311c71bbc2e1469879e1a982d053d2caf9a3bd9fc57"
   },
   "positive_fixtures": [
     {
       "id": "lean_judgment_and_ci_suite",
       "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.Handoff.Judgment WrelaCI.AuHandoffTests",
-      "expected": "16/16 jobs pass; axioms strictly in {propext, Quot.sound, Classical.choice}; 0 transitive RV64 imports",
-      "observed": "Build completed successfully (16 jobs); 14 #print axioms verified strictly standard; rv64_imports=[]",
+      "expected": "16/16 jobs pass; dynamic Lean.collectAxioms strictly in {propext, Quot.sound, Classical.choice}; 0 transitive RV64 imports",
+      "observed": "Build completed successfully (16 jobs); 24 dynamic Lean.collectAxioms verified strictly standard; rv64_imports=[]",
       "passed": true
     },
     {
       "id": "rust_serve_core_nextest_ci",
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core",
-      "expected": "77/77 tests pass including all 4 handoff_cut_tests",
-      "observed": "77 tests run: 77 passed, 0 skipped (33.028s)",
+      "expected": "80/80 tests pass including all 7 handoff_cut_tests (enumeration, support matrix, adversarial checks, R1, R2-R4, R5a-R5c)",
+      "observed": "Summary [  29.004s] 80 tests run: 80 passed, 0 skipped",
       "passed": true
     },
     {
       "id": "equal_public_snapshot_divergence_pending_and_lease",
-      "command": "cargo nextest run -p wrela-serve-core --test handoff_cut_tests",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core",
       "expected": "Funded booking (clean vs pending receipt), idempotent worker (clean vs pending ACK), and 5-tick lease (tick 4/5 vs tick 5/5) share identical public_snapshot_digest yet yield strictly distinct HandoffDecision records",
       "observed": "All 3 equal-snapshot divergence witnesses verified in both Lean (Judgment.lean + AuHandoffTests.lean) and Rust (handoff_cut_tests.rs + cas_seed/handoff/h1_cuts.json)",
       "passed": true
     },
     {
       "id": "cut_class_factorization_and_reflexivity_and_non_symmetry",
-      "command": "lake build WrelaTargets.Domains.Handoff.Judgment WrelaCI.AuHandoffTests",
-      "expected": "factorization_implies_replaceable, replaceable_refl, replaceable_not_symmetric, booking_replaceable_refl_instance, booking_factorization_instance typecheck without sorry",
+      "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.Handoff.Judgment WrelaCI.AuHandoffTests",
+      "expected": "Hardened Replaceable, factorization_implies_replaceable (genuinely consuming exportTotal, exportInImportDomain, policyMatchesClass, and 2-summary publicSwitchInvariance), replaceable_refl, and strengthened replaceable_not_symmetric typecheck without sorry",
       "observed": "All theorems kernel-checked with axioms strictly within {propext, Quot.sound, Classical.choice}",
+      "passed": true
+    },
+    {
+      "id": "secret_refusal_sanitized_and_replayable_r1",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core",
+      "expected": "Every secret-refusal HandoffDecisionRecord emitted by validate_cut_descriptor carries clean sanitized reason 'confidential_data_forbidden' and round-trips Ok through parse_verified",
+      "observed": "regression_r1_secret_refusals_are_sanitized_and_replayable passed across all 5 SECRET_KEYS tokens, mixed case, hex canary, and decimal canary",
       "passed": true
     }
   ],
@@ -106,68 +114,94 @@
       "expected_first_rejection_boundary": "handoff_decision_parse_verified",
       "observed_first_rejection_boundary": "handoff_decision_parse_verified",
       "rejected": true,
-      "diagnostic": "Rejected embedded secret_payload key, hex/decimal raw secret canaries in refusal reason, smuggled canary in obligation_kinds, and tampered record_digest"
+      "diagnostic": "Rejected embedded secret_payload key, hex/decimal raw secret canaries in refusal reason, and tampered record_digest; smuggled descriptor canaries emit replayable sanitized 'confidential_data_forbidden'"
     },
     {
-      "id": "neg_repr_changing_code_only_unsupported",
-      "expected_first_rejection_boundary": "handoff_cut_validation",
-      "observed_first_rejection_boundary": "handoff_cut_validation",
+      "id": "neg_r2_r3_r4_cut_class_spoofing_and_missing_keys",
+      "expected_first_rejection_boundary": "handoff_cut_validation_and_parse",
+      "observed_first_rejection_boundary": "handoff_cut_validation_and_parse",
       "rejected": true,
-      "diagnostic": "Refused { reason: \"unsupported_cut_class: cut class requires explicit transfer proof\" } (Lean + Rust)"
+      "diagnostic": "Rejected lease_5tick quiescent/code_only spoofs, secret_auction quiescent/code_only/ZERO/Lean some \"\" spoofs, pending outbox+code_only/omitted-tag spoofs, and missing optional JSON keys fail-closed (Lean + Rust)"
     },
     {
-      "id": "neg_unfenced_owner_and_epoch_regression",
-      "expected_first_rejection_boundary": "handoff_cut_validation",
-      "observed_first_rejection_boundary": "handoff_cut_validation",
+      "id": "neg_r5_zero_digests_bounds_and_u32_overflow",
+      "expected_first_rejection_boundary": "handoff_cut_validation_and_parse",
+      "observed_first_rejection_boundary": "handoff_cut_validation_and_parse",
       "rejected": true,
-      "diagnostic": "Refused { reason: \"unfenced_owner\" } / Refused { reason: \"epoch_regression\" } (Lean + Rust)"
+      "diagnostic": "Rejected ZERO obligations_digest on non-empty/lease cuts, >MAX_OBLIGATION_KINDS at CutDescriptor::from_json parse time, ZERO cut_digest / DrainRequired{0} / empty or >256B reason in HandoffDecisionRecord::from_json, and u32::MAX+1 pending_count_overflow"
+    },
+    {
+      "id": "neg_exploit_l1_fake_replaceable_boundary",
+      "expected_first_rejection_boundary": "lean_kernel_proof_gate",
+      "observed_first_rejection_boundary": "lean_kernel_proof_gate",
+      "rejected": true,
+      "diagnostic": "neg_exploit_L1_fake_boundary_rejected proved fake obligationPreserved, empty preCommitCrash, and forging obsProject cannot satisfy Replaceable"
+    },
+    {
+      "id": "neg_exploit_l2_secret_biased_switch_policy",
+      "expected_first_rejection_boundary": "lean_kernel_proof_gate",
+      "observed_first_rejection_boundary": "lean_kernel_proof_gate",
+      "rejected": true,
+      "diagnostic": "neg_exploit_L2_secret_biased_policy_fails_publicSwitchInvariance proved secretBiasedPolicy cannot satisfy 2-summary MixedHistoryLaws.publicSwitchInvariance"
     }
   ],
   "commands": [
     {
       "command": "cargo fmt --check",
       "exit_code": 0,
-      "vm": "wrela-aws-heavy"
+      "wall_seconds": 1.784,
+      "peak_rss_mib": 90.8
     },
     {
       "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.Handoff.Judgment WrelaCI.AuHandoffTests",
       "exit_code": 0,
-      "vm": "wrela-aws-heavy"
+      "wall_seconds": 0.174,
+      "peak_rss_mib": 119.02
+    },
+    {
+      "command": "lake env lean --stdin (dynamic Lean.collectAxioms + zero-RV64 transitive import check)",
+      "exit_code": 0,
+      "wall_seconds": 0.952,
+      "peak_rss_mib": 1852.62
     },
     {
       "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
       "exit_code": 0,
-      "vm": "wrela-aws-heavy"
+      "wall_seconds": 0.102,
+      "peak_rss_mib": 37.09
     },
     {
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core",
       "exit_code": 0,
-      "vm": "wrela-aws-heavy",
-      "wall_seconds": 33.028
+      "wall_seconds": 29.145,
+      "peak_rss_mib": 499.68
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --strict",
       "exit_code": 0,
-      "vm": "wrela-aws-heavy"
+      "wall_seconds": 2.198,
+      "peak_rss_mib": 90.56
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --self-test",
       "exit_code": 0,
-      "vm": "wrela-aws-heavy"
+      "wall_seconds": 1.708,
+      "peak_rss_mib": 38.35
     },
     {
       "command": "python3 scripts/au_complexity_ledger.py --check --package AU-H1 --allow-identity-change --json",
       "exit_code": 0,
-      "vm": "wrela-aws-heavy"
+      "wall_seconds": 1.503,
+      "peak_rss_mib": 31.2
     }
   ],
   "proof_scope": {
     "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
     "core_kernel_id_unchanged": true,
     "runtime_id_baseline": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
-    "runtime_id": "7403d11565eeab0eb77faeb3ff4aae0a24a0e9083c821685000752dfa23076c3",
+    "runtime_id": "98689b9405950278a3dfca855877df0f5d6efc188ef3ee4c5a2e9a82697d6935",
     "runtime_id_unchanged": false,
-    "handoff_target_cone_id": "83ef11d292aa70e0d2cd61ace3577e8d1aac2ec3bc050b670b547a00948e1ba6",
+    "handoff_target_cone_id": "b7dfe968b3213692ff9dce63998f878db263e8105df524e7776f20189f9dc92c",
     "handoff_target_cone_modules": [
       "WrelaTargets.Domains.Handoff.Judgment"
     ],
@@ -193,6 +227,10 @@
         "propext",
         "Classical.choice"
       ],
+      "WrelaTargets.Domains.Handoff.Judgment.reprChanging_codeOnly_unsupported": [
+        "propext",
+        "Classical.choice"
+      ],
       "WrelaTargets.Domains.Handoff.Judgment.publicView_independent_of_private_state": [],
       "WrelaTargets.Domains.Handoff.Judgment.theorem_identity_independent_of_private_state": [],
       "WrelaTargets.Domains.Handoff.Judgment.replaceable_refuses_distributed": [
@@ -208,7 +246,27 @@
         "Classical.choice",
         "Quot.sound"
       ],
+      "WrelaTargets.Domains.Handoff.Judgment.narrow_to_wide_replaceable": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
       "WrelaTargets.Domains.Handoff.Judgment.replaceable_not_symmetric": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaTargets.Domains.Handoff.Judgment.distributed_cut_decision_refused": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaTargets.Domains.Handoff.Judgment.unknown_schema_refused": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaTargets.Domains.Handoff.Judgment.missing_required_obligation_refused": [
         "propext",
         "Classical.choice",
         "Quot.sound"
@@ -247,9 +305,32 @@
         "propext",
         "Classical.choice",
         "Quot.sound"
+      ],
+      "WrelaCI.AuHandoffTests.neg_r2_lease_5tick_spoof_rejected": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaCI.AuHandoffTests.neg_r3_secret_auction_spoof_and_empty_digest_rejected": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaCI.AuHandoffTests.neg_r4_outbox_code_only_and_missing_tag_spoof_rejected": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaCI.AuHandoffTests.neg_exploit_L1_fake_boundary_rejected": [
+        "propext",
+        "Classical.choice"
+      ],
+      "WrelaCI.AuHandoffTests.neg_exploit_L2_secret_biased_policy_fails_publicSwitchInvariance": [
+        "propext",
+        "Quot.sound"
       ]
     },
-    "notes": "Zero Tier 0A modifications; core_kernel_id preserved bit-for-bit; zero transitive RV64 imports; Tier 1 Rust strictly #![forbid(unsafe_code)] with zero external crates."
+    "notes": "Zero Tier 0A modifications; core_kernel_id preserved bit-for-bit; zero transitive RV64 imports; Tier 1 Rust strictly #![forbid(unsafe_code)] with zero external crates and within <=300 LOC budget (298/300)."
   },
   "complexity_delta": {
     "tier_0a_rust_non_test_delta": 0,
@@ -257,7 +338,7 @@
     "tier_0a_lean_theorems_delta": 0,
     "tier_0b_lean_defs_delta": 60,
     "tier_0b_lean_theorems_delta": 21,
-    "tier_1_rust_non_test_delta": 297,
+    "tier_1_rust_non_test_delta": 298,
     "tier_1_recovery_edges_delta": 0,
     "within_budget": true,
     "budget_limits": {
@@ -269,5 +350,50 @@
       "tier_1_rust_non_test_loc_delta": 300,
       "new_tier_1_recovery_edges": 1
     }
+  },
+  "resource_samples": [
+    {
+      "command": "cargo fmt --check",
+      "wall_seconds": 1.784,
+      "peak_rss_mib": 90.8
+    },
+    {
+      "command": "lake env lean --stdin (dynamic Lean.collectAxioms + zero-RV64 transitive import check)",
+      "wall_seconds": 0.952,
+      "peak_rss_mib": 1852.62
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core",
+      "wall_seconds": 29.145,
+      "peak_rss_mib": 499.68
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "wall_seconds": 2.198,
+      "peak_rss_mib": 90.56
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "wall_seconds": 1.708,
+      "peak_rss_mib": 38.35
+    },
+    {
+      "command": "python3 scripts/au_complexity_ledger.py --check --package AU-H1 --allow-identity-change --json",
+      "wall_seconds": 1.503,
+      "peak_rss_mib": 31.2
+    }
+  ],
+  "unresolved_assumptions": [
+    "Inherited G4 runtime and external-adapter assumptions documented in docs/expansion/RELEASE_REPORT.md section 8.",
+    "AU-H1 defines the directional Replaceable judgment, cut-class factorization interface, and Tier 1 cut descriptor/decision validator; linear N+N seats export/import proofs (AU-H2), mixed-history temporal/lottery/secrecy proofs (AU-H3), activation-record binding (AU-H4), and fenced single-owner activation protocol wiring (AU-H5/AU-X4) remain scoped to their respective follow-on packages.",
+    "Distributed consensus cuts remain explicitly unsupported across all transfer modes in single-owner F4 handoff scope."
+  ],
+  "host_context": {
+    "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_wrela_aws_heavy_au_h1_impl"
   }
 }
