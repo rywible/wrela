@@ -1,0 +1,11 @@
+[package]
+name = "au-h2-live-driver"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+wrela-admit = { path = "../../../../tcb/wrela-admit" }
+wrela-serve-core = { path = "../../../../runtime/wrela-serve-core" }

@@ -1,0 +1,455 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-H2",
+  "gate": null,
+  "track": "H",
+  "owner": "handoff_transfer_owner",
+  "status": "passed",
+  "base_sha": "4f251513fdf8e80e25c10a7d2f176031b2591735f69304323523d9ec553d6361",
+  "candidate_sha": "79b4b8aca2e39a8e0afbf30aaf1de3db789c3f082f9a5f78e9f73bf7f4af8ee7",
+  "branch": "t3/au-h2-linear-n-n-export-import-transfer",
+  "timestamp_utc": "2026-12-30T05:57:24Z",
+  "depends_on": [
+    "AU-H1",
+    "AU-I2"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    ".audit/architectural-unification/au-h2.json",
+    "cas_seed/handoff/h2/driver/.gitignore",
+    "cas_seed/handoff/h2/driver/Cargo.toml",
+    "cas_seed/handoff/h2/driver/src/main.rs",
+    "cas_seed/handoff/h2/verify_h2.py",
+    "lean/ci/WrelaCI/AuHandoffTransferTests.lean",
+    "lean/targets/WrelaTargets/Domains/Handoff/Transfer.lean"
+  ],
+  "public_interfaces": [
+    {
+      "name": "WrelaTargets.Domains.Handoff.Transfer",
+      "path": "lean/targets/WrelaTargets/Domains/Handoff/Transfer.lean",
+      "sha256": "91af9e5d31972c77bb9bc828fcdaa29c6020eececf1cc5db0f7f12a70a6759d2"
+    },
+    {
+      "name": "WrelaCI.AuHandoffTransferTests",
+      "path": "lean/ci/WrelaCI/AuHandoffTransferTests.lean",
+      "sha256": "9c4477e2a66a697690d3ee2faf4f5722b24524fb5cf1f3ea54a19b178c7dcdfe"
+    },
+    {
+      "name": "au_h2_live_driver_manifest",
+      "path": "cas_seed/handoff/h2/driver/Cargo.toml",
+      "sha256": "82e32eb0a0a150f0f6b6b525f29d4652b168a01c6c9aa850c0f0c84a758fb28c"
+    },
+    {
+      "name": "au_h2_live_driver_src",
+      "path": "cas_seed/handoff/h2/driver/src/main.rs",
+      "sha256": "bf68f18ea6bd15284ef1ded0d817e44e979f0811b6b18c7ca8c826871aa5ba58"
+    },
+    {
+      "name": "au_h2_verify_harness",
+      "path": "cas_seed/handoff/h2/verify_h2.py",
+      "sha256": "da331144787601d81a108f34afeca1fc2d05d1fddbb4ad1c54587e996041b1ae"
+    }
+  ],
+  "vector_digests": {
+    "WrelaTargets.Domains.Handoff.Transfer": "91af9e5d31972c77bb9bc828fcdaa29c6020eececf1cc5db0f7f12a70a6759d2",
+    "WrelaCI.AuHandoffTransferTests": "9c4477e2a66a697690d3ee2faf4f5722b24524fb5cf1f3ea54a19b178c7dcdfe",
+    "au_h2_live_driver_manifest": "82e32eb0a0a150f0f6b6b525f29d4652b168a01c6c9aa850c0f0c84a758fb28c",
+    "au_h2_live_driver_src": "bf68f18ea6bd15284ef1ded0d817e44e979f0811b6b18c7ca8c826871aa5ba58",
+    "au_h2_verify_harness": "da331144787601d81a108f34afeca1fc2d05d1fddbb4ad1c54587e996041b1ae",
+    "split_mask_wasm_5th_impl": "75554874605d26e4bf887fa84df2226dc732abe48dc04ae5523a9fd98b7fd819",
+    "extracted_rv64_seats_bitset": "e1790f753a90a4d1d667c51a86eebd7fed17d0405fcceba5547f27f2b355d09b",
+    "extracted_rv64_seats_sorted_set": "d7571d363baaa4f4ff40fe7f4ea4421db416938095ae102b4b2a068e4cc7f6d1",
+    "extracted_rv64_funded_ledger": "ddb10740e2f883e9f9971c92880feb6976162ad87686a64de6809432a488094c",
+    "extracted_wasm_seats_bitset": "72e9a28da59aed67d024908b70ccd8591075d8ad518f44575969fadddeb6e8ec",
+    "extracted_wasm_seats_sorted_set": "490fa5427ee489cdfbaf47c73ac0435d720b5ed5c73def98d7eb96e901793540",
+    "extracted_wasm_funded_ledger": "2f7c6aa17173e0d98eb6a83e705a13f0cbe5e58ec59866fe6574b81d5f996399"
+  },
+  "positive_fixtures": [
+    {
+      "id": "lean_transfer_and_ci_suite_and_dynamic_axiom_sweep",
+      "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.Handoff.Transfer WrelaCI.AuHandoffTransferTests",
+      "expected": "Zero sorry/custom axioms; dynamic Lean.collectAxioms over all Transfer + CI theorems strictly in {propext, Quot.sound, Classical.choice}; zero transitive Rv64/HyperProbReflect/WrelaCI imports",
+      "observed": "Build completed successfully (22 jobs); 193 theorems dynamically audited strictly standard; transitive_wrela_imports=['WrelaCore.Core.DataAndStreams', 'WrelaCore.Core.RelationalContract', 'WrelaCore.Core.RelationsAndOwnership', 'WrelaCore.Refinement.Basic', 'WrelaCore.Refinement.Composition', 'WrelaCore.Semantics', 'WrelaTargets.Domains.Handoff.Judgment']",
+      "passed": true
+    },
+    {
+      "id": "linear_n_plus_n_20_ordered_seats_transfers_live",
+      "command": "bash scripts/run_guarded.sh python3 cas_seed/handoff/h2/verify_h2.py",
+      "expected": "All 12 ordered non-identity pairs of 4 base seats realizations + 8 new pairs of 5th SplitMaskWasm realization pass live across empty, partial (hole/tie), and full cuts with rejected full-capacity reserve and resident delta replay parity",
+      "observed": "20/20 ordered seats pairs passed live in QEMU+Wasmtime (12 base + 8 fifth-impl SplitMaskWasm 365B); canonical bytes 646-652B (empty), 651-657B (partial), 827-833B (full); 5/5 resident deltas replayed per pair (wall=13.676s)",
+      "passed": true
+    },
+    {
+      "id": "specialized_direct_and_code_only_vs_canonical_cost",
+      "command": "bash scripts/run_guarded.sh python3 cas_seed/handoff/h2/verify_h2.py",
+      "expected": "Bidirectional BitsetRv64 <-> BitsetWasm direct 8B transfer parity and CodeOnly 0B < Direct 8B < Canonical wire-byte ordering",
+      "observed": "code_only=0B < direct=8B < canonical=651B (ratio=81.37x); bidirectional direct parity=True",
+      "passed": true
+    },
+    {
+      "id": "effectful_ledger_and_worker_cross_target_handoff",
+      "command": "bash scripts/run_guarded.sh python3 cas_seed/handoff/h2/verify_h2.py",
+      "expected": "funded_ledger RV64 -> Wasm -> RV64 conserves 2000 supply, preserves exact DurableEffectIdentity and dedup (logical_apply=1, duplicate_acked=1, total_distinct=3); rmq_pg_worker RV64 -> Wasm preserves pending ACK and dedup mask",
+      "observed": "effect_id=d23ed3ed2c204e52... preserved bit-identically; dedup_logical_apply_count=1, dedup_duplicate_acked_count=1, total_distinct_transfers_applied=3, ledger_cp=1300B, worker_cp=1204B, worker_pending_ack_preserved=True, worker_dedup_preserved=True",
+      "passed": true
+    },
+    {
+      "id": "reversible_v1_v2_schema_migration_live",
+      "command": "bash scripts/run_guarded.sh python3 cas_seed/handoff/h2/verify_h2.py",
+      "expected": "Bijective v1 (RV64) -> v2 (Wasm) -> v1 (RV64) schema migration preserves exact seat occupancy and continuation",
+      "observed": "reversible_v1_v2_v1_live_passed=True and Lean theorem seats_schema_v1_v2_bidirectional_replaceable kernel-checked",
+      "passed": true
+    },
+    {
+      "id": "driver_fmt_clippy_and_tcb_boundaries",
+      "command": "cargo fmt --manifest-path cas_seed/handoff/h2/driver/Cargo.toml -- --check && bash scripts/run_guarded.sh cargo clippy --manifest-path cas_seed/handoff/h2/driver/Cargo.toml --all-targets -- -D warnings && python3 scripts/check_tcb_boundaries.py --strict && python3 scripts/check_tcb_boundaries.py --self-test",
+      "expected": "Zero formatting diffs, zero clippy warnings (#![forbid(unsafe_code)], zero 3rd-party crates), zero TCB boundary violations, all self-tests pass",
+      "observed": "check_tcb_boundaries [PASS] total_kernel_id_loc=79852 (lean=48677, rust=31175) violations=0; fmt, clippy -D warnings, and check_tcb_boundaries --self-test all exited 0",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "neg_1_incompatible_schemas",
+      "expected_first_rejection_boundary": "checkpoint_import_and_handoff_cut_validation",
+      "observed_first_rejection_boundary": "checkpoint_import_and_handoff_cut_validation",
+      "rejected": true,
+      "diagnostic": "Cross-behavior seats->funded_ledger rejected (behavior_id mismatch), same-behavior schema type mismatch rejected (incompatible checkpoint schema), and unknown handoff schema refused (unknown_schema)"
+    },
+    {
+      "id": "neg_2_stale_epoch_and_private_resume",
+      "expected_first_rejection_boundary": "resident_resume_and_handoff_fence",
+      "observed_first_rejection_boundary": "resident_resume_and_handoff_fence",
+      "rejected": true,
+      "diagnostic": "Rejected stale epoch (StaleOrFutureEpoch), wrong receipt/target/repr bindings, stale checkpoint replay (epoch 1 < active epoch 6), unfenced_owner, and epoch_regression"
+    },
+    {
+      "id": "neg_3_out_of_domain_and_insufficient_destination_size",
+      "expected_first_rejection_boundary": "repr_codec_and_import_validator",
+      "observed_first_rejection_boundary": "repr_codec_and_import_validator",
+      "rejected": true,
+      "diagnostic": "Rejected SortedSet64 10w<12 seats, Bitset64/SplitMaskCodec seat 64 OOB, ResidentDeltaStore max_keys=8<12, cap-32 validator seat 40 OOB, plus Lean neg_out_of_domain_import_rejected"
+    },
+    {
+      "id": "neg_4_lossy_one_way_reverse_migration_refused",
+      "expected_first_rejection_boundary": "handoff_cut_and_schema_import",
+      "observed_first_rejection_boundary": "handoff_cut_and_schema_import",
+      "rejected": true,
+      "diagnostic": "Labeled one-way DetailedSeatsV1->AggregateCountV2 (collision 1#64 and 2#64 -> count 1) refused on reverse rollback across Lean (seatsOneWay_rollback_refused), handoff (unknown_schema), import (incompatible checkpoint schema), and codec (missing taken)"
+    },
+    {
+      "id": "neg_5_equal_bytes_different_invariants_code_only",
+      "expected_first_rejection_boundary": "handoff_cut_validation_and_lean_proof",
+      "observed_first_rejection_boundary": "handoff_cut_validation_and_lean_proof",
+      "rejected": true,
+      "diagnostic": "Raw 8B word 0b11 yields seat 2 under taken-mask vs seat 0 under free-mask; CodeOnly refused (unsupported_cut_class: cut class requires explicit transfer proof) and Lean neg_equal_bytes_different_invariants_codeOnly_rejected"
+    },
+    {
+      "id": "neg_6_secret_leak_rejected",
+      "expected_first_rejection_boundary": "handoff_secret_isolation_gate",
+      "observed_first_rejection_boundary": "handoff_secret_isolation_gate",
+      "rejected": true,
+      "diagnostic": "Smuggled canary 0xdeadbeefcafebabe and secret_payload key in CutDescriptor emit sanitized replayable refusal confidential_data_forbidden; decision parser rejects forbidden secret field; ProbabilisticSecret without commitment refused (missing_secret_commitment)"
+    },
+    {
+      "id": "neg_7_corrupted_and_truncated_checkpoint_rejected",
+      "expected_first_rejection_boundary": "checkpoint_integrity_verification",
+      "observed_first_rejection_boundary": "checkpoint_integrity_verification",
+      "rejected": true,
+      "diagnostic": "On-disk sequence tamper rejected (checkpoint integrity mismatch), truncated JSON rejected (malformed canonical checkpoint), and in-memory digest tamper rejected by import_checkpoint_atomic with zero state mutation"
+    },
+    {
+      "id": "neg_8_unsupported_cut_combinations_rejected",
+      "expected_first_rejection_boundary": "handoff_cut_validation",
+      "observed_first_rejection_boundary": "handoff_cut_validation",
+      "rejected": true,
+      "diagnostic": "CutClass::Distributed refused across all 4 transfer modes (distributed consensus cuts are unsupported) and TransferMode::CodeOnly refused across ReprChanging, OutstandingEffect, LeaseConcurrent, and ProbabilisticSecret"
+    },
+    {
+      "id": "neg_9_interrupted_compaction_and_swap_recovery",
+      "expected_first_rejection_boundary": "compaction_and_swap_crash_recovery",
+      "observed_first_rejection_boundary": "compaction_and_swap_crash_recovery",
+      "rejected": true,
+      "diagnostic": "All 3 CompactionCrashPoints (AfterTempSnapshot, AfterJournalBeforeSwap, AfterSnapshotSwapBeforeWalReset) and SwapCrashPoint::AfterStateBeforeOutbox aborted fail-closed and recovered cleanly with zero lost deltas, preserved DurableEffectIdentity, and post-handoff dedup"
+    }
+  ],
+  "commands": [
+    {
+      "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.Handoff.Transfer WrelaCI.AuHandoffTransferTests",
+      "exit_code": 0,
+      "wall_seconds": 0.196,
+      "peak_rss_mib": 117.03
+    },
+    {
+      "command": "lake env lean --stdin (dynamic Lean.collectAxioms + zero-RV64/HyperProbReflect/WrelaCI transitive import sweep)",
+      "exit_code": 0,
+      "wall_seconds": 1.073,
+      "peak_rss_mib": 1748.47
+    },
+    {
+      "command": "cargo fmt --manifest-path cas_seed/handoff/h2/driver/Cargo.toml -- --check",
+      "exit_code": 0,
+      "wall_seconds": 0.063,
+      "peak_rss_mib": 43.09
+    },
+    {
+      "command": "bash scripts/run_guarded.sh cargo clippy --manifest-path cas_seed/handoff/h2/driver/Cargo.toml --all-targets -- -D warnings",
+      "exit_code": 0,
+      "wall_seconds": 0.076,
+      "peak_rss_mib": 27.5
+    },
+    {
+      "command": "bash scripts/run_guarded.sh python3 cas_seed/handoff/h2/verify_h2.py",
+      "exit_code": 0,
+      "wall_seconds": 13.761,
+      "peak_rss_mib": 18.95
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "exit_code": 0,
+      "wall_seconds": 3.254,
+      "peak_rss_mib": 96.14
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 2.119,
+      "peak_rss_mib": 38.28
+    },
+    {
+      "command": "python3 scripts/au_complexity_ledger.py --json",
+      "exit_code": 0,
+      "wall_seconds": 3.051,
+      "peak_rss_mib": 32.24
+    }
+  ],
+  "proof_scope": {
+    "core_kernel_id": "4a5516e7d9ffb1f6a9c2e428de02c51b6cdb5768f149b3a0c92870f53145777c",
+    "runtime_id": "5d74ef6f55acf99085cc7daabf0b40abab5adc4ea60fdcbe030c037af343adb3",
+    "core_kernel_id_unchanged": true,
+    "runtime_id_unchanged": true,
+    "target_cone_id": "91dfcaf3d6c8b25c5a22ecd845fb06656e077dd6de63f214ec35380aa471b917",
+    "target_cone_modules": [
+      "WrelaTargets.Domains.Handoff.Judgment",
+      "WrelaTargets.Domains.Handoff.Transfer"
+    ],
+    "transitive_wrela_imports": [
+      "WrelaCore.Core.DataAndStreams",
+      "WrelaCore.Core.RelationalContract",
+      "WrelaCore.Core.RelationsAndOwnership",
+      "WrelaCore.Refinement.Basic",
+      "WrelaCore.Refinement.Composition",
+      "WrelaCore.Semantics",
+      "WrelaTargets.Domains.Handoff.Judgment"
+    ],
+    "transitive_rv64_imports": [],
+    "transitive_hyperprob_imports": [],
+    "transitive_ci_imports": [],
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "axioms_observed_max": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "dynamic_theorems_audited_count": 193,
+    "theorem_axioms": {
+      "WrelaTargets.Domains.Handoff.Transfer.canonical_checkpoint_roundtrip": [
+        "propext",
+        "Classical.choice"
+      ],
+      "WrelaTargets.Domains.Handoff.Transfer.compaction_preserves_abstraction": [
+        "propext",
+        "Classical.choice"
+      ],
+      "WrelaTargets.Domains.Handoff.Transfer.interrupted_compaction_recovery_equiv": [
+        "propext",
+        "Classical.choice"
+      ],
+      "WrelaTargets.Domains.Handoff.Transfer.recoverCompaction_idempotent": [
+        "propext"
+      ],
+      "WrelaTargets.Domains.Handoff.Transfer.applyDeltaDedup_duplicate_noop": [],
+      "WrelaTargets.Domains.Handoff.Transfer.applyDeltaDedup_fresh_advances": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaTargets.Domains.Handoff.Transfer.resident_refines_abstract_durable": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaTargets.Domains.Handoff.Transfer.linear_class_transfer": [
+        "propext",
+        "Classical.choice"
+      ],
+      "WrelaTargets.Domains.Handoff.Transfer.seats_linear_transfer": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaTargets.Domains.Handoff.Transfer.seats_four_impls_all_12_directed_transfers": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaTargets.Domains.Handoff.Transfer.seats_fifth_impl_all_8_new_transfers": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaTargets.Domains.Handoff.Transfer.bitset_direct_and_codeOnly_transfers": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaTargets.Domains.Handoff.Transfer.transfer_cost_comparison": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaTargets.Domains.Handoff.Transfer.ledgerWorker_bidir_and_receipt_dedup_preserved": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaTargets.Domains.Handoff.Transfer.seats_schema_v1_v2_bidirectional_replaceable": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaTargets.Domains.Handoff.Transfer.seatsOneWay_rollback_refused": [
+        "propext",
+        "Classical.choice"
+      ],
+      "WrelaTargets.Domains.Handoff.Transfer.neg_out_of_domain_import_rejected": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaTargets.Domains.Handoff.Transfer.neg_equal_bytes_different_invariants_codeOnly_rejected": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaTargets.Domains.Handoff.Transfer.neg_incompatible_and_oneway_reverse_schema_refused": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaCI.AuHandoffTransferTests.resident_refinement_composes_with_refinement_calculus": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "WrelaCI.AuHandoffTransferTests.ci_all_negative_rejections_witness": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ]
+    },
+    "live_seats_12_base_pairs": [
+      "BitsetRv64_to_BitsetWasm (checkpoint, direct=8B, canon=646/651/827B, deltas=5, rec=165us, pass=True)",
+      "BitsetRv64_to_SortedSetRv64 (repr_changing, direct=NoneB, canon=646/651/827B, deltas=5, rec=121us, pass=True)",
+      "BitsetRv64_to_SortedSetWasm (repr_changing, direct=NoneB, canon=646/651/827B, deltas=5, rec=117us, pass=True)",
+      "BitsetWasm_to_BitsetRv64 (checkpoint, direct=8B, canon=648/653/829B, deltas=5, rec=146us, pass=True)",
+      "BitsetWasm_to_SortedSetRv64 (repr_changing, direct=NoneB, canon=648/653/829B, deltas=5, rec=114us, pass=True)",
+      "BitsetWasm_to_SortedSetWasm (repr_changing, direct=NoneB, canon=648/653/829B, deltas=5, rec=124us, pass=True)",
+      "SortedSetRv64_to_BitsetRv64 (repr_changing, direct=NoneB, canon=650/655/831B, deltas=5, rec=109us, pass=True)",
+      "SortedSetRv64_to_BitsetWasm (repr_changing, direct=NoneB, canon=650/655/831B, deltas=5, rec=142us, pass=True)",
+      "SortedSetRv64_to_SortedSetWasm (checkpoint, direct=8B, canon=650/655/831B, deltas=5, rec=178us, pass=True)",
+      "SortedSetWasm_to_BitsetRv64 (repr_changing, direct=NoneB, canon=652/657/833B, deltas=5, rec=122us, pass=True)",
+      "SortedSetWasm_to_BitsetWasm (repr_changing, direct=NoneB, canon=652/657/833B, deltas=5, rec=177us, pass=True)",
+      "SortedSetWasm_to_SortedSetRv64 (checkpoint, direct=8B, canon=652/657/833B, deltas=5, rec=167us, pass=True)"
+    ],
+    "live_seats_8_fifth_impl_pairs": [
+      "SplitMaskWasm_to_BitsetRv64 (repr_changing, canon=657/833B, deltas=5, rec=176us, pass=True)",
+      "BitsetRv64_to_SplitMaskWasm (repr_changing, canon=651/827B, deltas=5, rec=164us, pass=True)",
+      "SplitMaskWasm_to_BitsetWasm (repr_changing, canon=657/833B, deltas=5, rec=124us, pass=True)",
+      "BitsetWasm_to_SplitMaskWasm (repr_changing, canon=653/829B, deltas=5, rec=102us, pass=True)",
+      "SplitMaskWasm_to_SortedSetRv64 (repr_changing, canon=657/833B, deltas=5, rec=155us, pass=True)",
+      "SortedSetRv64_to_SplitMaskWasm (repr_changing, canon=655/831B, deltas=5, rec=166us, pass=True)",
+      "SplitMaskWasm_to_SortedSetWasm (repr_changing, canon=657/833B, deltas=5, rec=133us, pass=True)",
+      "SortedSetWasm_to_SplitMaskWasm (repr_changing, canon=657/833B, deltas=5, rec=111us, pass=True)"
+    ],
+    "notes": "Zero Tier 0A, Tier 1, or Tier 2A edits; core_kernel_id and runtime_id strictly unchanged vs base 4f25151. Tier 0B Transfer.lean adds +84 non-theorem defs (<=90 budget) and +69 theorems (<=140 budget), zero transitive Rv64/HyperProbReflect/WrelaCI imports, all 193 audited theorems strictly within {propext, Quot.sound, Classical.choice}."
+  },
+  "complexity_delta": {
+    "tier_0a_rust_non_test_delta": 0,
+    "tier_0a_lean_defs_delta": 0,
+    "tier_0a_lean_theorems_delta": 0,
+    "tier_0b_lean_defs_delta": 84,
+    "tier_0b_lean_theorems_delta": 69,
+    "tier_1_rust_non_test_delta": 0,
+    "tier_1_recovery_edges_delta": 0,
+    "within_budget": true,
+    "budget_limits": {
+      "tier_0a_rust_non_test_loc_delta": 0,
+      "tier_0a_lean_non_thm_defs_delta": 0,
+      "tier_0a_lean_theorems_delta": 0,
+      "tier_0b_lean_non_thm_defs_delta": 90,
+      "tier_0b_lean_theorems_delta": 140,
+      "tier_1_rust_non_test_loc_delta": 0,
+      "new_tier_1_recovery_edges": 0
+    }
+  },
+  "resource_samples": [
+    {
+      "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.Handoff.Transfer WrelaCI.AuHandoffTransferTests",
+      "wall_seconds": 0.196,
+      "peak_rss_mib": 117.03
+    },
+    {
+      "command": "lake env lean --stdin (dynamic Lean.collectAxioms + zero-RV64/HyperProbReflect/WrelaCI transitive import sweep)",
+      "wall_seconds": 1.073,
+      "peak_rss_mib": 1748.47
+    },
+    {
+      "command": "cargo fmt --manifest-path cas_seed/handoff/h2/driver/Cargo.toml -- --check",
+      "wall_seconds": 0.063,
+      "peak_rss_mib": 43.09
+    },
+    {
+      "command": "bash scripts/run_guarded.sh cargo clippy --manifest-path cas_seed/handoff/h2/driver/Cargo.toml --all-targets -- -D warnings",
+      "wall_seconds": 0.076,
+      "peak_rss_mib": 27.5
+    },
+    {
+      "command": "bash scripts/run_guarded.sh python3 cas_seed/handoff/h2/verify_h2.py",
+      "wall_seconds": 13.761,
+      "peak_rss_mib": 18.95
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "wall_seconds": 3.254,
+      "peak_rss_mib": 96.14
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "wall_seconds": 2.119,
+      "peak_rss_mib": 38.28
+    },
+    {
+      "command": "python3 scripts/au_complexity_ledger.py --json",
+      "wall_seconds": 3.051,
+      "peak_rss_mib": 32.24
+    }
+  ],
+  "unresolved_assumptions": [
+    "Linear N+N composition theorem linear_class_transfer is conditional on MixedHistoryLaws proved in parallel by AU-H3 and instantiated jointly with flat bounded activation records by AU-H4.",
+    "Fenced single-owner activation protocol and runtime dispatch cutover remain scoped to AU-H5 and AU-X4.",
+    "scripts/au_complexity_ledger.py --check compares against the pre-Wave-1 G4 baseline in docs/unification/complexity_ledger_g4.json; incremental AU-H2 delta vs base 4f25151 is +84 Tier 0B non-theorem defs (<=90), +69 Tier 0B theorems (<=140), and +0 across Tier 0A and Tier 1."
+  ],
+  "host_context": {
+    "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_wrela_aws_heavy_au_h2_impl"
+  }
+}
