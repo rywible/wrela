@@ -6,9 +6,9 @@
   "owner": "interactions_expiring_owner",
   "status": "passed",
   "base_sha": "37c40d37dcacbe0b5ad2dcdcc72ee5f14598954a3dbcbf4232e64833796865e1",
-  "candidate_sha": "0f50a63eb907b46c646a8bd3c05c409567923a371aa8d87d30b684c0b417b430",
+  "candidate_sha": "c81bf77fcae913fac74eb4a17cdb55fa7483f13cab00a5136981a25d47b42d37",
   "branch": "t3/au-i4-expiring-command-profile-clock",
-  "timestamp_utc": "2026-12-30T03:17:00Z",
+  "timestamp_utc": "2026-12-30T03:42:00Z",
   "depends_on": [
     "AU-I1"
   ],
@@ -30,12 +30,12 @@
     {
       "name": "lean_interaction_expiring_domain",
       "path": "lean/targets/WrelaTargets/Domains/InteractionExpiring.lean",
-      "sha256": "7c5c7f2639f15c753739f0c24f76310bd01c5db455f9edfe3a089ae45764efbd"
+      "sha256": "16aa9da2d9f53a23474ada386e3c934215cf0d1f6b356f5c725afc7e6ccfd894"
     },
     {
       "name": "tier1_expiring_profile",
       "path": "runtime/wrela-serve-core/src/profiles/expiring.rs",
-      "sha256": "3d505f02f6ec6d5ec0ed0dbc18c866f1f2edadd88ce02839caada19b70cb2142"
+      "sha256": "c6e56ff3e406b9904fcc0cc768d84163191c496257ae657c8f863f245441d377"
     },
     {
       "name": "tier1_profiles_mod",
@@ -45,7 +45,7 @@
     {
       "name": "tier2a_loopback_receiver",
       "path": "tooling/wrela-sidecars/src/profiles/loopback_receiver.rs",
-      "sha256": "ea0a6f5418a58c69e619959789a26f4bc605cdff7fb34cb1b60ef79cac8a2019"
+      "sha256": "ac50a533009c720da66ffac4294a78795117227ad17c6c38b39f4e7a4bc8257d"
     },
     {
       "name": "tier2a_profiles_mod",
@@ -55,11 +55,11 @@
     {
       "name": "i4_vectors",
       "path": "cas_seed/interactions/i4/i4_vectors.json",
-      "sha256": "8924f2d0168b2d3f1ed7d734262b688c5f78c33df302e5e4c054d743f6072647"
+      "sha256": "d615fa41d24f727f2052521c6d36fa9419b8dd761434f0c9f4c618e806067de8"
     }
   ],
   "vector_digests": {
-    "i4_vectors_json": "8924f2d0168b2d3f1ed7d734262b688c5f78c33df302e5e4c054d743f6072647",
+    "i4_vectors_json": "d615fa41d24f727f2052521c6d36fa9419b8dd761434f0c9f4c618e806067de8",
     "cmd_exact_deadline_inclusive": "c9da694b3149ef1fb354b057bd3b0a163e3f8f4ced5a83e4374393fbfdfd7879",
     "cmd_exact_deadline_exclusive": "eeb17470f5244e5189aa2f1122ddabdc47370e1279857977cf56c233fb536df3",
     "cmd_delayed_past_deadline": "f5dad1ed89b8acbfba6accff3660c148a7945d50467a5465a54fb7e089202e74",
@@ -72,63 +72,63 @@
       "id": "lean_build_interaction_expiring_and_ci_tests",
       "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.InteractionExpiring WrelaCI.AuInteractionExpiringTests",
       "expected": "exit_code=0, zero warnings, zero errors",
-      "observed": "Build completed successfully (InteractionExpiring 1.7s, AuInteractionExpiringTests 267ms; wall=2.18s, rss=643.37MiB)",
+      "observed": "Build completed cleanly (InteractionExpiring 1.7s, AuInteractionExpiringTests 271ms, zero warnings; replay wall=0.22s, rss=121.33MiB)",
       "passed": true
     },
     {
       "id": "lean_ci_axioms_and_clock_monitor_bridge",
       "command": "bash scripts/run_guarded.sh lake env lean lean/ci/WrelaCI/AuInteractionExpiringTests.lean",
-      "expected": "All 36 printed theorems depend exclusively on subsets of {propext, Quot.sound, Classical.choice}",
-      "observed": "36/36 theorems verified strictly within {propext, Classical.choice, Quot.sound} including ClockMonitor DurableClockState bridge (wall=0.33s, rss=360.91MiB)",
+      "expected": "All 41 printed theorems depend exclusively on subsets of {propext, Quot.sound, Classical.choice}",
+      "observed": "41/41 theorems verified strictly within {propext, Classical.choice, Quot.sound} including jumped-epoch fault strict-epoch check, receiver skew cap, bumped-sequence dedup, and ClockMonitor DurableClockState bridge (wall=0.53s, rss=372.35MiB)",
       "passed": true
     },
     {
       "id": "lean_olean_zero_rv64_imports_and_collect_axioms",
       "command": "bash scripts/run_guarded.sh lake env lean --stdin (compiled .olean env.header.moduleNames RV64 scan + dynamic Lean.collectAxioms on WrelaTargets.Domains.InteractionExpiring)",
       "expected": "0 transitive imports containing Rv64 and every compiled declaration axiom strictly subset of {propext, Quot.sound, Classical.choice}",
-      "observed": "TRANSITIVE_MODULES_COUNT=2490 WRELA_MODULES=[WrelaCore.Semantics, WrelaCore.Core.DataAndStreams, WrelaCore.Core.RelationsAndOwnership, WrelaCore.Core.RelationalContract, WrelaTargets.Domains.Interactions, WrelaTargets.Domains.InteractionExpiring] RV64_IMPORTS=0; COLLECT_AXIOMS_PASS decls=651 theorems=273 axioms_used=[Quot.sound, Classical.choice, propext] (wall=0.70s, rss=1430.39MiB)",
+      "observed": "TRANSITIVE_MODULES_COUNT=2490 WRELA_MODULES=[WrelaCore.Semantics, WrelaCore.Core.DataAndStreams, WrelaCore.Core.RelationsAndOwnership, WrelaCore.Core.RelationalContract, WrelaTargets.Domains.Interactions, WrelaTargets.Domains.InteractionExpiring] RV64_IMPORTS=0; COLLECT_AXIOMS_PASS decls=653 theorems=276 axioms_used=[Quot.sound, Classical.choice, propext] (wall=1.47s, rss=1729.95MiB)",
       "passed": true
     },
     {
       "id": "rust_fmt_check",
       "command": "cargo fmt --all -- --check",
       "expected": "exit_code=0, zero formatting diffs",
-      "observed": "exit_code=0 (wall=1.98s, rss=92.69MiB)",
+      "observed": "exit_code=0 (wall=2.65s, rss=92.82MiB)",
       "passed": true
     },
     {
       "id": "rust_clippy_workspace_deny_warnings",
       "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
       "expected": "exit_code=0, zero warnings across all workspace crates and targets",
-      "observed": "exit_code=0 (wall=5.42s, rss=270.90MiB)",
+      "observed": "exit_code=0 (wall=1.94s, rss=217.97MiB)",
       "passed": true
     },
     {
       "id": "rust_tier1_expiring_profile_tests",
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core --test expiring_profile_tests",
-      "expected": "8/8 Tier 1 expiring command guard tests pass including exact boundary, enqueue-vs-receipt authority, clock discontinuity latch, dedup ring wraparound, device capability checks, tampered state rejection, and i4_vectors.json digest parity",
-      "observed": "8 tests run: 8 passed, 0 skipped (wall=5.22s, rss=167.42MiB)",
+      "expected": "8/8 Tier 1 expiring command guard tests pass including exact boundary, enqueue-vs-receipt authority, jumped-epoch fault strict-epoch check, u64::MAX stall saturation parity, receiver max_skew_ticks=16 enforcement, bumped-sequence request_id dedup, hardened validate_invariants, device capability checks, and i4_vectors.json digest parity",
+      "observed": "8 tests run: 8 passed, 0 skipped (wall=5.73s, rss=168.29MiB)",
       "passed": true
     },
     {
       "id": "rust_tier2a_live_loopback_adversarial_scenarios",
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci --no-capture -p wrela-sidecars --test expiring_loopback_tests",
-      "expected": "4/4 live TCP loopback test groups covering all 7 adversarial scenarios pass with zero mocks, real 0600 persistence across restart, real wire lost-ACK suppression, and recorded call/latency overhead",
-      "observed": "4 tests run: 4 passed, 0 skipped (wall=4.17s, rss=165.25MiB); live metrics s1_s2: calls=3 executed=1 p50_wire_rtt_ns=11026959 max_wire_rtt_ns=18126267 max_receiver_validation_ns=7405; s5_s6: calls_after_restart=2 executed=1 lost_ack=1 rejected=3 (duplicate_command=2, expired_at_receipt=1) p50_wire_rtt_ns=7293476 max_receiver_validation_ns=3812; physical_hardware_timing_claimed=false",
+      "expected": "7/7 live TCP loopback test groups covering all 7 adversarial scenarios, jumped-epoch fault/skew/bumped-seq/wire-schema regressions, Slowloris bounded concurrency + total frame deadline, and persisted state integrity + ExclusiveFileLock dual-writer rejection pass with zero mocks",
+      "observed": "7 tests run: 7 passed, 0 skipped (wall=7.46s, rss=185.49MiB); live metrics s1_s2: calls=3 executed=1 p50_wire_rtt_ns=9272232 max_wire_rtt_ns=15498956 max_receiver_validation_ns=6291; s5_s6: calls_after_restart=2 executed=1 lost_ack=1 rejected=3 (duplicate_command=2, expired_at_receipt=1) p50_wire_rtt_ns=9291102 max_receiver_validation_ns=1850; slowloris_dribbling_peers_are_timed_out_without_starving_legitimate_requests_or_shutdown passed in 2.376s; physical_hardware_timing_claimed=false",
       "passed": true
     },
     {
       "id": "rust_nextest_serve_core_and_sidecars_full",
-      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core -p wrela-sidecars",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core -p wrela-sidecars --test-threads 8",
       "expected": "all wrela-serve-core and wrela-sidecars tests pass with 0 failures and 0 skipped",
-      "observed": "125 tests run: 125 passed, 0 skipped (wall=39.57s, rss=495.95MiB)",
+      "observed": "128 tests run: 128 passed, 0 skipped (wall=38.46s, rss=502.89MiB)",
       "passed": true
     },
     {
       "id": "tcb_boundaries_and_self_test",
       "command": "python3 scripts/check_tcb_boundaries.py --strict && python3 scripts/check_tcb_boundaries.py --self-test",
       "expected": "violations=0 and all boundary self-tests pass",
-      "observed": "PASS violations=0 (wall=2.77s, rss=92.66MiB), self-test PASS (wall=2.11s, rss=38.33MiB)",
+      "observed": "PASS violations=0 (wall=2.88s, rss=92.50MiB), self-test PASS (wall=2.13s, rss=38.35MiB)",
       "passed": true
     }
   ],
@@ -148,25 +148,25 @@
       "diagnostic": "Lean `receipt_boundary_authority_expired_after_enqueue` & `ci_scenario2_valid_at_enqueue_expired_at_receipt`; live loopback adapter marks `enqueue_valid=true` at tick=98, transit advances receiver to tick=101 -> receiver rejects with `Compensate(1003, 3, 88, ExpiredAtReceipt)` and 0 executions"
     },
     {
-      "id": "neg_stalled_and_regressed_clock_latch_discontinuity_and_reject_stale_epoch_witness",
+      "id": "neg_stalled_regressed_and_jumped_epoch_fault_reject_non_strict_epoch_witness",
       "expected_first_rejection_boundary": "authoritative_receiver_clock_discontinuity",
       "observed_first_rejection_boundary": "authoritative_receiver_clock_discontinuity",
       "rejected": true,
-      "diagnostic": "Lean `observeClock_preserves_discontinuity`, `restartReceiver_preserves_discontinuity`, `discontinuity_forbids_commands_until_epoch_witness`, `revalidateWithEpochWitness_rejects_non_monotone`; live receiver emits `HoldUntilFreshEpoch(StalledClock|RegressedClock)`, persists latch across ticks/restart, and rejects stale epoch-1 witness"
+      "diagnostic": "Lean `revalidateWithEpochWitness_rejects_same_epoch_after_fault` & `ci_scenario3c_fault_in_jumped_epoch_rejects_same_epoch_witness`; Tier 1 and live loopback receiver reject `newEpoch == maxObservedEpoch` after regression, stall, or unrelated-origin inside an unvalidated jumped epoch, requiring strictly newer `newEpoch > maxObservedEpoch`, and latch `StalledClock` at `u64::MAX` saturation"
     },
     {
-      "id": "neg_unrelated_clock_origin_command_and_sample_rejected",
-      "expected_first_rejection_boundary": "authoritative_receiver_clock_origin",
-      "observed_first_rejection_boundary": "authoritative_receiver_clock_origin",
+      "id": "neg_unrelated_clock_origin_and_widened_skew_policy_rejected",
+      "expected_first_rejection_boundary": "authoritative_receiver_clock_origin_and_skew",
+      "observed_first_rejection_boundary": "authoritative_receiver_clock_origin_and_skew",
       "rejected": true,
-      "diagnostic": "Lean `unrelated_clock_origin_rejected` & `observeClock_unrelated_origin_latches`; live loopback receiver rejects foreign-origin command with `RejectStale(1004, 4, UnrelatedClockOrigin)` and latches `UnrelatedOrigin` discontinuity on foreign clock sample"
+      "diagnostic": "Lean `unrelated_clock_origin_rejected`, `skew_policy_widening_or_excess_rejected`, & `ci_scenario4_unrelated_origin_and_skew_rejected`; Tier 1 and live loopback receiver reject foreign-origin commands with `UnrelatedClockOrigin` and reject `cmd.max_skew_ticks > receiver.max_skew_ticks` (including `u64::MAX` and `17 > 16`) with `SkewExceeded`"
     },
     {
-      "id": "neg_lost_ack_and_delayed_duplicate_replay_suppressed_pre_and_post_restart",
+      "id": "neg_lost_ack_bumped_sequence_and_post_restart_duplicate_suppressed",
       "expected_first_rejection_boundary": "authoritative_receiver_dedup_suppression",
       "observed_first_rejection_boundary": "authoritative_receiver_dedup_suppression",
       "rejected": true,
-      "diagnostic": "Lean `duplicate_replay_always_rejected` & `delayed_duplicate_after_restart_suppressed`; live wire lost-ACK leaves receiver persisted (`executed_count=1`, `0600` state file), immediate and post-restart duplicate replays return `RejectStale(1005, 5, DuplicateCommand)` with zero double execution, and evicted ring entries still fail closed with `StaleSequence`"
+      "diagnostic": "Lean `duplicate_replay_always_rejected`, `bumped_sequence_duplicate_request_rejected`, `delayed_duplicate_after_restart_suppressed`, & `ci_scenario5b_bumped_sequence_duplicate_vs_stale_sequence`; live wire lost-ACK leaves receiver persisted (`executed_count=1`, `0600`), `(1005, 5) -> (1005, 6)` rejects with `DuplicateCommand`, `(9999, 5)` rejects with `StaleSequence`, and evicted ring entries still fail closed with `StaleSequence`"
     },
     {
       "id": "neg_limited_device_capability_refused_or_explicit_open_assumptions",
@@ -176,81 +176,88 @@
       "diagnostic": "Lean `undeclared_device_gap_emits_open_assumption_or_refusal`; live `LoopbackExpiringReceiver::start` returns `Err(ReceiverBindingError::RefusedMissingCapabilities)` under `StrictRefuseGaps` and surfaces explicit `OpenAssumption`s (`external_receiver_monotonic_epoch_check`, `external_receiver_deadline_at_receipt`) under `AllowDeclaredOpenAssumptions`"
     },
     {
-      "id": "neg_empty_exclusive_window_excessive_skew_and_tampered_persisted_state",
-      "expected_first_rejection_boundary": "authoritative_receiver_validation_and_persistence",
-      "observed_first_rejection_boundary": "authoritative_receiver_validation_and_persistence",
+      "id": "neg_slowloris_dribbling_peers_and_malformed_wire_schema_rejected",
+      "expected_first_rejection_boundary": "loopback_receiver_wire_framing_and_concurrency",
+      "observed_first_rejection_boundary": "loopback_receiver_wire_framing_and_concurrency",
       "rejected": true,
-      "diagnostic": "Tier 1 tests reject empty exclusive `[100,100)` as `InvalidWindow`, sender-ahead skew > `max_skew_ticks` as `SkewExceeded`, tampered persisted guard invariants via `validate_invariants()`, and wrong `owner_id` on receiver restart; adapter rejects non-loopback endpoint and missing `allow_tcp_send` / capability allowlist"
+      "diagnostic": "Live `slowloris_dribbling_peers_are_timed_out_without_starving_legitimate_requests_or_shutdown` proves 4 dribbling TCP peers are timed out by the total wall-clock frame deadline while bounded concurrency (`MAX_CONCURRENT_LOOPBACK_CONNS=16`) lets legitimate requests complete unstarved and `shutdown()` return cleanly; raw frames with `schema_version!=1` or unknown top-level/command keys close without execution"
+    },
+    {
+      "id": "neg_tampered_persisted_state_and_dual_writer_lock_rejected",
+      "expected_first_rejection_boundary": "authoritative_receiver_persistence_and_lock",
+      "observed_first_rejection_boundary": "authoritative_receiver_persistence_and_lock",
+      "rejected": true,
+      "diagnostic": "Live `persisted_state_tampering_and_dual_writer_lock_fail_closed` proves dual-writer `LoopbackExpiringReceiver::start` fails closed on `ExclusiveFileLock` and tampered `rx_state.json` (raw digest mismatch, re-signed bad `schema_version`, unknown top/guard keys, `next_call_index=0`, cleared stall latch, duplicate `request_id` or out-of-range seq in `dedup_ring`, capability escalation, and `max_stall_ticks`/`max_skew_ticks` config mismatch) fails closed with `ReceiverBindingError::InvalidState`"
     }
   ],
   "commands": [
     {
       "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.InteractionExpiring WrelaCI.AuInteractionExpiringTests",
       "exit_code": 0,
-      "wall_seconds": 2.18,
-      "peak_rss_mib": 643.37
+      "wall_seconds": 0.22,
+      "peak_rss_mib": 121.33
     },
     {
       "command": "bash scripts/run_guarded.sh lake env lean lean/ci/WrelaCI/AuInteractionExpiringTests.lean",
       "exit_code": 0,
-      "wall_seconds": 0.33,
-      "peak_rss_mib": 360.91
+      "wall_seconds": 0.53,
+      "peak_rss_mib": 372.35
     },
     {
       "command": "bash scripts/run_guarded.sh lake env lean --stdin (compiled .olean env.header.moduleNames RV64 scan + dynamic Lean.collectAxioms on WrelaTargets.Domains.InteractionExpiring)",
       "exit_code": 0,
-      "wall_seconds": 0.7,
-      "peak_rss_mib": 1430.39
+      "wall_seconds": 1.47,
+      "peak_rss_mib": 1729.95
     },
     {
       "command": "cargo fmt --all -- --check",
       "exit_code": 0,
-      "wall_seconds": 1.98,
-      "peak_rss_mib": 92.69
+      "wall_seconds": 2.65,
+      "peak_rss_mib": 92.82
     },
     {
       "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
       "exit_code": 0,
-      "wall_seconds": 5.42,
-      "peak_rss_mib": 270.9
+      "wall_seconds": 1.94,
+      "peak_rss_mib": 217.97
     },
     {
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core --test expiring_profile_tests",
       "exit_code": 0,
-      "wall_seconds": 5.22,
-      "peak_rss_mib": 167.42
+      "wall_seconds": 5.73,
+      "peak_rss_mib": 168.29
     },
     {
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci --no-capture -p wrela-sidecars --test expiring_loopback_tests",
       "exit_code": 0,
-      "wall_seconds": 4.17,
-      "peak_rss_mib": 165.25
+      "wall_seconds": 7.46,
+      "peak_rss_mib": 185.49
     },
     {
-      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core -p wrela-sidecars",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core -p wrela-sidecars --test-threads 8",
       "exit_code": 0,
-      "wall_seconds": 39.57,
-      "peak_rss_mib": 495.95
+      "wall_seconds": 38.46,
+      "peak_rss_mib": 502.89
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --strict",
       "exit_code": 0,
-      "wall_seconds": 2.77,
-      "peak_rss_mib": 92.66
+      "wall_seconds": 2.88,
+      "peak_rss_mib": 92.5
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --self-test",
       "exit_code": 0,
-      "wall_seconds": 2.11,
-      "peak_rss_mib": 38.33
+      "wall_seconds": 2.13,
+      "peak_rss_mib": 38.35
     }
   ],
   "proof_scope": {
     "core_kernel_id": "3c2f1cb7884ef75103a1154879ea8914ac6800812657db6dedc9be24615504ee",
     "core_kernel_id_unchanged": true,
-    "runtime_id": "73e9f3c96a054b6a96efb21871c9a1bc6df9379f8d6096e96fff17fad068ad31",
+    "runtime_id": "310a8283f0a4b73fc98e1c20208e73f5eb0b6ac18142ebf87368fac4872460af",
     "runtime_id_unchanged": false,
-    "target_cone_id": "9a43821101db2129a75ad2c22a715a8dbc77e530797cb49109501d53e20aeb83",
+    "target_cone_id": "89f8a21303e39061c063bd00f0068b4651b7ebd76480853225c00c7032327456",
     "target_cone_modules": [
       "WrelaTargets.Domains.InteractionExpiring",
       "WrelaTargets.Domains.Interactions"
@@ -272,7 +279,7 @@
       "Quot.sound",
       "propext"
     ],
-    "dynamic_collect_axioms_summary": "decls=651 theorems=273 axioms_used=[Quot.sound, Classical.choice, propext] transitive_modules=2490 rv64_imports=0",
+    "dynamic_collect_axioms_summary": "decls=653 theorems=276 axioms_used=[Quot.sound, Classical.choice, propext] transitive_modules=2490 rv64_imports=0",
     "axioms_verified_theorems": [
       "WrelaTargets.Domains.InteractionExpiring.expiringLawForCommand_consistent",
       "WrelaTargets.Domains.InteractionExpiring.withinDeadline_at_exact_boundary",
@@ -294,8 +301,11 @@
       "WrelaTargets.Domains.InteractionExpiring.discontinuity_forbids_commands_until_epoch_witness",
       "WrelaTargets.Domains.InteractionExpiring.revalidateWithEpochWitness_sound",
       "WrelaTargets.Domains.InteractionExpiring.revalidateWithEpochWitness_rejects_non_monotone",
+      "WrelaTargets.Domains.InteractionExpiring.revalidateWithEpochWitness_rejects_same_epoch_after_fault",
+      "WrelaTargets.Domains.InteractionExpiring.skew_policy_widening_or_excess_rejected",
       "WrelaTargets.Domains.InteractionExpiring.unrelated_clock_origin_rejected",
       "WrelaTargets.Domains.InteractionExpiring.duplicate_replay_always_rejected",
+      "WrelaTargets.Domains.InteractionExpiring.bumped_sequence_duplicate_request_rejected",
       "WrelaTargets.Domains.InteractionExpiring.observeClock_preserves_dedup_and_seq",
       "WrelaTargets.Domains.InteractionExpiring.restartReceiver_preserves_dedup_and_seq",
       "WrelaTargets.Domains.InteractionExpiring.delayed_duplicate_after_restart_suppressed",
@@ -305,8 +315,10 @@
       "WrelaCI.AuInteractionExpiringTests.ci_scenario1_exact_deadline_boundary",
       "WrelaCI.AuInteractionExpiringTests.ci_scenario2_valid_at_enqueue_expired_at_receipt",
       "WrelaCI.AuInteractionExpiringTests.ci_scenario3_stalled_and_regressed_clock_discontinuity_and_epoch_witness",
+      "WrelaCI.AuInteractionExpiringTests.ci_scenario3c_fault_in_jumped_epoch_rejects_same_epoch_witness",
       "WrelaCI.AuInteractionExpiringTests.ci_scenario4_unrelated_origin_and_skew_rejected",
       "WrelaCI.AuInteractionExpiringTests.ci_scenario5_6_lost_ack_duplicate_and_restart_suppression",
+      "WrelaCI.AuInteractionExpiringTests.ci_scenario5b_bumped_sequence_duplicate_vs_stale_sequence",
       "WrelaCI.AuInteractionExpiringTests.ci_scenario7_limited_device_capability_binding",
       "WrelaCI.AuInteractionExpiringTests.receiver_init_toDurableClockState_wellFormed",
       "WrelaCI.AuInteractionExpiringTests.receiver_epoch_jump_revalidate_matches_clockMonitor"
@@ -323,11 +335,11 @@
         "rejection_reason_counts": {
           "expired_at_receipt": 2
         },
-        "min_wire_rtt_ns": 7683094,
-        "p50_wire_rtt_ns": 11026959,
-        "p95_wire_rtt_ns": 18126267,
-        "max_wire_rtt_ns": 18126267,
-        "max_receiver_validation_ns": 7405
+        "min_wire_rtt_ns": 6712890,
+        "p50_wire_rtt_ns": 9272232,
+        "p95_wire_rtt_ns": 15498956,
+        "max_wire_rtt_ns": 15498956,
+        "max_receiver_validation_ns": 6291
       },
       "scenario_s5_s6": {
         "total_attempts": 4,
@@ -339,23 +351,23 @@
           "duplicate_command": 2,
           "expired_at_receipt": 1
         },
-        "min_wire_rtt_ns": 7284389,
-        "p50_wire_rtt_ns": 7293476,
-        "p95_wire_rtt_ns": 17613934,
-        "max_wire_rtt_ns": 17613934,
-        "max_receiver_validation_ns": 3812
+        "min_wire_rtt_ns": 7962145,
+        "p50_wire_rtt_ns": 9291102,
+        "p95_wire_rtt_ns": 16820876,
+        "max_wire_rtt_ns": 16820876,
+        "max_receiver_validation_ns": 1850
       }
     },
-    "notes": "WrelaTargets.Domains.InteractionExpiring imports strictly WrelaTargets.Domains.Interactions (0 direct and 0 transitive imports of WrelaCore.Isa.Rv64 verified on compiled .olean env.header.moduleNames across 2490 transitive modules and 651 decls / 273 theorems via Lean.collectAxioms). WrelaCI.AuInteractionExpiringTests bridges ReceiverState epoch revalidation to ClockMonitor.DurableClockState without importing ClockMonitor or Rv64 into Tier 0B. Tier 2A LoopbackExpiringReceiver + LoopbackCommandAdapter verify the bounded loopback device protocol over real 127.0.0.1:0 TCP sockets with 0600 atomic state persistence across restart; zero physical hardware timing claims are made."
+    "notes": "WrelaTargets.Domains.InteractionExpiring imports strictly WrelaTargets.Domains.Interactions (0 direct and 0 transitive imports of WrelaCore.Isa.Rv64 verified on compiled .olean env.header.moduleNames across 2490 transitive modules and 653 decls / 276 theorems via Lean.collectAxioms). WrelaCI.AuInteractionExpiringTests bridges ReceiverState epoch revalidation to ClockMonitor.DurableClockState without importing ClockMonitor or Rv64 into Tier 0B. Tier 2A LoopbackExpiringReceiver + LoopbackCommandAdapter verify the bounded loopback device protocol over real 127.0.0.1:0 TCP sockets with ExclusiveFileLock, domain-separated state_sha256 integrity, bounded concurrency (MAX_CONCURRENT_LOOPBACK_CONNS=16), total wall-clock read deadlines, and 0600 atomic state persistence across restart; zero physical hardware timing claims are made."
   },
   "complexity_delta": {
     "tier_0a_rust_non_test_delta": 0,
     "tier_0a_lean_defs_delta": 0,
     "tier_0a_lean_theorems_delta": 0,
     "tier_0b_lean_defs_delta": 30,
-    "tier_0b_lean_theorems_delta": 28,
-    "tier_1_rust_non_test_delta": 339,
-    "expiring_rs_non_test_loc": 338,
+    "tier_0b_lean_theorems_delta": 31,
+    "tier_1_rust_non_test_delta": 348,
+    "expiring_rs_non_test_loc": 347,
     "tier_1_recovery_edges_delta": 0,
     "allocated_limits": {
       "tier_0a_rust_non_test_loc_delta": 0,
@@ -371,8 +383,8 @@
       "tier_0a_lean_defs_delta": 81,
       "tier_0a_lean_theorems_delta": 100,
       "tier_0b_lean_defs_delta": 119,
-      "tier_0b_lean_theorems_delta": 82,
-      "tier_1_rust_non_test_delta": 686,
+      "tier_0b_lean_theorems_delta": 85,
+      "tier_1_rust_non_test_delta": 695,
       "tier_1_recovery_edges_delta": 0,
       "f5_containment_within_ceilings": true
     },
@@ -381,52 +393,57 @@
   "resource_samples": [
     {
       "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.InteractionExpiring WrelaCI.AuInteractionExpiringTests",
-      "wall_seconds": 2.18,
-      "peak_rss_mib": 643.37
+      "wall_seconds": 0.22,
+      "peak_rss_mib": 121.33
+    },
+    {
+      "command": "bash scripts/run_guarded.sh lake env lean lean/ci/WrelaCI/AuInteractionExpiringTests.lean",
+      "wall_seconds": 0.53,
+      "peak_rss_mib": 372.35
     },
     {
       "command": "bash scripts/run_guarded.sh lake env lean --stdin (compiled .olean env.header.moduleNames RV64 scan + dynamic Lean.collectAxioms on WrelaTargets.Domains.InteractionExpiring)",
-      "wall_seconds": 0.7,
-      "peak_rss_mib": 1430.39
+      "wall_seconds": 1.47,
+      "peak_rss_mib": 1729.95
     },
     {
       "command": "cargo fmt --all -- --check",
-      "wall_seconds": 1.98,
-      "peak_rss_mib": 92.69
+      "wall_seconds": 2.65,
+      "peak_rss_mib": 92.82
     },
     {
       "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
-      "wall_seconds": 5.42,
-      "peak_rss_mib": 270.9
+      "wall_seconds": 1.94,
+      "peak_rss_mib": 217.97
     },
     {
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core --test expiring_profile_tests",
-      "wall_seconds": 5.22,
-      "peak_rss_mib": 167.42
+      "wall_seconds": 5.73,
+      "peak_rss_mib": 168.29
     },
     {
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci --no-capture -p wrela-sidecars --test expiring_loopback_tests",
-      "wall_seconds": 4.17,
-      "peak_rss_mib": 165.25
+      "wall_seconds": 7.46,
+      "peak_rss_mib": 185.49
     },
     {
-      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core -p wrela-sidecars",
-      "wall_seconds": 39.57,
-      "peak_rss_mib": 495.95
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core -p wrela-sidecars --test-threads 8",
+      "wall_seconds": 38.46,
+      "peak_rss_mib": 502.89
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --strict",
-      "wall_seconds": 2.77,
-      "peak_rss_mib": 92.66
+      "wall_seconds": 2.88,
+      "peak_rss_mib": 92.5
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --self-test",
-      "wall_seconds": 2.11,
-      "peak_rss_mib": 38.33
+      "wall_seconds": 2.13,
+      "peak_rss_mib": 38.35
     }
   ],
   "unresolved_assumptions": [
-    "AU-I4 verifies the bounded loopback device protocol (`127.0.0.1:0` framed `WEX1` TCP protocol with persisted `0600` authoritative receiver state) and makes zero physical hardware timing or physical actuator claims.",
+    "AU-I4 verifies the bounded loopback device protocol (`127.0.0.1:0` framed `WEX1` TCP protocol with ExclusiveFileLock, domain-separated state_sha256 integrity, and persisted `0600` authoritative receiver state) and makes zero physical hardware timing or physical actuator claims.",
     "Shared multi-profile runner dispatch cutover across durable, supersedable, best-effort, and expiring profiles remains scoped to AU-X3 (Gate F3).",
     "When a receiving device cannot enforce one or more receipt-boundary checks (e.g., epoch or receipt deadline), `ReceiverEnforcementCaps::evaluate_binding` refuses binding under `StrictRefuseGaps` or explicitly emits named `OpenAssumption` entries under `AllowDeclaredOpenAssumptions`."
   ],
