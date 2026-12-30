@@ -659,8 +659,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-00. **Owners:** `tooling/wrela-policy/` search interfaces, worker accounting and isolation tests.
 
-- [ ] Define opt-in behavior queues, bounded producer jobs, deduplication, cancellation, retry and resume. Pin the contract and requested profile before dispatch. Separate raw proposals from admitted candidate references. Store scheduling state outside CAS with no activation capability. Adapt the offline proposal format to the S producer API and give O2 a ranking API. Queue metadata and search transcripts must not become prerequisites for direct submission. Tag unverified screening records separately from admitted candidates and enforce the experimental/verified storage split.
-- [ ] **Live:** run two bounded producers on a G4 behavior, cancel and restart the coordinator, replay a duplicate result and saturate the queue. Verify quotas and no effect on serving, admission quorum or active selection. Report queueing and total worker resources.
+- [x] Define opt-in behavior queues, bounded producer jobs, deduplication, cancellation, retry and resume. Pin the contract and requested profile before dispatch. Separate raw proposals from admitted candidate references. Store scheduling state outside CAS with no activation capability. Adapt the offline proposal format to the S producer API and give O2 a ranking API. Queue metadata and search transcripts must not become prerequisites for direct submission. Tag unverified screening records separately from admitted candidates and enforce the experimental/verified storage split.
+- [x] **Live:** run two bounded producers on a G4 behavior, cancel and restart the coordinator, replay a duplicate result and saturate the queue. Verify quotas and no effect on serving, admission quorum or active selection. Report queueing and total worker resources.
 
 ### AU-O2 · Rank by eligibility, then compare within a niche
 
