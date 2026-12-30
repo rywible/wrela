@@ -13,7 +13,7 @@
 //! candidates and triggers automatic exhaustive Stage-2 fallback yielding bit-for-bit identical
 //! eligibility verdicts.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,14 +23,15 @@ use wrela_admit::cas::{
     reject_path_overlapping_cas,
 };
 use wrela_admit::evidence::{
-    AdmissionRootId, AdmissionRootRecord, ContractRecord, EvidenceError, EvidenceId,
-    EvidenceObject, EvidenceStore, GoalSlot, GraphLimits, MemoryMode as EvidenceMemoryMode,
-    PlanKind, RealizationId, RealizationRecord, RecordKind, TrustedBasis, ValidatedClosure,
-    decode_object, validate_admission_root,
+    AdmissionRootId, AdmissionRootRecord, ClaimKind, ContractId, ContractRecord, EdgeKind,
+    EvidenceError, EvidenceId, EvidenceObject, EvidenceStore, GoalSlot, GraphLimits,
+    MemoryMode as EvidenceMemoryMode, PlanKind, RealizationId, RealizationRecord, RecordKind,
+    SubjectKind, SubjectRef, TrustedBasis, ValidatedClosure, decode_object,
+    validate_admission_root, verify_and_decode_object,
 };
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::{CoreKernelId, TargetConeId};
-use wrela_admit::sha256::{BehaviorId, Digest, Hasher};
+use wrela_admit::sha256::{BehaviorId, Digest, Hasher, ct_eq_digest, hmac_sha256};
 
 use crate::evidence_index::{InvalidationTrigger, ReverseEvidenceIndex};
 use crate::ranking::niche::{
@@ -40,14 +41,17 @@ use crate::ranking::niche::{
     evidence_memory_mode_as_str, evidence_memory_mode_parse, evidence_memory_mode_to_cas,
     plan_kind_as_str, plan_kind_parse,
 };
-use crate::ranking::stats::HeldOutEvaluationBundle;
+use crate::ranking::stats::{HeldOutEvaluationBundle, compute_held_out_pooled_mean};
 use crate::ranking::{
     EXPERIMENTAL_INDEX_DOMAIN, EXPERIMENTAL_INDEX_SCHEMA_KIND, EXPERIMENTAL_INDEX_SCHEMA_VERSION,
-    RankingError, check_allowed_object_keys, req_digest_field, validate_bounded_ranking_id,
+    RankingError, check_allowed_object_keys, opt_digest_field, req_digest_field,
+    validate_bounded_ranking_id,
 };
 
 pub const MEASUREMENT_DIGEST_DOMAIN: &str = "wrela.ranking.host_measurement.v1";
 pub const INDEX_ROOTS_DIGEST_DOMAIN: &str = "wrela.ranking.index_roots.v1";
+pub const EXPERIMENTAL_INDEX_HMAC_DOMAIN: &str = "wrela.ranking.experimental_index.hmac.v1";
+pub const EXPERIMENTAL_INDEX_REV_DOMAIN: &str = "wrela.ranking.experimental_index.rev.v1";
 pub const INDEX_FILENAME: &str = "compatibility_index.json";
 pub const MAX_EXPERIMENTAL_INDEX_BYTES: usize = 32 * 1024 * 1024;
 
@@ -228,26 +232,151 @@ impl ResidualApprovalPolicy {
         }
     }
 
-    /// Authoritative Stage-2 check verifying every residual assumption against `closure`.
+    /// Authoritative Stage-2 check verifying every residual assumption against `closure`,
+    /// `root.goal_slots`, `contract_id`, and decoded `EvidenceRecord` / `ClaimRecord` in `store`.
+    ///
+    /// For [`ResidualStatus::DischargedBySupplier`], verifies ALL of:
+    /// 1. `supplier_evidence_id` is in `closure.topological_evidence_order`.
+    /// 2. `supplier_evidence_id` is bound to `GoalSlot::SupplierDischarge` on `root` (directly or
+    ///    reachable via `EdgeKind::SupplierDischarge` premises under `GoalSlot::SupplierDischarge`).
+    /// 3. Decoding `supplier_evidence_id` and its `ClaimRecord` from `store` succeeds with exact
+    ///    content digests and yields `claim.kind == ClaimKind::SupplierDischarge`.
+    /// 4. `claim.subjects` binds `contract_id`.
+    /// 5. `claim` discharges this specific `assumption_digest` (via `conclusion_digest` or a
+    ///    `role == "discharged_assumption"` subject) without circularly assuming it in
+    ///    `claim.assumption_digests`.
+    #[allow(clippy::too_many_arguments)]
     pub fn verify_assumption_authoritative(
         &self,
         assumption_digest: Digest,
+        root: &AdmissionRootRecord,
+        contract_id: ContractId,
         closure: &ValidatedClosure,
+        store: &impl EvidenceStore,
+        limits: &GraphLimits,
         now_unix_secs: u64,
     ) -> Result<(), IneligibilityReason> {
         self.prefilter_assumption(assumption_digest, now_unix_secs)?;
-        if let Some(ResidualStatus::DischargedBySupplier {
+        let Some(ResidualStatus::DischargedBySupplier {
             supplier_evidence_id,
         }) = self.statuses.get(&assumption_digest)
-            && !closure
-                .topological_evidence_order
-                .contains(supplier_evidence_id)
-        {
-            return Err(IneligibilityReason::UnverifiedSupplierDischarge {
-                assumption_digest,
-                supplier_evidence_id: *supplier_evidence_id,
-            });
+        else {
+            return Ok(());
+        };
+        let sup_eid = *supplier_evidence_id;
+        let unverified = || IneligibilityReason::UnverifiedSupplierDischarge {
+            assumption_digest,
+            supplier_evidence_id: sup_eid,
+        };
+
+        if !closure.topological_evidence_order.contains(&sup_eid) {
+            return Err(unverified());
         }
+
+        // Verify `sup_eid` is bound to `GoalSlot::SupplierDischarge` on `root` (directly or via
+        // `EdgeKind::SupplierDischarge` premise chain rooted at `GoalSlot::SupplierDischarge`).
+        let Some(goal_sup_eid) = root
+            .goal_slots
+            .iter()
+            .find(|g| g.slot == GoalSlot::SupplierDischarge)
+            .map(|g| g.evidence_id)
+        else {
+            return Err(unverified());
+        };
+
+        let mut under_supplier_goal = goal_sup_eid == sup_eid;
+        if !under_supplier_goal {
+            let mut visited = BTreeSet::from([goal_sup_eid]);
+            let mut queue = VecDeque::from([goal_sup_eid]);
+            while let Some(cur) = queue.pop_front() {
+                if visited.len() > limits.max_nodes {
+                    return Err(unverified());
+                }
+                let Ok(Some(raw)) = store.load_object(cur.0) else {
+                    return Err(unverified());
+                };
+                let Ok(EvidenceObject::Evidence(ev)) =
+                    verify_and_decode_object(cur.0, RecordKind::Evidence, &raw, limits)
+                else {
+                    return Err(unverified());
+                };
+                for prem in &ev.premises {
+                    if prem.edge_kind != EdgeKind::SupplierDischarge
+                        || prem.expected_claim_kind != ClaimKind::SupplierDischarge
+                    {
+                        continue;
+                    }
+                    if prem.evidence_id == sup_eid {
+                        under_supplier_goal = true;
+                        break;
+                    }
+                    if visited.insert(prem.evidence_id) {
+                        queue.push_back(prem.evidence_id);
+                    }
+                }
+                if under_supplier_goal {
+                    break;
+                }
+            }
+        }
+        if !under_supplier_goal {
+            return Err(unverified());
+        }
+
+        // Load and verify-decode the EvidenceRecord and its ClaimRecord directly from `store`.
+        let raw_ev = store
+            .load_object(sup_eid.0)
+            .ok()
+            .flatten()
+            .ok_or_else(unverified)?;
+        let EvidenceObject::Evidence(ev) =
+            verify_and_decode_object(sup_eid.0, RecordKind::Evidence, &raw_ev, limits)
+                .map_err(|_| unverified())?
+        else {
+            return Err(unverified());
+        };
+
+        let raw_claim = store
+            .load_object(ev.claim_id.0)
+            .ok()
+            .flatten()
+            .ok_or_else(unverified)?;
+        let EvidenceObject::Claim(claim) =
+            verify_and_decode_object(ev.claim_id.0, RecordKind::Claim, &raw_claim, limits)
+                .map_err(|_| unverified())?
+        else {
+            return Err(unverified());
+        };
+
+        if claim.kind != ClaimKind::SupplierDischarge {
+            return Err(unverified());
+        }
+
+        let contract_subj = SubjectRef {
+            role: "contract".into(),
+            kind: SubjectKind::Contract,
+            digest: contract_id.0,
+        };
+        if claim.subjects.binary_search(&contract_subj).is_err() {
+            return Err(unverified());
+        }
+
+        // Reject circular self-discharge (a claim assuming `assumption_digest` cannot discharge it).
+        if claim.assumption_digests.contains(&assumption_digest) {
+            return Err(unverified());
+        }
+
+        // Verify the SupplierDischarge claim binds THIS specific assumption_digest so a discharge
+        // for assumption A can never silently discharge assumption B.
+        let binds_assumption = claim.conclusion_digest == assumption_digest
+            || claim
+                .subjects
+                .iter()
+                .any(|s| s.role == "discharged_assumption" && s.digest == assumption_digest);
+        if !binds_assumption {
+            return Err(unverified());
+        }
+
         Ok(())
     }
 }
@@ -1075,7 +1204,15 @@ pub fn evaluate_single_candidate_authoritative(
     // 6. Verify every unresolved residual assumption fail-closed against ResidualApprovalPolicy.
     for &assumption in &root.unresolved_assumptions {
         ctx.residual_policy
-            .verify_assumption_authoritative(assumption, &closure, ctx.now_unix_secs)
+            .verify_assumption_authoritative(
+                assumption,
+                &root,
+                contract_id,
+                &closure,
+                store,
+                limits,
+                ctx.now_unix_secs,
+            )
             .map_err(fail)?;
     }
 
@@ -1116,8 +1253,10 @@ pub fn evaluate_single_candidate_authoritative(
         })
     })?;
 
-    // 8. Validate HostMeasurementEvidence (binding, freshness window, clock skew, epoch).
+    // 8. Validate HostMeasurementEvidence (binding, freshness window, clock skew, epoch,
+    //    and exact held-out bundle axis/unit/scalar consistency).
     let mut validated_measurement: Option<&HostMeasurementEvidence> = None;
+    let mut held_out_pooled: BTreeMap<MetricAxis, (u64, u64)> = BTreeMap::new();
     if let Some(ref m) = candidate.host_measurement {
         if m.admission_root_id != rid {
             return Err(fail(IneligibilityReason::HostMeasurementBindingMismatch {
@@ -1167,6 +1306,64 @@ pub fn evaluate_single_candidate_authoritative(
                 measurement_epoch: m.measurement_epoch,
                 required_min_epoch: min_epoch,
             }));
+        }
+        for (&key_axis, bundle) in &m.held_out_evals {
+            if !matches!(
+                key_axis,
+                MetricAxis::LatencyNs | MetricAxis::PeakMemoryBytes | MetricAxis::EnergyMicroJoules
+            ) {
+                return Err(fail(IneligibilityReason::HostMeasurementBindingMismatch {
+                    field: format!(
+                        "held_out_evals[{}] is not an empirical physical metric axis",
+                        key_axis.as_str()
+                    ),
+                }));
+            }
+            if bundle.axis != key_axis {
+                return Err(fail(IneligibilityReason::HostMeasurementBindingMismatch {
+                    field: format!(
+                        "held_out_evals[{}].axis mismatch (bundle declared '{}')",
+                        key_axis.as_str(),
+                        bundle.axis.as_str()
+                    ),
+                }));
+            }
+            if Some(bundle.unit.as_str()) != key_axis.canonical_physical_unit() {
+                return Err(fail(IneligibilityReason::HostMeasurementBindingMismatch {
+                    field: format!(
+                        "held_out_evals[{}].unit mismatch (expected {:?}, found '{}')",
+                        key_axis.as_str(),
+                        key_axis.canonical_physical_unit(),
+                        bundle.unit
+                    ),
+                }));
+            }
+            let (pooled_n, pooled_mean) =
+                compute_held_out_pooled_mean(&bundle.held_out_seed_samples).map_err(|e| {
+                    fail(IneligibilityReason::InvalidCandidateMetadata {
+                        detail: format!(
+                            "invalid held_out_evals[{}] bundle: {e}",
+                            key_axis.as_str()
+                        ),
+                    })
+                })?;
+            let supplied_scalar = match key_axis {
+                MetricAxis::LatencyNs => m.latency_ns,
+                MetricAxis::PeakMemoryBytes => m.peak_memory_bytes,
+                MetricAxis::EnergyMicroJoules => m.energy_uj,
+                MetricAxis::ProvedStepCost | MetricAxis::ProvedCodeBytes => None,
+            };
+            if let Some(scalar_v) = supplied_scalar
+                && scalar_v != pooled_mean
+            {
+                return Err(fail(IneligibilityReason::HostMeasurementBindingMismatch {
+                    field: format!(
+                        "{} scalar point estimate ({scalar_v}) conflicts with held_out_evals pooled mean ({pooled_mean})",
+                        key_axis.as_str()
+                    ),
+                }));
+            }
+            held_out_pooled.insert(key_axis, (pooled_n, pooled_mean));
         }
         validated_measurement = Some(m);
     }
@@ -1219,21 +1416,37 @@ pub fn evaluate_single_candidate_authoritative(
                     axis,
                     AxisValue::proved(axis, pv, cost_ev_id, &root.cost_model, unit),
                 );
-            } else if let (Some(mv), Some(m), Some(md)) =
-                (measured_val, validated_measurement, m_digest)
-            {
-                out.insert(
-                    axis,
-                    AxisValue::measured(
+            } else if let (Some(m), Some(md)) = (validated_measurement, m_digest) {
+                let resolved = if let Some(&(pooled_n, pooled_mean)) = held_out_pooled.get(&axis) {
+                    Some((pooled_mean, pooled_n))
+                } else {
+                    measured_val.map(|mv| (mv, m.sample_count))
+                };
+                if let Some((mv, samples)) = resolved {
+                    out.insert(
                         axis,
-                        u128::from(mv),
-                        md,
-                        m.host_profile_digest,
-                        m.sample_count,
-                        m.measured_at_unix_secs,
-                        unit,
-                    ),
-                );
+                        AxisValue::measured(
+                            axis,
+                            u128::from(mv),
+                            md,
+                            m.host_profile_digest,
+                            samples,
+                            m.measured_at_unix_secs,
+                            unit,
+                        ),
+                    );
+                } else {
+                    out.insert(
+                        axis,
+                        AxisValue::unavailable(
+                            axis,
+                            format!(
+                                "axis '{}' is neither proved in CostBound nor measured on this host",
+                                axis.as_str()
+                            ),
+                        ),
+                    );
+                }
             } else {
                 out.insert(
                     axis,
@@ -1556,11 +1769,260 @@ pub struct PrefilterResult {
     pub pruned: Vec<IneligibleCandidate>,
 }
 
+fn compute_reverse_index_digest(rev: &ReverseEvidenceIndex) -> Digest {
+    let mut h = Hasher::new();
+    h.update_domain(EXPERIMENTAL_INDEX_REV_DOMAIN);
+
+    h.update(&(rev.indexed_roots.len() as u64).to_le_bytes());
+    for r in &rev.indexed_roots {
+        h.update(r.as_bytes());
+    }
+
+    h.update(&(rev.root_core_kernel.len() as u64).to_le_bytes());
+    for (r, ck) in &rev.root_core_kernel {
+        h.update(r.as_bytes());
+        h.update(ck.0.as_bytes());
+    }
+
+    h.update(&(rev.root_target_cones.len() as u64).to_le_bytes());
+    for (r, (mods, cid)) in &rev.root_target_cones {
+        h.update(r.as_bytes());
+        h.update(&(mods.len() as u64).to_le_bytes());
+        for m in mods {
+            h.update_len_prefixed(m.as_bytes());
+        }
+        h.update(cid.0.as_bytes());
+    }
+
+    h.update(&(rev.evidence_core_kernel.len() as u64).to_le_bytes());
+    for (e, ck) in &rev.evidence_core_kernel {
+        h.update(e.as_bytes());
+        h.update(ck.0.as_bytes());
+    }
+
+    h.update(&(rev.evidence_target_cones.len() as u64).to_le_bytes());
+    for (e, (mods, cid)) in &rev.evidence_target_cones {
+        h.update(e.as_bytes());
+        h.update(&(mods.len() as u64).to_le_bytes());
+        for m in mods {
+            h.update_len_prefixed(m.as_bytes());
+        }
+        h.update(cid.0.as_bytes());
+    }
+
+    h.update(&(rev.evidence_dependents.len() as u64).to_le_bytes());
+    for (child, parents) in &rev.evidence_dependents {
+        h.update(child.as_bytes());
+        h.update(&(parents.len() as u64).to_le_bytes());
+        for p in parents {
+            h.update(p.as_bytes());
+        }
+    }
+
+    h.update(&(rev.root_dependents.len() as u64).to_le_bytes());
+    for (ev, roots) in &rev.root_dependents {
+        h.update(ev.as_bytes());
+        h.update(&(roots.len() as u64).to_le_bytes());
+        for r in roots {
+            h.update(r.as_bytes());
+        }
+    }
+
+    h.update(&(rev.evidence_by_target_module.len() as u64).to_le_bytes());
+    for (m, evs) in &rev.evidence_by_target_module {
+        h.update_len_prefixed(m.as_bytes());
+        h.update(&(evs.len() as u64).to_le_bytes());
+        for e in evs {
+            h.update(e.as_bytes());
+        }
+    }
+
+    h.update(&(rev.roots_by_target_module.len() as u64).to_le_bytes());
+    for (m, roots) in &rev.roots_by_target_module {
+        h.update_len_prefixed(m.as_bytes());
+        h.update(&(roots.len() as u64).to_le_bytes());
+        for r in roots {
+            h.update(r.as_bytes());
+        }
+    }
+
+    h.update(&(rev.evidence_by_target_cone.len() as u64).to_le_bytes());
+    for (mods, evs) in &rev.evidence_by_target_cone {
+        h.update(&(mods.len() as u64).to_le_bytes());
+        for m in mods {
+            h.update_len_prefixed(m.as_bytes());
+        }
+        h.update(&(evs.len() as u64).to_le_bytes());
+        for e in evs {
+            h.update(e.as_bytes());
+        }
+    }
+
+    h.update(&(rev.roots_by_target_cone.len() as u64).to_le_bytes());
+    for (mods, roots) in &rev.roots_by_target_cone {
+        h.update(&(mods.len() as u64).to_le_bytes());
+        for m in mods {
+            h.update_len_prefixed(m.as_bytes());
+        }
+        h.update(&(roots.len() as u64).to_le_bytes());
+        for r in roots {
+            h.update(r.as_bytes());
+        }
+    }
+
+    h.update(&(rev.by_prooflib.len() as u64).to_le_bytes());
+    for (m, items) in &rev.by_prooflib {
+        h.update_len_prefixed(m.as_bytes());
+        h.update(&(items.len() as u64).to_le_bytes());
+        for (dig, consumer, dep) in items {
+            h.update(dig.as_bytes());
+            h.update(consumer.as_bytes());
+            h.update(dep.as_bytes());
+        }
+    }
+
+    h.update(&(rev.by_tool_artifact.len() as u64).to_le_bytes());
+    for (dig, items) in &rev.by_tool_artifact {
+        h.update(dig.as_bytes());
+        h.update(&(items.len() as u64).to_le_bytes());
+        for (consumer, tool_ev) in items {
+            h.update(consumer.as_bytes());
+            h.update(tool_ev.as_bytes());
+        }
+    }
+
+    h.finalize()
+}
+
+fn validate_reverse_index_against_entries(
+    rev: &ReverseEvidenceIndex,
+    entries: &BTreeMap<AdmissionRootId, IndexedCandidateHint>,
+    expected_root_count: usize,
+) -> Result<(), String> {
+    if rev.indexed_roots.len() != expected_root_count {
+        return Err(format!(
+            "reverse_evidence_index indexed_roots len {} != expected {}",
+            rev.indexed_roots.len(),
+            expected_root_count
+        ));
+    }
+    if rev.root_core_kernel.len() != rev.indexed_roots.len()
+        || rev.root_target_cones.len() != rev.indexed_roots.len()
+    {
+        return Err(
+            "reverse_evidence_index root metadata map size disagrees with indexed_roots".into(),
+        );
+    }
+    for &rid in &rev.indexed_roots {
+        let Some(hint) = entries.get(&rid) else {
+            return Err(format!(
+                "reverse_evidence_index references root {rid} absent from index entries"
+            ));
+        };
+        if rev.root_core_kernel.get(&rid) != Some(&hint.core_kernel_id) {
+            return Err(format!(
+                "reverse_evidence_index core_kernel_id mismatch for root {rid}"
+            ));
+        }
+        if rev.root_target_cones.get(&rid)
+            != Some(&(hint.target_cone_modules.clone(), hint.target_cone_id))
+        {
+            return Err(format!(
+                "reverse_evidence_index target_cone mismatch for root {rid}"
+            ));
+        }
+        if !rev
+            .roots_by_target_cone
+            .get(&hint.target_cone_modules)
+            .is_some_and(|s| s.contains(&rid))
+        {
+            return Err(format!(
+                "reverse_evidence_index roots_by_target_cone missing root {rid}"
+            ));
+        }
+        for m in &hint.target_cone_modules {
+            if !rev
+                .roots_by_target_module
+                .get(m)
+                .is_some_and(|s| s.contains(&rid))
+            {
+                return Err(format!(
+                    "reverse_evidence_index roots_by_target_module missing ({m}, {rid})"
+                ));
+            }
+        }
+    }
+    for (mods, roots) in &rev.roots_by_target_cone {
+        for &rid in roots {
+            let Some(hint) = entries.get(&rid) else {
+                return Err(format!(
+                    "reverse_evidence_index roots_by_target_cone contains unknown root {rid}"
+                ));
+            };
+            if !rev.indexed_roots.contains(&rid) || hint.target_cone_modules != *mods {
+                return Err(format!(
+                    "reverse_evidence_index roots_by_target_cone inconsistency for root {rid}"
+                ));
+            }
+        }
+    }
+    for (m, roots) in &rev.roots_by_target_module {
+        for &rid in roots {
+            let Some(hint) = entries.get(&rid) else {
+                return Err(format!(
+                    "reverse_evidence_index roots_by_target_module contains unknown root {rid}"
+                ));
+            };
+            if !rev.indexed_roots.contains(&rid) || !hint.target_cone_modules.contains(m) {
+                return Err(format!(
+                    "reverse_evidence_index roots_by_target_module inconsistency for ({m}, {rid})"
+                ));
+            }
+        }
+    }
+    for roots in rev.root_dependents.values() {
+        for &rid in roots {
+            if !rev.indexed_roots.contains(&rid) {
+                return Err(format!(
+                    "reverse_evidence_index root_dependents references unindexed root {rid}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_index_paths(index_dir: &Path, cas_root: &Path) -> Result<PathBuf, RankingError> {
+    reject_path_overlapping_cas(index_dir, "experimental ranking index dir", cas_root, true)
+        .map_err(RankingError::CasPathOverlap)?;
+    if let Ok(meta) = fs::symlink_metadata(index_dir)
+        && meta.file_type().is_symlink()
+    {
+        return Err(RankingError::CasPathOverlap(format!(
+            "refusing symlinked experimental index dir '{}'",
+            index_dir.display()
+        )));
+    }
+    let path = index_dir.join(INDEX_FILENAME);
+    if let Ok(meta) = fs::symlink_metadata(&path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(RankingError::CasPathOverlap(format!(
+            "refusing symlinked experimental index file '{}'",
+            path.display()
+        )));
+    }
+    reject_path_overlapping_cas(&path, "experimental ranking index file", cas_root, false)
+        .map_err(RankingError::CasPathOverlap)?;
+    Ok(path)
+}
+
 /// Untrusted Tier 2A experimental compatibility index persisted strictly outside `.cas/`.
 ///
 /// Accelerates Stage-1 candidate prefiltering using inverted posting lists and an optional
-/// [`ReverseEvidenceIndex`] snapshot. Deleting or corrupting this index NEVER loses any
-/// verified candidate and NEVER alters authoritative Stage-2 eligibility verdicts.
+/// [`ReverseEvidenceIndex`] snapshot, authenticated with HMAC-SHA256 keyed by
+/// [`TrustedBasis::hmac_key`]. Deleting or corrupting this index NEVER loses any verified
+/// candidate and NEVER alters authoritative Stage-2 eligibility verdicts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExperimentalCompatibilityIndex {
     pub schema_version: u32,
@@ -1574,11 +2036,14 @@ pub struct ExperimentalCompatibilityIndex {
     pub by_plan_kind: BTreeMap<PlanKind, BTreeSet<AdmissionRootId>>,
     pub reverse_evidence_index: Option<ReverseEvidenceIndex>,
     pub reverse_evidence_index_root_count: usize,
+    pub reverse_evidence_index_digest: Option<Digest>,
     pub integrity_sha256: Digest,
+    pub hmac_sha256: Digest,
 }
 
 impl ExperimentalCompatibilityIndex {
-    /// Builds a fresh untrusted experimental compatibility index from `store` and `candidates`.
+    /// Builds a fresh untrusted experimental compatibility index from `store` and `candidates`,
+    /// authenticated with HMAC-SHA256 keyed by `basis.hmac_key`.
     ///
     /// Note: Malformed or undecodable roots are recorded in `unindexed_malformed_roots` so they
     /// are ALWAYS forwarded to Stage 2 (never silently dropped) while valid/decodable roots
@@ -1586,9 +2051,15 @@ impl ExperimentalCompatibilityIndex {
     pub fn build(
         store: &impl EvidenceStore,
         candidates: &[CandidateInput],
+        basis: &TrustedBasis,
         limits: &GraphLimits,
     ) -> Result<Self, RankingError> {
         limits.validate()?;
+        if basis.hmac_key.is_empty() {
+            return Err(RankingError::CorruptExperimentalIndex(
+                "cannot authenticate experimental index with empty TrustedBasis hmac_key".into(),
+            ));
+        }
         let indexed_roots_digest = compute_candidate_universe_digest(candidates);
         let mut entries = BTreeMap::new();
         let mut unindexed_malformed_roots = BTreeSet::new();
@@ -1715,6 +2186,9 @@ impl ExperimentalCompatibilityIndex {
         let reverse_evidence_index_root_count = reverse_evidence_index
             .as_ref()
             .map_or(0, |r| r.indexed_roots.len());
+        let reverse_evidence_index_digest = reverse_evidence_index
+            .as_ref()
+            .map(compute_reverse_index_digest);
 
         let mut idx = Self {
             schema_version: EXPERIMENTAL_INDEX_SCHEMA_VERSION,
@@ -1728,9 +2202,12 @@ impl ExperimentalCompatibilityIndex {
             by_plan_kind,
             reverse_evidence_index,
             reverse_evidence_index_root_count,
+            reverse_evidence_index_digest,
             integrity_sha256: Digest::from_bytes([0u8; 32]),
+            hmac_sha256: Digest::from_bytes([0u8; 32]),
         };
         idx.integrity_sha256 = idx.compute_integrity_digest();
+        idx.hmac_sha256 = idx.compute_hmac(&basis.hmac_key);
         Ok(idx)
     }
 
@@ -1740,6 +2217,28 @@ impl ExperimentalCompatibilityIndex {
         h.update_domain(EXPERIMENTAL_INDEX_DOMAIN);
         h.update(body.as_bytes());
         h.finalize()
+    }
+
+    /// Computes keyed HMAC-SHA256 authenticating version, metadata, `entries`, and
+    /// `reverse_evidence_index` (always hashing the live in-memory `reverse_evidence_index`
+    /// contents whenever present).
+    pub fn compute_hmac(&self, key: &[u8]) -> Digest {
+        let live_rev_digest = match &self.reverse_evidence_index {
+            Some(rev) => Some(compute_reverse_index_digest(rev)),
+            None => self.reverse_evidence_index_digest,
+        };
+        let mut h = Hasher::new();
+        h.update_domain(EXPERIMENTAL_INDEX_HMAC_DOMAIN);
+        h.update(self.compute_integrity_digest().as_bytes());
+        match live_rev_digest {
+            Some(d) => {
+                h.update(&[1]);
+                h.update(d.as_bytes());
+            }
+            None => h.update(&[0]),
+        }
+        let preimage = h.finalize();
+        hmac_sha256(key, preimage.as_bytes())
     }
 
     fn body_json(&self) -> JsonValue {
@@ -1772,6 +2271,11 @@ impl ExperimentalCompatibilityIndex {
             (
                 "reverse_evidence_index_root_count",
                 JsonValue::from(rev_root_count),
+            ),
+            (
+                "reverse_evidence_index_digest",
+                self.reverse_evidence_index_digest
+                    .map_or(JsonValue::Null, |d| JsonValue::Str(d.to_hex())),
             ),
         ])
     }
@@ -1813,9 +2317,15 @@ impl ExperimentalCompatibilityIndex {
                 JsonValue::from(self.reverse_evidence_index_root_count),
             ),
             (
+                "reverse_evidence_index_digest",
+                self.reverse_evidence_index_digest
+                    .map_or(JsonValue::Null, |d| JsonValue::Str(d.to_hex())),
+            ),
+            (
                 "integrity_sha256",
                 JsonValue::Str(self.integrity_sha256.to_hex()),
             ),
+            ("hmac_sha256", JsonValue::Str(self.hmac_sha256.to_hex())),
         ])
     }
 
@@ -1829,7 +2339,9 @@ impl ExperimentalCompatibilityIndex {
                 "unindexed_malformed_roots",
                 "entries",
                 "reverse_evidence_index_root_count",
+                "reverse_evidence_index_digest",
                 "integrity_sha256",
+                "hmac_sha256",
             ],
             "experimental_compatibility_index",
         )
@@ -1856,6 +2368,10 @@ impl ExperimentalCompatibilityIndex {
         let indexed_roots_digest = req_digest_field(val, "indexed_roots_digest")
             .map_err(RankingError::CorruptExperimentalIndex)?;
         let claimed_integrity = req_digest_field(val, "integrity_sha256")
+            .map_err(RankingError::CorruptExperimentalIndex)?;
+        let claimed_hmac =
+            req_digest_field(val, "hmac_sha256").map_err(RankingError::CorruptExperimentalIndex)?;
+        let reverse_evidence_index_digest = opt_digest_field(val, "reverse_evidence_index_digest")
             .map_err(RankingError::CorruptExperimentalIndex)?;
 
         let mut unindexed_malformed_roots = BTreeSet::new();
@@ -1925,7 +2441,9 @@ impl ExperimentalCompatibilityIndex {
             by_plan_kind,
             reverse_evidence_index: None,
             reverse_evidence_index_root_count: expected_rev_count,
+            reverse_evidence_index_digest,
             integrity_sha256: claimed_integrity,
+            hmac_sha256: claimed_hmac,
         };
         let actual_integrity = idx.compute_integrity_digest();
         if actual_integrity != claimed_integrity {
@@ -1936,38 +2454,48 @@ impl ExperimentalCompatibilityIndex {
         Ok(idx)
     }
 
-    /// Persists the untrusted experimental index strictly outside `cas_root`.
+    /// Persists the untrusted experimental index strictly outside `cas_root`, refusing
+    /// symlinks or CAS overlaps on BOTH `index_dir` AND `index_dir/compatibility_index.json`.
     pub fn save_to_dir(&self, index_dir: &Path, cas_root: &Path) -> Result<PathBuf, RankingError> {
-        reject_path_overlapping_cas(index_dir, "experimental ranking index dir", cas_root, true)
-            .map_err(RankingError::CasPathOverlap)?;
-        if let Ok(meta) = fs::symlink_metadata(index_dir)
-            && meta.file_type().is_symlink()
-        {
-            return Err(RankingError::CasPathOverlap(format!(
-                "refusing symlinked experimental index dir '{}'",
-                index_dir.display()
-            )));
-        }
+        let _ = validate_index_paths(index_dir, cas_root)?;
         fs::create_dir_all(index_dir).map_err(|e| {
             RankingError::StorageIo(format!(
                 "failed to create experimental index dir '{}': {e}",
                 index_dir.display()
             ))
         })?;
-        let path = index_dir.join(INDEX_FILENAME);
+        let path = validate_index_paths(index_dir, cas_root)?;
         let bytes = self.to_json().to_canonical_string().into_bytes();
         atomic_write(&path, &bytes).map_err(|e| RankingError::StorageIo(e.to_string()))?;
         Ok(path)
     }
 
     /// Loads the untrusted experimental index from `index_dir`, returning `Ok(None)` if
-    /// deleted/missing and `Err(CorruptExperimentalIndex)` on tampering or corruption.
+    /// deleted/missing, `Err(CasPathOverlap)` on symlink/CAS overlap, and
+    /// `Err(CorruptExperimentalIndex)` on tampering or corruption.
     pub fn load_from_dir(index_dir: &Path, cas_root: &Path) -> Result<Option<Self>, RankingError> {
-        reject_path_overlapping_cas(index_dir, "experimental ranking index dir", cas_root, true)
-            .map_err(RankingError::CasPathOverlap)?;
-        let path = index_dir.join(INDEX_FILENAME);
-        if !path.exists() {
-            return Ok(None);
+        let path = validate_index_paths(index_dir, cas_root)?;
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(RankingError::StorageIo(format!(
+                    "failed statting experimental index '{}': {e}",
+                    path.display()
+                )));
+            }
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(RankingError::CasPathOverlap(format!(
+                    "refusing symlinked experimental index file '{}'",
+                    path.display()
+                )));
+            }
+            Ok(meta) if !meta.file_type().is_file() => {
+                return Err(RankingError::CorruptExperimentalIndex(format!(
+                    "experimental index path '{}' is not a regular file",
+                    path.display()
+                )));
+            }
+            Ok(_) => {}
         }
         let raw = fs::read(&path).map_err(|e| {
             RankingError::StorageIo(format!(
@@ -1992,9 +2520,18 @@ impl ExperimentalCompatibilityIndex {
         Self::from_json(&val).map(Some)
     }
 
-    /// Verifies index completeness and structural consistency against `candidates`.
-    /// Any missing root, corrupted posting list, or digest mismatch triggers exhaustive fallback.
-    pub fn verify_integrity_against(&self, candidates: &[CandidateInput]) -> Result<(), String> {
+    /// Verifies index HMAC-SHA256 authentication, completeness, `reverse_evidence_index`
+    /// consistency, and structural posting-list consistency against `candidates` and `basis`.
+    /// Any MAC mismatch, missing root, corrupted reverse/posting list, or digest mismatch
+    /// triggers automatic exhaustive Stage-2 fallback.
+    pub fn verify_integrity_against(
+        &self,
+        candidates: &[CandidateInput],
+        basis: &TrustedBasis,
+    ) -> Result<(), String> {
+        if basis.hmac_key.is_empty() {
+            return Err("empty TrustedBasis hmac_key".into());
+        }
         if self.schema_version != EXPERIMENTAL_INDEX_SCHEMA_VERSION {
             return Err(format!(
                 "unsupported experimental index schema_version {}",
@@ -2014,6 +2551,24 @@ impl ExperimentalCompatibilityIndex {
                 "integrity_sha256 mismatch: expected {expected_integrity}, found {}",
                 self.integrity_sha256
             ));
+        }
+        if let Some(ref rev) = self.reverse_evidence_index {
+            let live_rev_digest = compute_reverse_index_digest(rev);
+            if self.reverse_evidence_index_digest != Some(live_rev_digest) {
+                return Err(format!(
+                    "reverse_evidence_index_digest mismatch: expected {:?}, live={live_rev_digest}",
+                    self.reverse_evidence_index_digest
+                ));
+            }
+            validate_reverse_index_against_entries(
+                rev,
+                &self.entries,
+                self.reverse_evidence_index_root_count,
+            )?;
+        }
+        let expected_hmac = self.compute_hmac(&basis.hmac_key);
+        if !ct_eq_digest(expected_hmac, self.hmac_sha256) {
+            return Err("experimental index HMAC-SHA256 authentication failed".into());
         }
         // Ensure EVERY candidate in `candidates` is accounted for in either `entries` or
         // `unindexed_malformed_roots`, AND its posting-list membership is consistent!
@@ -2597,7 +3152,7 @@ pub fn evaluate_eligibility_with_index(
         return Ok(rep);
     };
 
-    if let Err(reason) = idx.verify_integrity_against(candidates) {
+    if let Err(reason) = idx.verify_integrity_against(candidates, basis) {
         let mut rep = evaluate_eligibility_exhaustive(store, candidates, ctx, basis, limits)?;
         rep.lookup_mode = LookupMode::ExhaustiveFallbackCorruptIndex { reason };
         return Ok(rep);

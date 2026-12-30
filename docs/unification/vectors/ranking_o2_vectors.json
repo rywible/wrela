@@ -7,6 +7,7 @@
   "statistical_protocol_version": 1,
   "tie_break_rule_version": 1,
   "experimental_index_schema_version": 1,
+  "experimental_index_authenticated_hmac": true,
   "authority_invariant": "advisory_ranking_only",
   "activation_authorized": false,
   "cas_mutated": false,
@@ -179,6 +180,54 @@
         ],
         "look_number": 1
       }
+    },
+    {
+      "id": "vec_stat_simpson_unpaired_sample_counts_reject",
+      "description": "Heterogeneous 8-seed Simpson's Paradox weighting skew (candidate regresses on Seed 1 with sample_count=2000 vs incumbent sample_count=25, and uses sample_count=2 on Seeds 2..8) rejected fail-closed as UnpairedSeedSampleCounts.",
+      "expected_accepted": false,
+      "expected_rejection_code": "UnpairedSeedSampleCounts",
+      "candidate": {
+        "protocol_version": 1,
+        "axis": "latency_ns",
+        "unit": "ns",
+        "search_dataset_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "held_out_dataset_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "search_seed_samples": [
+          { "seed_id": 0, "sample_count": 25, "mean_value": 211, "variance_scaled": 100, "p99_value": 231 }
+        ],
+        "held_out_seed_samples": [
+          { "seed_id": 1, "sample_count": 2000, "mean_value": 205, "variance_scaled": 100, "p99_value": 225 },
+          { "seed_id": 2, "sample_count": 2, "mean_value": 999, "variance_scaled": 100, "p99_value": 1019 },
+          { "seed_id": 3, "sample_count": 2, "mean_value": 999, "variance_scaled": 100, "p99_value": 1019 },
+          { "seed_id": 4, "sample_count": 2, "mean_value": 999, "variance_scaled": 100, "p99_value": 1019 },
+          { "seed_id": 5, "sample_count": 2, "mean_value": 999, "variance_scaled": 100, "p99_value": 1019 },
+          { "seed_id": 6, "sample_count": 2, "mean_value": 999, "variance_scaled": 100, "p99_value": 1019 },
+          { "seed_id": 7, "sample_count": 2, "mean_value": 999, "variance_scaled": 100, "p99_value": 1019 },
+          { "seed_id": 8, "sample_count": 2, "mean_value": 999, "variance_scaled": 100, "p99_value": 1019 }
+        ],
+        "look_number": 1
+      },
+      "incumbent": {
+        "protocol_version": 1,
+        "axis": "latency_ns",
+        "unit": "ns",
+        "search_dataset_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "held_out_dataset_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "search_seed_samples": [
+          { "seed_id": 0, "sample_count": 25, "mean_value": 900, "variance_scaled": 100, "p99_value": 920 }
+        ],
+        "held_out_seed_samples": [
+          { "seed_id": 1, "sample_count": 25, "mean_value": 200, "variance_scaled": 100, "p99_value": 220 },
+          { "seed_id": 2, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1020 },
+          { "seed_id": 3, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1020 },
+          { "seed_id": 4, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1020 },
+          { "seed_id": 5, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1020 },
+          { "seed_id": 6, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1020 },
+          { "seed_id": 7, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1020 },
+          { "seed_id": 8, "sample_count": 25, "mean_value": 1000, "variance_scaled": 100, "p99_value": 1020 }
+        ],
+        "look_number": 1
+      }
     }
   ],
   "negative_eligibility_classes": [
@@ -188,9 +237,11 @@
     { "id": "neg_incomplete_plan_closure_missing_premise", "expected_code": "IncompletePlanClosure", "expected_boundary": "plan_closure" },
     { "id": "neg_unknown_residual_assumption", "expected_code": "UnknownResidualAssumption", "expected_boundary": "residual_policy" },
     { "id": "neg_expired_residual_approval", "expected_code": "ExpiredResidualApproval", "expected_boundary": "residual_policy" },
+    { "id": "neg_fake_supplier_discharge_claim_kind_or_assumption", "expected_code": "UnverifiedSupplierDischarge", "expected_boundary": "residual_policy" },
     { "id": "neg_unsupported_simd_wasm_simd128", "expected_code": "UnsupportedSimdFeature", "expected_boundary": "simd_and_features" },
     { "id": "neg_stale_host_measurement_evidence", "expected_code": "StaleHostEvidence", "expected_boundary": "host_evidence_freshness" },
     { "id": "neg_replayed_host_measurement_binary_mismatch", "expected_code": "HostMeasurementBindingMismatch", "expected_boundary": "host_evidence_freshness" },
+    { "id": "neg_decoupled_held_out_axis_unit_or_scalar", "expected_code": "HostMeasurementBindingMismatch", "expected_boundary": "host_evidence_freshness" },
     { "id": "neg_unavailable_energy_axis_refused", "expected_code": "RequiredAxisUnavailable", "expected_boundary": "axis_availability" }
   ]
 }

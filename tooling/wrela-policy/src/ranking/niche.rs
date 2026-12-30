@@ -914,7 +914,8 @@ impl NicheCandidateEntry {
 /// 1. Refuses candidates from distinct [`CompatibilityPartitionKey`]s.
 /// 2. Refuses any `Unavailable` axis or any axis violating `require_proved`.
 /// 3. Refuses unit mismatches across the same axis.
-/// 4. Uses exact `u128` componentwise dominance (lower is better on every minimization axis).
+/// 4. Refuses mismatched `representative_n` whenever comparing any `Proved` `CostAxisBound`-derived axis.
+/// 5. Uses exact `u128` componentwise dominance (lower is better on every minimization axis).
 pub fn compare_axis_pareto(
     a: &NicheCandidateEntry,
     b: &NicheCandidateEntry,
@@ -949,6 +950,27 @@ pub fn compare_axis_pareto(
                 left: format!("{}({:?})", axis.as_str(), pa.unit()),
                 right: format!("{}({:?})", axis.as_str(), pb.unit()),
                 reason: "cannot compare mismatched measurement/proof units".into(),
+            });
+        }
+        // Any `Proved` axis other than `ProvedCodeBytes` (constant binary size) is derived from
+        // `CostAxisBound` evaluated at `proved_cost.representative_n`: comparing mismatched
+        // `representative_n` values is apples-to-oranges and MUST fail closed.
+        if axis != MetricAxis::ProvedCodeBytes
+            && (pa.is_proved() || pb.is_proved())
+            && a.proved_cost.representative_n != b.proved_cost.representative_n
+        {
+            return Err(RankingError::IncompatibleComparison {
+                left: format!(
+                    "{}(representative_n={})",
+                    axis.as_str(),
+                    a.proved_cost.representative_n
+                ),
+                right: format!(
+                    "{}(representative_n={})",
+                    axis.as_str(),
+                    b.proved_cost.representative_n
+                ),
+                reason: "cannot compare proved CostAxisBound-derived axis across mismatched representative_n values".into(),
             });
         }
         if va < vb {
@@ -1272,6 +1294,68 @@ impl CompatibilityMapElitesArchive {
                 }
                 if compare_axis_pareto(other, cand, axes, require_proved)?
                     == DominanceVerdict::Dominates
+                {
+                    dominated = true;
+                    break;
+                }
+            }
+            if !dominated {
+                frontier.push(*cand);
+            }
+        }
+        frontier.sort_by_key(|c| c.admission_root_id);
+        Ok(frontier)
+    }
+
+    /// Computes the nondominated proved step-cost + code-bytes Pareto frontier at a specific
+    /// `eval_n` strictly within one [`CompatibilityPartitionKey`], verifying `min_n <= eval_n <= max_n`
+    /// for every candidate in `subset` rather than using `representative_n`.
+    pub fn proved_step_cost_pareto_frontier_at_n(
+        &self,
+        partition: &CompatibilityPartitionKey,
+        eval_n: u64,
+        subset: Option<&BTreeSet<AdmissionRootId>>,
+    ) -> Result<Vec<&NicheCandidateEntry>, RankingError> {
+        let Some(root_ids) = self.partitions.get(partition) else {
+            return Ok(Vec::new());
+        };
+        let list: Vec<&NicheCandidateEntry> = root_ids
+            .iter()
+            .filter(|rid| subset.is_none_or(|s| s.contains(rid)))
+            .filter_map(|rid| self.all_retained.get(rid))
+            .collect();
+
+        let mut evaluated: Vec<(&NicheCandidateEntry, u128, u128)> = Vec::with_capacity(list.len());
+        for cand in list {
+            if eval_n < cand.proved_cost.min_n || eval_n > cand.proved_cost.max_n {
+                return Err(RankingError::AxisUnavailable {
+                    candidate_root_id: cand.admission_root_id,
+                    axis: MetricAxis::ProvedStepCost,
+                    reason: format!(
+                        "eval_n ({eval_n}) outside candidate proved domain [{}..={}]",
+                        cand.proved_cost.min_n, cand.proved_cost.max_n
+                    ),
+                });
+            }
+            let steps = cand
+                .proved_cost
+                .total_step_cost_u128(eval_n)
+                .ok_or_else(|| RankingError::AxisUnavailable {
+                    candidate_root_id: cand.admission_root_id,
+                    axis: MetricAxis::ProvedStepCost,
+                    reason: "candidate has no proved step cost axis".into(),
+                })?;
+            evaluated.push((cand, steps, u128::from(cand.executable_len)));
+        }
+
+        let mut frontier = Vec::new();
+        for (i, (cand, c_steps, c_code)) in evaluated.iter().enumerate() {
+            let mut dominated = false;
+            for (j, (_, o_steps, o_code)) in evaluated.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                if o_steps <= c_steps && o_code <= c_code && (o_steps < c_steps || o_code < c_code)
                 {
                     dominated = true;
                     break;

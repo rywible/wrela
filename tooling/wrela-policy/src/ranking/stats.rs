@@ -32,6 +32,29 @@ pub const BPS_SCALE: u64 = 10_000;
 pub const MAX_STAT_SEEDS: usize = 1024;
 pub const MAX_METRIC_SCALED_VALUE: u64 = 1_000_000_000_000; // 10^12, strictly overflow-free in i64 & u128 squares
 
+/// Exact 256-bit unsigned product `(hi, lo)` of two `u128` values (overflow-free, float-free).
+const fn mul_u128_wide(a: u128, b: u128) -> (u128, u128) {
+    let a_lo = a as u64 as u128;
+    let a_hi = a >> 64;
+    let b_lo = b as u64 as u128;
+    let b_hi = b >> 64;
+
+    let p0 = a_lo * b_lo;
+    let p1 = a_lo * b_hi;
+    let p2 = a_hi * b_lo;
+    let p3 = a_hi * b_hi;
+
+    let mid = (p0 >> 64) + (p1 as u64 as u128) + (p2 as u64 as u128);
+    let lo = (p0 as u64 as u128) | (mid << 64);
+    let hi = p3 + (p1 >> 64) + (p2 >> 64) + (mid >> 64);
+    (hi, lo)
+}
+
+/// Returns true iff 256-bit `lhs > rhs`.
+const fn u256_gt(lhs: (u128, u128), rhs: (u128, u128)) -> bool {
+    lhs.0 > rhs.0 || (lhs.0 == rhs.0 && lhs.1 > rhs.1)
+}
+
 /// Single-seed exact integer empirical measurement for one candidate on one metric axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeedMeasurement {
@@ -63,26 +86,24 @@ impl SeedMeasurement {
                     self.seed_id
                 )));
             }
-            // Popoviciu upper bound check for within-seed sample variance:
-            // s^2 <= (floor(n/2)*ceil(n/2) / (n*(n-1))) * range_width^2
+            // Exact 256-bit Popoviciu upper bound check for within-seed sample variance:
+            // s^2 * n * (n - 1) <= floor(n / 2) * ceil(n / 2) * range_width^2
             let n = u128::from(self.sample_count);
             let half_lo = u128::from(self.sample_count / 2);
             let half_hi = u128::from(self.sample_count - self.sample_count / 2);
             let w = u128::from(range_width_scaled);
-            let lhs = u128::from(var)
-                .checked_mul(n)
-                .and_then(|v| v.checked_mul(n - 1))
-                .ok_or_else(|| {
-                    RankingError::InvalidMeasurement("seed variance Popoviciu lhs overflow".into())
-                })?;
-            let rhs = half_lo
-                .checked_mul(half_hi)
-                .and_then(|v| v.checked_mul(w))
-                .and_then(|v| v.checked_mul(w))
-                .ok_or_else(|| {
-                    RankingError::InvalidMeasurement("seed variance Popoviciu rhs overflow".into())
-                })?;
-            if lhs > rhs {
+            let den = n.checked_mul(n - 1).ok_or_else(|| {
+                RankingError::InvalidMeasurement("seed variance Popoviciu den overflow".into())
+            })?;
+            let half_prod = half_lo.checked_mul(half_hi).ok_or_else(|| {
+                RankingError::InvalidMeasurement("seed variance Popoviciu half overflow".into())
+            })?;
+            let w_sq = w.checked_mul(w).ok_or_else(|| {
+                RankingError::InvalidMeasurement("seed variance Popoviciu range^2 overflow".into())
+            })?;
+            let lhs = mul_u128_wide(u128::from(var), den);
+            let rhs = mul_u128_wide(half_prod, w_sq);
+            if u256_gt(lhs, rhs) {
                 return Err(RankingError::InvalidMeasurement(format!(
                     "seed {} variance_scaled ({var}) exceeds Popoviciu bound for range_width={range_width_scaled}, n={}",
                     self.seed_id, self.sample_count
@@ -225,6 +246,14 @@ impl HeldOutEvaluationBundle {
 }
 
 /// Versioned, float-free statistical promotion protocol configuration.
+///
+/// ## Sequential look budget (`Contract F` versioned-threshold rule)
+/// To prevent repeated peeking / p-hacking over a fixed held-out panel, every evaluation bundle
+/// MUST declare a sequential `look_number` strictly within `1..=max_looks`. Any bundle with
+/// `look_number == 0` or `look_number > max_looks` is rejected fail-closed with
+/// [`StatisticalGateRejection::LookBudgetExceeded`]. Because `max_looks` is hashed directly into
+/// [`Self::protocol_digest`], raising the look budget requires an explicit versioned protocol and
+/// policy-epoch transition with a fresh sealed held-out panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatisticalProtocolConfig {
     pub protocol_version: u32,
@@ -234,6 +263,7 @@ pub struct StatisticalProtocolConfig {
     pub min_seed_win_rate_ppm: u64,
     pub max_single_seed_regression_bps: u64,
     pub min_effect_margin_bps: u64,
+    /// Hard upper cap on sequential held-out panel looks (`look_number` MUST satisfy `1..=max_looks`).
     pub max_looks: u32,
     pub require_held_out_disjoint_from_search: bool,
     pub range_width_scaled: u64,
@@ -384,6 +414,11 @@ pub enum StatisticalGateRejection {
         incumbent_seeds: usize,
         common_seeds: usize,
     },
+    UnpairedSeedSampleCounts {
+        seed_id: u64,
+        candidate_samples: u64,
+        incumbent_samples: u64,
+    },
     InsufficientHeldOutSamples {
         candidate_trials: u64,
         incumbent_trials: u64,
@@ -423,6 +458,7 @@ impl StatisticalGateRejection {
             Self::DuplicateSeedId { .. } => "DuplicateSeedId",
             Self::InsufficientHeldOutSeeds { .. } => "InsufficientHeldOutSeeds",
             Self::UnpairedHeldOutSeeds { .. } => "UnpairedHeldOutSeeds",
+            Self::UnpairedSeedSampleCounts { .. } => "UnpairedSeedSampleCounts",
             Self::InsufficientHeldOutSamples { .. } => "InsufficientHeldOutSamples",
             Self::LuckySeedOverfitting { .. } => "LuckySeedOverfitting",
             Self::SeedRegressionExceeded { .. } => "SeedRegressionExceeded",
@@ -479,6 +515,14 @@ impl fmt::Display for StatisticalGateRejection {
             } => write!(
                 f,
                 "held-out seeds are not cleanly paired (candidate={candidate_seeds}, incumbent={incumbent_seeds}, common={common_seeds})"
+            ),
+            Self::UnpairedSeedSampleCounts {
+                seed_id,
+                candidate_samples,
+                incumbent_samples,
+            } => write!(
+                f,
+                "held-out seed {seed_id} sample_count mismatch (candidate={candidate_samples} != incumbent={incumbent_samples}); rejecting Simpson's Paradox weighting skew"
             ),
             Self::InsufficientHeldOutSamples {
                 candidate_trials,
@@ -588,8 +632,71 @@ impl StatisticalGateVerdict {
     }
 }
 
+/// Computes exact `(total_samples, pooled_mean_u64)` for a held-out bundle without requiring
+/// a protocol `range_width_scaled`, validating non-empty unique seeds, positive sample counts,
+/// and exact checked arithmetic. Used by Stage-2 eligibility to verify scalar-to-bundle binding.
+pub(crate) fn compute_held_out_pooled_mean(
+    seeds: &[SeedMeasurement],
+) -> Result<(u64, u64), RankingError> {
+    if seeds.is_empty() || seeds.len() > MAX_STAT_SEEDS {
+        return Err(RankingError::InvalidMeasurement(format!(
+            "seed count {} outside valid range 1..={MAX_STAT_SEEDS}",
+            seeds.len()
+        )));
+    }
+    let mut seen_ids = BTreeSet::new();
+    let mut total_n: u128 = 0;
+    let mut weighted_sum: u128 = 0;
+    for s in seeds {
+        if !seen_ids.insert(s.seed_id) {
+            return Err(RankingError::InvalidMeasurement(format!(
+                "duplicate held-out seed_id {}",
+                s.seed_id
+            )));
+        }
+        if s.sample_count == 0 {
+            return Err(RankingError::InvalidMeasurement(format!(
+                "seed {} requires sample_count >= 1",
+                s.seed_id
+            )));
+        }
+        if s.mean_value > MAX_METRIC_SCALED_VALUE {
+            return Err(RankingError::InvalidMeasurement(format!(
+                "seed {} mean_value {} exceeds MAX_METRIC_SCALED_VALUE ({MAX_METRIC_SCALED_VALUE})",
+                s.seed_id, s.mean_value
+            )));
+        }
+        if s.variance_scaled.is_some() && s.sample_count < 2 {
+            return Err(RankingError::InvalidMeasurement(format!(
+                "seed {} with sample_variance requires sample_count >= 2",
+                s.seed_id
+            )));
+        }
+        let n = u128::from(s.sample_count);
+        total_n = total_n.checked_add(n).ok_or_else(|| {
+            RankingError::InvalidMeasurement("total sample_count overflowed u128".into())
+        })?;
+        let term = n.checked_mul(u128::from(s.mean_value)).ok_or_else(|| {
+            RankingError::InvalidMeasurement("weighted sample term overflowed u128".into())
+        })?;
+        weighted_sum = weighted_sum.checked_add(term).ok_or_else(|| {
+            RankingError::InvalidMeasurement("weighted sample sum overflowed u128".into())
+        })?;
+    }
+    let total_n_u64 = u64::try_from(total_n).map_err(|_| {
+        RankingError::InvalidMeasurement("total held-out sample count overflowed u64".into())
+    })?;
+    let pooled_mean_u128 = (weighted_sum + (total_n / 2)) / total_n;
+    let pooled_mean_u64 = u64::try_from(pooled_mean_u128)
+        .map_err(|_| RankingError::InvalidMeasurement("pooled mean overflowed u64".into()))?;
+    Ok((total_n_u64, pooled_mean_u64))
+}
+
 /// Exact integer pooled summary `(total_samples, pooled_mean_i64, conservative_pooled_variance)`
 /// using the law of total variance (`SSD_within + SSD_between`).
+///
+/// Fails closed with [`RankingError::InvalidMeasurement`] whenever seed means or pooled variance
+/// violate `range_width_scaled` (NEVER silently falling back to an invalid narrow Hoeffding CI).
 fn pool_seed_measurements(
     seeds: &[SeedMeasurement],
     range_width_scaled: u64,
@@ -603,21 +710,33 @@ fn pool_seed_measurements(
     let mut total_n: u128 = 0;
     let mut weighted_sum: u128 = 0;
     let mut all_have_var = true;
+    let mut min_mean = u64::MAX;
+    let mut max_mean = 0u64;
 
     for s in seeds {
         s.validate(range_width_scaled)?;
+        min_mean = min_mean.min(s.mean_value);
+        max_mean = max_mean.max(s.mean_value);
         let n = u128::from(s.sample_count);
         total_n = total_n.checked_add(n).ok_or_else(|| {
             RankingError::InvalidMeasurement("total sample_count overflowed u128".into())
         })?;
-        weighted_sum = weighted_sum
-            .checked_add(n.saturating_mul(u128::from(s.mean_value)))
-            .ok_or_else(|| {
-                RankingError::InvalidMeasurement("weighted sample sum overflowed u128".into())
-            })?;
+        let term = n.checked_mul(u128::from(s.mean_value)).ok_or_else(|| {
+            RankingError::InvalidMeasurement("weighted sample term overflowed u128".into())
+        })?;
+        weighted_sum = weighted_sum.checked_add(term).ok_or_else(|| {
+            RankingError::InvalidMeasurement("weighted sample sum overflowed u128".into())
+        })?;
         if s.variance_scaled.is_none() {
             all_have_var = false;
         }
+    }
+
+    let mean_spread = max_mean.saturating_sub(min_mean);
+    if mean_spread > range_width_scaled {
+        return Err(RankingError::InvalidMeasurement(format!(
+            "seed mean spread ({max_mean} - {min_mean} = {mean_spread}) exceeds declared range_width_scaled ({range_width_scaled})"
+        )));
     }
 
     let total_n_u64 = u64::try_from(total_n).map_err(|_| {
@@ -627,13 +746,15 @@ fn pool_seed_measurements(
     let pooled_mean_i64 = i64::try_from(pooled_mean_u128)
         .map_err(|_| RankingError::InvalidMeasurement("pooled mean overflowed i64".into()))?;
 
-    if !all_have_var || total_n < 2 {
+    if total_n < 2 {
         return Ok((total_n_u64, pooled_mean_i64, None));
     }
 
-    // Exact conservative law-of-total-variance upper bound:
-    // SSD_total = sum_i (n_i - 1) * s_i^2 + sum_i n_i * (mu_i - pooled_mean)^2.
-    // Rounding pooled_mean to integer ONLY increases or preserves SSD_between!
+    // Exact conservative law-of-total-variance bound with parallel-axis rounding correction:
+    // SSD_total = sum_i (n_i - 1) * s_i^2 + sum_i n_i * (mu_i - pooled_mean)^2 - floor(r^2 / N)
+    // where r = |weighted_sum - N * pooled_mean| <= N / 2.
+    // Even when some seeds omit variance_scaled, using 0 for missing within-seed SSD provides a
+    // strict lower bound on true pooled variance so range_width violations are caught fail-closed.
     let mut ssd_total: u128 = 0;
     for s in seeds {
         let n = u128::from(s.sample_count);
@@ -654,28 +775,59 @@ fn pool_seed_measurements(
             .ok_or_else(|| RankingError::InvalidMeasurement("pooled SSD overflowed u128".into()))?;
     }
 
+    let rounded_sum = total_n.checked_mul(pooled_mean_u128).ok_or_else(|| {
+        RankingError::InvalidMeasurement("rounded weighted sum overflowed u128".into())
+    })?;
+    let rem = weighted_sum.abs_diff(rounded_sum);
+    let rounding_correction = rem
+        .checked_mul(rem)
+        .ok_or_else(|| RankingError::InvalidMeasurement("rounding correction overflow".into()))?
+        / total_n;
+    ssd_total = ssd_total.saturating_sub(rounding_correction);
+
     let pooled_var_u128 = ssd_total.div_ceil(total_n - 1);
-    // Clamp to Popoviciu upper bound ONLY if rounding pushed a valid max-spread distribution by +1;
-    // otherwise if between-seed spread truly exceeds declared range_width, fail closed via Hoeffding fallback.
+
+    // Exact 256-bit Popoviciu upper bound check matching `SeedMeasurement::validate` and
+    // `empirical_bernstein_interval`:
+    //   pooled_var * N * (N - 1) <= floor(N / 2) * ceil(N / 2) * range_width^2
+    // Clamp by at most 1 ONLY when integer ceiling rounding pushed a legal max-spread sample by +1;
+    // any true Popoviciu violation MUST fail closed (never silently fall back to Hoeffding!).
     let half_lo = total_n / 2;
     let half_hi = total_n - half_lo;
     let w = u128::from(range_width_scaled);
-    let popoviciu_num = half_lo
-        .saturating_mul(half_hi)
-        .saturating_mul(w)
-        .saturating_mul(w);
-    let popoviciu_den = total_n.saturating_mul(total_n - 1);
-    let popoviciu_max = popoviciu_num / popoviciu_den;
-    let pooled_var = if pooled_var_u128 <= popoviciu_max {
-        u64::try_from(pooled_var_u128).ok()
-    } else if pooled_var_u128 <= popoviciu_max.saturating_add(1) {
-        u64::try_from(popoviciu_max).ok()
+    let den = total_n.checked_mul(total_n - 1).ok_or_else(|| {
+        RankingError::InvalidMeasurement("pooled Popoviciu denominator overflow".into())
+    })?;
+    let half_prod = half_lo.checked_mul(half_hi).ok_or_else(|| {
+        RankingError::InvalidMeasurement("pooled Popoviciu half product overflow".into())
+    })?;
+    let w_sq = w.checked_mul(w).ok_or_else(|| {
+        RankingError::InvalidMeasurement("pooled Popoviciu range_width^2 overflow".into())
+    })?;
+    let rhs = mul_u128_wide(half_prod, w_sq);
+    let lhs = mul_u128_wide(pooled_var_u128, den);
+
+    let clamped_var_u128 = if !u256_gt(lhs, rhs) {
+        pooled_var_u128
+    } else if pooled_var_u128 > 0 && !u256_gt(mul_u128_wide(pooled_var_u128 - 1, den), rhs) {
+        pooled_var_u128 - 1
     } else {
-        // Variance exceeds declared range_width -> fall back conservatively to wider Hoeffding bound
-        None
+        return Err(RankingError::InvalidMeasurement(format!(
+            "pooled variance ({pooled_var_u128}) exceeds Popoviciu upper bound for declared range_width_scaled ({range_width_scaled}) and total_n ({total_n_u64})"
+        )));
     };
 
-    Ok((total_n_u64, pooled_mean_i64, pooled_var))
+    if !all_have_var {
+        return Ok((total_n_u64, pooled_mean_i64, None));
+    }
+
+    let pooled_var_u64 = u64::try_from(clamped_var_u128).map_err(|_| {
+        RankingError::InvalidMeasurement(format!(
+            "pooled variance ({clamped_var_u128}) exceeds u64::MAX"
+        ))
+    })?;
+
+    Ok((total_n_u64, pooled_mean_i64, Some(pooled_var_u64)))
 }
 
 fn check_unique_seeds(
@@ -846,6 +998,22 @@ pub fn evaluate_statistical_promotion(
             },
         ));
     }
+    if incumbent.look_number == 0 || incumbent.look_number > config.max_looks {
+        return Ok(reject_verdict(
+            config,
+            candidate.axis,
+            None,
+            None,
+            0,
+            0,
+            0,
+            0,
+            StatisticalGateRejection::LookBudgetExceeded {
+                look_number: incumbent.look_number,
+                max_looks: config.max_looks,
+            },
+        ));
+    }
 
     let cand_seeds = match check_unique_seeds(&candidate.held_out_seed_samples) {
         Ok(m) => m,
@@ -921,22 +1089,54 @@ pub fn evaluate_statistical_promotion(
         ));
     }
 
+    // Enforce exact per-seed sample_count pairing (and positive sample counts) to eliminate
+    // Simpson's Paradox weighting skew across heterogeneous seeds.
+    for sid in &common_seed_ids {
+        let cs = cand_seeds[sid];
+        let is = inc_seeds[sid];
+        if cs.sample_count == 0 || is.sample_count == 0 {
+            return Err(RankingError::InvalidMeasurement(format!(
+                "paired held-out seed {sid} requires sample_count >= 1 (candidate={}, incumbent={})",
+                cs.sample_count, is.sample_count
+            )));
+        }
+        if cs.sample_count != is.sample_count {
+            return Ok(reject_verdict(
+                config,
+                candidate.axis,
+                None,
+                None,
+                paired_count,
+                0,
+                0,
+                0,
+                StatisticalGateRejection::UnpairedSeedSampleCounts {
+                    seed_id: *sid,
+                    candidate_samples: cs.sample_count,
+                    incumbent_samples: is.sample_count,
+                },
+            ));
+        }
+    }
+
     let (cand_trials, cand_mean, cand_var) =
         pool_seed_measurements(&candidate.held_out_seed_samples, config.range_width_scaled)?;
     let (inc_trials, inc_mean, inc_var) =
         pool_seed_measurements(&incumbent.held_out_seed_samples, config.range_width_scaled)?;
 
-    // Check if search/dev split made candidate look better (classic lucky-seed overfitting signal).
+    // Evaluate optional search/dev split once for lucky-seed overfitting diagnostics.
+    let cand_train_mean = if !candidate.search_seed_samples.is_empty() {
+        Some(pool_seed_measurements(&candidate.search_seed_samples, config.range_width_scaled)?.1)
+    } else {
+        None
+    };
+    let inc_train_mean = if !incumbent.search_seed_samples.is_empty() {
+        Some(pool_seed_measurements(&incumbent.search_seed_samples, config.range_width_scaled)?.1)
+    } else {
+        None
+    };
     let search_appeared_better =
-        if !candidate.search_seed_samples.is_empty() && !incumbent.search_seed_samples.is_empty() {
-            let (_, c_tr, _) =
-                pool_seed_measurements(&candidate.search_seed_samples, config.range_width_scaled)?;
-            let (_, i_tr, _) =
-                pool_seed_measurements(&incumbent.search_seed_samples, config.range_width_scaled)?;
-            c_tr < i_tr
-        } else {
-            false
-        };
+        matches!((cand_train_mean, inc_train_mean), (Some(c_tr), Some(i_tr)) if c_tr < i_tr);
 
     let mut wins: u32 = 0;
     let mut max_reg_bps: u64 = 0;
@@ -960,18 +1160,6 @@ pub fn evaluate_statistical_promotion(
     let win_rate_ppm =
         u64::try_from((u128::from(wins) * u128::from(STAT_SCALE_PPM)) / u128::from(paired_count))
             .unwrap_or(0);
-
-    // Evaluate float-free Empirical-Bernstein / Hoeffding CI gate via `crate::policy`.
-    let cand_train_mean = if !candidate.search_seed_samples.is_empty() {
-        Some(pool_seed_measurements(&candidate.search_seed_samples, config.range_width_scaled)?.1)
-    } else {
-        None
-    };
-    let inc_train_mean = if !incumbent.search_seed_samples.is_empty() {
-        Some(pool_seed_measurements(&incumbent.search_seed_samples, config.range_width_scaled)?.1)
-    } else {
-        None
-    };
 
     let cand_sample = ScalarMetricSample {
         held_out_mean_scaled: cand_mean,

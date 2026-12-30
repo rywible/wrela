@@ -161,7 +161,7 @@ struct RootSpec {
     include_plan_soundness: bool,
     break_plan_premise: bool,
     missing_component_realization: bool,
-    include_supplier_discharge: bool,
+    include_supplier_discharge: Option<Digest>,
     is_refutation: bool,
     niche: NicheKey,
 }
@@ -170,6 +170,7 @@ struct BuiltRoot {
     candidate: CandidateInput,
     realization_id: RealizationId,
     executable_digest: Digest,
+    refinement_ev: Option<EvidenceId>,
     supplier_discharge_ev: Option<EvidenceId>,
 }
 
@@ -313,6 +314,7 @@ fn build_root(
         slot: GoalSlot::SourceCorrespondence,
         evidence_id: src_eid,
     }];
+    let mut refinement_ev = None;
     let mut supplier_discharge_ev = None;
 
     if spec.is_refutation {
@@ -345,6 +347,7 @@ fn build_root(
             }],
             &format!("ref:{}", spec.label),
         );
+        refinement_ev = Some(ref_eid);
         let (cost_cid, cost_eid) = mk_ev(
             store,
             ClaimKind::CostBound,
@@ -420,14 +423,42 @@ fn build_root(
             });
         }
 
-        if spec.include_supplier_discharge {
-            let (_, sup_eid) = mk_ev(
-                store,
-                ClaimKind::SupplierDischarge,
-                vec![subj("contract", SubjectKind::Contract, contract_id.0)],
-                vec![],
-                &format!("sup:{}", spec.label),
-            );
+        if let Some(discharged_assumption) = spec.include_supplier_discharge {
+            let tag = format!("sup:{}", spec.label);
+            let mut subs = vec![
+                subj("contract", SubjectKind::Contract, contract_id.0),
+                subj(
+                    "discharged_assumption",
+                    SubjectKind::Claim,
+                    discharged_assumption,
+                ),
+            ];
+            subs.sort();
+            subs.dedup();
+            let cl = ClaimRecord {
+                proposition_version: SUPPORTED_PROPOSITION_VERSION,
+                kind: ClaimKind::SupplierDischarge,
+                subjects: subs,
+                quantified_domain_digest: d(&format!("q:{tag}")),
+                observation_model_digest: d(&format!("o:{tag}")),
+                assumption_digests: vec![],
+                conclusion_digest: discharged_assumption,
+            };
+            let claim_id = ClaimId(put(store, &EvidenceObject::Claim(cl), limits));
+            let ev = EvidenceRecord {
+                claim_id,
+                rule_version: SUPPORTED_RULE_VERSION,
+                lean_export_digest: d(&format!("lean:{tag}")),
+                proof_dependency_digests: vec![],
+                premises: vec![],
+                prooflib_deps: vec![],
+                tool_evidence: vec![],
+                attestation: quorum(&tag),
+                core_kernel_id: ck,
+                target_cone_modules: mods.clone(),
+                target_cone_id: cid,
+            };
+            let sup_eid = EvidenceId(put(store, &EvidenceObject::Evidence(ev), limits));
             supplier_discharge_ev = Some(sup_eid);
             goal_slots.push(GoalBinding {
                 slot: GoalSlot::SupplierDischarge,
@@ -474,6 +505,7 @@ fn build_root(
         },
         realization_id,
         executable_digest,
+        refinement_ev,
         supplier_discharge_ev,
     }
 }
@@ -591,7 +623,7 @@ fn test_01_retain_modular_and_fused_select_different_winners_under_two_policies(
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Medium),
         },
@@ -617,7 +649,7 @@ fn test_01_retain_modular_and_fused_select_different_winners_under_two_policies(
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Fused, SizeBucket::Large),
         },
@@ -650,7 +682,8 @@ fn test_01_retain_modular_and_fused_select_different_winners_under_two_policies(
     ];
 
     let ctx = HostEligibilityContext::new(beh, host_prof, HostCapabilities::rv64_default(), now);
-    let idx = ExperimentalCompatibilityIndex::build(&store, &cands, &limits).expect("build index");
+    let idx = ExperimentalCompatibilityIndex::build(&store, &cands, &basis, &limits)
+        .expect("build index");
     let mut archive = CompatibilityMapElitesArchive::new(beh);
 
     // Policy 1: minimize latency (measured) -> selects FUSED
@@ -838,7 +871,7 @@ fn test_02_reject_faster_incompatible_candidate_and_isolate_cross_cost_models() 
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Medium),
         },
@@ -864,7 +897,7 @@ fn test_02_reject_faster_incompatible_candidate_and_isolate_cross_cost_models() 
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: wasm_niche(IsaProfile::WasmInt, CompositionStyle::Fused),
         },
@@ -890,7 +923,7 @@ fn test_02_reject_faster_incompatible_candidate_and_isolate_cross_cost_models() 
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Fused, SizeBucket::Small),
         },
@@ -1032,7 +1065,7 @@ fn test_03_reject_incomplete_plan_closure_missing_plan_soundness_and_unsatisfied
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Medium),
         },
@@ -1057,7 +1090,7 @@ fn test_03_reject_incomplete_plan_closure_missing_plan_soundness_and_unsatisfied
             include_plan_soundness: true,
             break_plan_premise: true,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Medium),
         },
@@ -1082,7 +1115,7 @@ fn test_03_reject_incomplete_plan_closure_missing_plan_soundness_and_unsatisfied
             include_plan_soundness: true,
             break_plan_premise: false,
             missing_component_realization: true,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Medium),
         },
@@ -1107,7 +1140,7 @@ fn test_03_reject_incomplete_plan_closure_missing_plan_soundness_and_unsatisfied
             include_plan_soundness: true,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Large),
         },
@@ -1179,7 +1212,7 @@ fn test_04_reject_unknown_expired_denied_and_unverified_supplier_residual_assump
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Medium),
         },
@@ -1204,7 +1237,7 @@ fn test_04_reject_unknown_expired_denied_and_unverified_supplier_residual_assump
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: true,
+            include_supplier_discharge: Some(storage_flush),
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Large),
         },
@@ -1346,7 +1379,7 @@ fn test_05_reject_unsupported_simd_wasm_simd128_on_host_without_simd() {
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: wasm_niche(IsaProfile::WasmSimd128, CompositionStyle::Fused),
         },
@@ -1436,7 +1469,7 @@ fn test_06_reject_stale_host_measurement_evidence_binding_and_unavailable_axis()
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Medium),
         },
@@ -1637,7 +1670,7 @@ fn test_07_handle_empty_eligible_set_cleanly_no_ineligible_fallback() {
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: wasm_niche(IsaProfile::WasmInt, CompositionStyle::Fused),
         },
@@ -1661,7 +1694,7 @@ fn test_07_handle_empty_eligible_set_cleanly_no_ineligible_fallback() {
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Small),
         },
@@ -1685,7 +1718,7 @@ fn test_07_handle_empty_eligible_set_cleanly_no_ineligible_fallback() {
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Small),
         },
@@ -1709,7 +1742,7 @@ fn test_07_handle_empty_eligible_set_cleanly_no_ineligible_fallback() {
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Small),
         },
@@ -1954,7 +1987,7 @@ fn test_08_reject_lucky_seed_overfitting_and_accept_consistent_multi_seed_winner
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Medium),
         },
@@ -1978,7 +2011,7 @@ fn test_08_reject_lucky_seed_overfitting_and_accept_consistent_multi_seed_winner
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Fused, SizeBucket::Medium),
         },
@@ -2002,7 +2035,7 @@ fn test_08_reject_lucky_seed_overfitting_and_accept_consistent_multi_seed_winner
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Fused, SizeBucket::Medium),
         },
@@ -2026,7 +2059,7 @@ fn test_08_reject_lucky_seed_overfitting_and_accept_consistent_multi_seed_winner
         host_prof,
         now - 10,
         1,
-        Some(906), // lower raw point estimate than incumbent!
+        Some(907), // exact pooled held-out mean (181_375 / 200 -> 907), still lower than incumbent!
         None,
         None,
         BTreeMap::from([(MetricAxis::LatencyNs, lucky_held_out)]),
@@ -2129,7 +2162,7 @@ fn test_09_verify_indexed_lookup_exact_parity_with_exhaustive_across_diverse_cor
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Medium),
         },
@@ -2153,7 +2186,7 @@ fn test_09_verify_indexed_lookup_exact_parity_with_exhaustive_across_diverse_cor
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Fused, SizeBucket::Large),
         },
@@ -2177,7 +2210,7 @@ fn test_09_verify_indexed_lookup_exact_parity_with_exhaustive_across_diverse_cor
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: wasm_niche(IsaProfile::WasmInt, CompositionStyle::Modular),
         },
@@ -2201,7 +2234,7 @@ fn test_09_verify_indexed_lookup_exact_parity_with_exhaustive_across_diverse_cor
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: wasm_niche(IsaProfile::WasmSimd128, CompositionStyle::Fused),
         },
@@ -2225,7 +2258,7 @@ fn test_09_verify_indexed_lookup_exact_parity_with_exhaustive_across_diverse_cor
             include_plan_soundness: true,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: wasm_niche(IsaProfile::WasmSharedRegions, CompositionStyle::Modular),
         },
@@ -2249,7 +2282,7 @@ fn test_09_verify_indexed_lookup_exact_parity_with_exhaustive_across_diverse_cor
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Fused, SizeBucket::Medium),
         },
@@ -2273,7 +2306,7 @@ fn test_09_verify_indexed_lookup_exact_parity_with_exhaustive_across_diverse_cor
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Medium),
         },
@@ -2297,7 +2330,7 @@ fn test_09_verify_indexed_lookup_exact_parity_with_exhaustive_across_diverse_cor
             include_plan_soundness: true,
             break_plan_premise: true,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Medium),
         },
@@ -2321,7 +2354,7 @@ fn test_09_verify_indexed_lookup_exact_parity_with_exhaustive_across_diverse_cor
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Fused, SizeBucket::Medium),
         },
@@ -2345,7 +2378,7 @@ fn test_09_verify_indexed_lookup_exact_parity_with_exhaustive_across_diverse_cor
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Fused, SizeBucket::Medium),
         },
@@ -2369,7 +2402,7 @@ fn test_09_verify_indexed_lookup_exact_parity_with_exhaustive_across_diverse_cor
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: true,
             niche: rv64_niche(CompositionStyle::Standalone, SizeBucket::Small),
         },
@@ -2393,7 +2426,7 @@ fn test_09_verify_indexed_lookup_exact_parity_with_exhaustive_across_diverse_cor
             include_plan_soundness: true,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Large),
         },
@@ -2444,7 +2477,7 @@ fn test_09_verify_indexed_lookup_exact_parity_with_exhaustive_across_diverse_cor
         c12_rv64_split_ok.candidate.clone(),
     ];
 
-    let idx = ExperimentalCompatibilityIndex::build(&store, &corpus, &limits)
+    let idx = ExperimentalCompatibilityIndex::build(&store, &corpus, &basis, &limits)
         .expect("build corpus index");
     assert!(idx.reverse_evidence_index.is_some());
 
@@ -2564,7 +2597,7 @@ fn test_10_preference_switch_cpu_to_memory_retains_proofs_invalidates_and_rerank
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Medium),
         },
@@ -2588,7 +2621,7 @@ fn test_10_preference_switch_cpu_to_memory_retains_proofs_invalidates_and_rerank
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Fused, SizeBucket::Large),
         },
@@ -2764,7 +2797,7 @@ fn test_11_delete_or_corrupt_experimental_index_preserves_verified_results_bit_f
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Medium),
         },
@@ -2788,7 +2821,7 @@ fn test_11_delete_or_corrupt_experimental_index_preserves_verified_results_bit_f
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Fused, SizeBucket::Large),
         },
@@ -2812,7 +2845,7 @@ fn test_11_delete_or_corrupt_experimental_index_preserves_verified_results_bit_f
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: wasm_niche(IsaProfile::WasmSimd128, CompositionStyle::Fused),
         },
@@ -2838,7 +2871,8 @@ fn test_11_delete_or_corrupt_experimental_index_preserves_verified_results_bit_f
     let exp_dir = root_tmp.join("experimental_ranking_index");
     fs::create_dir_all(&fake_cas).expect("create fake_cas");
 
-    let idx = ExperimentalCompatibilityIndex::build(&store, &cands, &limits).expect("build idx");
+    let idx =
+        ExperimentalCompatibilityIndex::build(&store, &cands, &basis, &limits).expect("build idx");
 
     // CAS path isolation: saving inside or overlapping `.cas/` MUST fail closed!
     assert!(matches!(
@@ -3023,7 +3057,7 @@ fn test_12_deterministic_tie_breaking_and_pinned_vectors_verification() {
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Medium),
         },
@@ -3047,7 +3081,7 @@ fn test_12_deterministic_tie_breaking_and_pinned_vectors_verification() {
             include_plan_soundness: false,
             break_plan_premise: false,
             missing_component_realization: false,
-            include_supplier_discharge: false,
+            include_supplier_discharge: None,
             is_refutation: false,
             niche: rv64_niche(CompositionStyle::Fused, SizeBucket::Large),
         },
@@ -3256,4 +3290,1299 @@ fn test_12_deterministic_tie_breaking_and_pinned_vectors_verification() {
     assert_eq!(ConfidenceLevel::Confidence95.alpha_ppm(), 50_000);
     assert_eq!(DominanceVerdict::Dominates, DominanceVerdict::Dominates);
     assert_eq!(RV64_COST_MODEL, "rv64_4axis_cost");
+}
+
+// ---------------------------------------------------------------------------
+// PROBE 1 (Simpson's Paradox): Unpaired per-seed sample_count weighting skew
+// MUST be rejected fail-closed!
+// ---------------------------------------------------------------------------
+#[test]
+fn probe_1_simpson_unpaired_seed_sample_counts_rejected() {
+    let limits = GraphLimits::default();
+    let basis = make_basis();
+    let mut store = BTreeMap::new();
+    let beh = BehaviorId(d("beh:probe_1_simpson"));
+    let host_prof = d("host:simpson");
+    let now = 1_700_000_000;
+    let search_ds = d("dataset:simpson_search");
+    let held_out_ds = d("dataset:simpson_held_out");
+
+    let mk_seed = |seed_id: u64, n: u64, mean: u64| SeedMeasurement {
+        seed_id,
+        sample_count: n,
+        mean_value: mean,
+        variance_scaled: Some(100),
+        p99_value: Some(mean + 20),
+    };
+
+    // Heterogeneous 8-seed suite: Seed 1 is a fast workload (200 ns); Seeds 2..8 are slow (1000 ns).
+    // Incumbent has uniform 25 samples per seed -> pooled mean = (25*200 + 175*1000)/200 = 900.
+    let mut inc_seeds = vec![mk_seed(1, 25, 200)];
+    for s in 2..=8 {
+        inc_seeds.push(mk_seed(s, 25, 1_000));
+    }
+    let inc_bundle = HeldOutEvaluationBundle {
+        protocol_version: 1,
+        axis: MetricAxis::LatencyNs,
+        unit: "ns".into(),
+        search_dataset_digest: Some(search_ds),
+        held_out_dataset_digest: held_out_ds,
+        search_seed_samples: vec![mk_seed(0, 25, 900)],
+        held_out_seed_samples: inc_seeds,
+        look_number: 1,
+    };
+
+    // Simpson's Paradox attacker: REGRESSES on Seed 1 (205 > 200, +2.5% = 250 bps <= 500 bps)
+    // with sample_count = 2000, and barely beats Seeds 2..8 (999 < 1000) with sample_count = 2!
+    // Unpaired pooled mean would plunge to (2000*205 + 14*999)/2014 = 211 << 900 with 7/8 wins!
+    let mut cand_seeds = vec![mk_seed(1, 2_000, 205)];
+    for s in 2..=8 {
+        cand_seeds.push(mk_seed(s, 2, 999));
+    }
+    let cand_bundle = HeldOutEvaluationBundle {
+        protocol_version: 1,
+        axis: MetricAxis::LatencyNs,
+        unit: "ns".into(),
+        search_dataset_digest: Some(search_ds),
+        held_out_dataset_digest: held_out_ds,
+        search_seed_samples: vec![mk_seed(0, 25, 211)],
+        held_out_seed_samples: cand_seeds,
+        look_number: 1,
+    };
+
+    let stat_cfg = StatisticalProtocolConfig::canonical_v1(1_500);
+    let verdict =
+        evaluate_statistical_promotion(&cand_bundle, &inc_bundle, &stat_cfg).expect("eval simpson");
+    assert!(
+        !verdict.accepted,
+        "Simpson's Paradox bypass MUST be rejected!"
+    );
+    assert_eq!(
+        verdict.rejection,
+        Some(StatisticalGateRejection::UnpairedSeedSampleCounts {
+            seed_id: 1,
+            candidate_samples: 2_000,
+            incumbent_samples: 25,
+        })
+    );
+
+    // Zero sample_count MUST fail closed as InvalidMeasurement.
+    let mut zero_bundle = cand_bundle.clone();
+    zero_bundle.held_out_seed_samples[0].sample_count = 0;
+    assert!(matches!(
+        evaluate_statistical_promotion(&zero_bundle, &inc_bundle, &stat_cfg),
+        Err(RankingError::InvalidMeasurement(_))
+    ));
+
+    // End-to-end rank_candidates check: incumbent MUST be retained!
+    let inc_root = build_root(
+        RootSpec {
+            label: "probe1_inc".into(),
+            behavior_id: beh,
+            target_desc: TargetDescriptor::rv64im_default(),
+            cost_model_override: None,
+            plan_kind: PlanKind::Serial,
+            memory_mode: EvMemoryMode::Private,
+            worker_min: 1,
+            worker_max: 1,
+            executable_len: 160,
+            cost_axes: vec![step_axis(4, 32)],
+            unresolved_assumptions: vec![],
+            include_plan_soundness: false,
+            break_plan_premise: false,
+            missing_component_realization: false,
+            include_supplier_discharge: None,
+            is_refutation: false,
+            niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Medium),
+        },
+        &mut store,
+        &basis,
+        &limits,
+    );
+    let simpson_root = build_root(
+        RootSpec {
+            label: "probe1_simpson_attacker".into(),
+            behavior_id: beh,
+            target_desc: TargetDescriptor::rv64im_default(),
+            cost_model_override: None,
+            plan_kind: PlanKind::Serial,
+            memory_mode: EvMemoryMode::Private,
+            worker_min: 1,
+            worker_max: 1,
+            executable_len: 128,
+            cost_axes: vec![step_axis(4, 32)],
+            unresolved_assumptions: vec![],
+            include_plan_soundness: false,
+            break_plan_premise: false,
+            missing_component_realization: false,
+            include_supplier_discharge: None,
+            is_refutation: false,
+            niche: rv64_niche(CompositionStyle::Fused, SizeBucket::Medium),
+        },
+        &mut store,
+        &basis,
+        &limits,
+    );
+
+    let inc_c = attach_measurement(
+        &inc_root,
+        host_prof,
+        now - 5,
+        1,
+        Some(900),
+        None,
+        None,
+        BTreeMap::from([(MetricAxis::LatencyNs, inc_bundle)]),
+    );
+    let simpson_c = attach_measurement(
+        &simpson_root,
+        host_prof,
+        now - 5,
+        1,
+        Some(211),
+        None,
+        None,
+        BTreeMap::from([(MetricAxis::LatencyNs, cand_bundle)]),
+    );
+    let ctx = HostEligibilityContext::new(beh, host_prof, HostCapabilities::rv64_default(), now);
+    let mut pol = RankingPolicy::new(
+        "probe1_stat_policy",
+        1,
+        RankingObjective::MinimizeLatency {
+            require_proved: false,
+        },
+    );
+    pol.statistical_protocol = Some(stat_cfg);
+    let mut arch = CompatibilityMapElitesArchive::new(beh);
+    let rep = rank_candidates(
+        &store,
+        &[inc_c, simpson_c],
+        &ctx,
+        &pol,
+        &basis,
+        &limits,
+        None,
+        Some(inc_root.candidate.admission_root_id),
+        &mut arch,
+    )
+    .expect("rank simpson");
+    assert!(matches!(
+        rep.outcome,
+        RankingOutcome::RetainIncumbent {
+            incumbent_root_id,
+            ..
+        } if incumbent_root_id == inc_root.candidate.admission_root_id
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// PROBE 2 (Hoeffding range violation): Violated range_width_scaled MUST fail
+// closed with InvalidMeasurement, NEVER silently falling back to Hoeffding!
+// ---------------------------------------------------------------------------
+#[test]
+fn probe_2_hoeffding_range_width_violation_fails_closed() {
+    let search_ds = d("dataset:p2_search");
+    let held_out_ds = d("dataset:p2_held_out");
+    let cfg_narrow = StatisticalProtocolConfig::canonical_v1(100);
+
+    let inc_seeds: Vec<SeedMeasurement> = (1..=8)
+        .map(|s| SeedMeasurement {
+            seed_id: s,
+            sample_count: 25,
+            mean_value: 1_000,
+            variance_scaled: Some(100),
+            p99_value: Some(1_010),
+        })
+        .collect();
+    let inc_bundle = HeldOutEvaluationBundle {
+        protocol_version: 1,
+        axis: MetricAxis::LatencyNs,
+        unit: "ns".into(),
+        search_dataset_digest: Some(search_ds),
+        held_out_dataset_digest: held_out_ds,
+        search_seed_samples: vec![],
+        held_out_seed_samples: inc_seeds,
+        look_number: 1,
+    };
+
+    // (a) Spread 850 (150 vs 1000) under range_width_scaled = 100 WITH variance_scaled = Some(100)
+    //     MUST return Err(RankingError::InvalidMeasurement(_))!
+    let mut spread_with_var = vec![SeedMeasurement {
+        seed_id: 1,
+        sample_count: 25,
+        mean_value: 150,
+        variance_scaled: Some(100),
+        p99_value: Some(170),
+    }];
+    for s in 2..=8 {
+        spread_with_var.push(SeedMeasurement {
+            seed_id: s,
+            sample_count: 25,
+            mean_value: 1_000,
+            variance_scaled: Some(100),
+            p99_value: Some(1_010),
+        });
+    }
+    let cand_with_var = HeldOutEvaluationBundle {
+        protocol_version: 1,
+        axis: MetricAxis::LatencyNs,
+        unit: "ns".into(),
+        search_dataset_digest: Some(search_ds),
+        held_out_dataset_digest: held_out_ds,
+        search_seed_samples: vec![],
+        held_out_seed_samples: spread_with_var,
+        look_number: 1,
+    };
+    assert!(matches!(
+        evaluate_statistical_promotion(&cand_with_var, &inc_bundle, &cfg_narrow),
+        Err(RankingError::InvalidMeasurement(_))
+    ));
+
+    // (b) Spread 850 under range_width_scaled = 100 WITH variance_scaled = None
+    //     MUST ALSO return Err(RankingError::InvalidMeasurement(_)) (never pass to hoeffding_interval)!
+    let mut cand_no_var = cand_with_var.clone();
+    for s in &mut cand_no_var.held_out_seed_samples {
+        s.variance_scaled = None;
+    }
+    assert!(matches!(
+        evaluate_statistical_promotion(&cand_no_var, &inc_bundle, &cfg_narrow),
+        Err(RankingError::InvalidMeasurement(_))
+    ));
+
+    // (c) Mean spread == 100 (at the boundary of range_width=100), but within-seed + between-seed
+    //     pooled variance (~5000) violates Popoviciu upper bound (~2512 for W=100, N=200) ->
+    //     MUST return Err(RankingError::InvalidMeasurement(_))!
+    let mut popoviciu_viol = Vec::new();
+    for s in 1..=4 {
+        popoviciu_viol.push(SeedMeasurement {
+            seed_id: s,
+            sample_count: 25,
+            mean_value: 900,
+            variance_scaled: Some(2_500),
+            p99_value: None,
+        });
+    }
+    for s in 5..=8 {
+        popoviciu_viol.push(SeedMeasurement {
+            seed_id: s,
+            sample_count: 25,
+            mean_value: 1_000,
+            variance_scaled: Some(2_500),
+            p99_value: None,
+        });
+    }
+    let cand_popoviciu = HeldOutEvaluationBundle {
+        protocol_version: 1,
+        axis: MetricAxis::LatencyNs,
+        unit: "ns".into(),
+        search_dataset_digest: Some(search_ds),
+        held_out_dataset_digest: held_out_ds,
+        search_seed_samples: vec![],
+        held_out_seed_samples: popoviciu_viol,
+        look_number: 1,
+    };
+    assert!(matches!(
+        evaluate_statistical_promotion(&cand_popoviciu, &inc_bundle, &cfg_narrow),
+        Err(RankingError::InvalidMeasurement(_))
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// PROBE 3A & 3B: Pre-gate Pareto pruning by statistically-rejected challengers
+// MUST NEVER promote a 30x worse candidate AND MUST NEVER shadow a genuine winner!
+// ---------------------------------------------------------------------------
+#[test]
+fn probe_3a_and_3b_post_gate_pareto_prevents_worse_promotion_and_winner_shadowing() {
+    let limits = GraphLimits::default();
+    let basis = make_basis();
+    let mut store = BTreeMap::new();
+    let beh = BehaviorId(d("beh:probe_3_pareto_gate"));
+    let host_prof = d("host:probe_3");
+    let now = 1_700_000_000;
+    let search_ds = d("dataset:p3_search");
+    let held_out_ds = d("dataset:p3_held_out");
+    let stat_cfg = StatisticalProtocolConfig::canonical_v1(1_500);
+
+    let mk_seed = |seed_id: u64, mean: u64| SeedMeasurement {
+        seed_id,
+        sample_count: 25,
+        mean_value: mean,
+        variance_scaled: Some(100),
+        p99_value: Some(mean + 30),
+    };
+    let mk_bundle =
+        |axis: MetricAxis, unit: &str, search_mean: u64, means: [u64; 8]| HeldOutEvaluationBundle {
+            protocol_version: 1,
+            axis,
+            unit: unit.into(),
+            search_dataset_digest: Some(search_ds),
+            held_out_dataset_digest: held_out_ds,
+            search_seed_samples: vec![mk_seed(0, search_mean)],
+            held_out_seed_samples: (1..=8)
+                .map(|i| mk_seed(i, means[(i - 1) as usize]))
+                .collect(),
+            look_number: 1,
+        };
+
+    let make_cand_root = |label: &str,
+                          code_len: u64,
+                          style: CompositionStyle,
+                          store: &mut BTreeMap<Digest, Vec<u8>>| {
+        build_root(
+            RootSpec {
+                label: label.into(),
+                behavior_id: beh,
+                target_desc: TargetDescriptor::rv64im_default(),
+                cost_model_override: None,
+                plan_kind: PlanKind::Serial,
+                memory_mode: EvMemoryMode::Private,
+                worker_min: 1,
+                worker_max: 1,
+                executable_len: code_len,
+                cost_axes: vec![step_axis(4, 32)],
+                unresolved_assumptions: vec![],
+                include_plan_soundness: false,
+                break_plan_premise: false,
+                missing_component_realization: false,
+                include_supplier_discharge: None,
+                is_refutation: false,
+                niche: rv64_niche(style, SizeBucket::Medium),
+            },
+            store,
+            &basis,
+            &limits,
+        )
+    };
+
+    // --- PROBE 3A: memory_disaster (30x worse composite score) MUST NOT be promoted when
+    //     lucky_overfitter raw-Pareto-dominates incumbent! ---
+    let inc_root = make_cand_root("p3a_incumbent", 256, CompositionStyle::Modular, &mut store);
+    let lucky_root = make_cand_root(
+        "p3a_lucky_overfit",
+        128,
+        CompositionStyle::Fused,
+        &mut store,
+    );
+    let disaster_root = make_cand_root(
+        "p3a_memory_disaster",
+        192,
+        CompositionStyle::Fused,
+        &mut store,
+    );
+
+    let inc_lat = mk_bundle(MetricAxis::LatencyNs, "ns", 1_000, [1_000; 8]);
+    let inc_mem = mk_bundle(MetricAxis::PeakMemoryBytes, "bytes", 1_000, [1_000; 8]);
+
+    // lucky_overfitter beats incumbent on raw (Latency=907, Mem=907) -> raw-Pareto-dominates incumbent!
+    // Yet loses 7/8 seeds on both axes -> statistically rejected!
+    let lucky_lat = mk_bundle(
+        MetricAxis::LatencyNs,
+        "ns",
+        400,
+        [150, 1_015, 1_015, 1_015, 1_015, 1_015, 1_015, 1_015],
+    );
+    let lucky_mem = mk_bundle(
+        MetricAxis::PeakMemoryBytes,
+        "bytes",
+        400,
+        [150, 1_015, 1_015, 1_015, 1_015, 1_015, 1_015, 1_015],
+    );
+
+    // memory_disaster wins Latency (500 vs 1000 across 8/8 seeds!) so it stays raw-Pareto-nondominated
+    // against lucky_overfitter, BUT uses 59_500 B vs 1_000 B (~30x WORSE composite score!).
+    let disaster_lat = mk_bundle(MetricAxis::LatencyNs, "ns", 500, [500; 8]);
+
+    let inc_c = attach_measurement(
+        &inc_root,
+        host_prof,
+        now - 5,
+        1,
+        Some(1_000),
+        Some(1_000),
+        None,
+        BTreeMap::from([
+            (MetricAxis::LatencyNs, inc_lat.clone()),
+            (MetricAxis::PeakMemoryBytes, inc_mem.clone()),
+        ]),
+    );
+    let lucky_c = attach_measurement(
+        &lucky_root,
+        host_prof,
+        now - 5,
+        1,
+        Some(907),
+        Some(907),
+        None,
+        BTreeMap::from([
+            (MetricAxis::LatencyNs, lucky_lat),
+            (MetricAxis::PeakMemoryBytes, lucky_mem),
+        ]),
+    );
+    let disaster_c = attach_measurement(
+        &disaster_root,
+        host_prof,
+        now - 5,
+        1,
+        Some(500),
+        Some(59_500),
+        None,
+        BTreeMap::from([(MetricAxis::LatencyNs, disaster_lat)]),
+    );
+
+    let ctx = HostEligibilityContext::new(beh, host_prof, HostCapabilities::rv64_default(), now);
+    let mut pol_3a = RankingPolicy::new(
+        "probe3a_weighted_lat_mem",
+        1,
+        RankingObjective::WeightedCompositeBps {
+            weights_bps: BTreeMap::from([
+                (MetricAxis::LatencyNs, 5_000),
+                (MetricAxis::PeakMemoryBytes, 5_000),
+            ]),
+            unit_scales: BTreeMap::from([
+                (MetricAxis::LatencyNs, 10),
+                (MetricAxis::PeakMemoryBytes, 10),
+            ]),
+            require_proved: BTreeMap::new(),
+        },
+    );
+    pol_3a.statistical_protocol = Some(stat_cfg);
+
+    let mut arch_3a = CompatibilityMapElitesArchive::new(beh);
+    let rep_3a = rank_candidates(
+        &store,
+        &[inc_c.clone(), lucky_c, disaster_c],
+        &ctx,
+        &pol_3a,
+        &basis,
+        &limits,
+        None,
+        Some(inc_root.candidate.admission_root_id),
+        &mut arch_3a,
+    )
+    .expect("rank probe 3a");
+    assert!(
+        matches!(
+            rep_3a.outcome,
+            RankingOutcome::RetainIncumbent {
+                incumbent_root_id,
+                ..
+            } if incumbent_root_id == inc_root.candidate.admission_root_id
+        ),
+        "PROBE_3A failed: expected RetainIncumbent, got {:?}",
+        rep_3a.outcome
+    );
+    assert_eq!(
+        rep_3a.partitions[0].objective_pareto_roots,
+        vec![inc_root.candidate.admission_root_id]
+    );
+
+    // Multi-axis statistical gating check: genuine Latency win + lucky-seed PeakMemory win MUST fail!
+    let mixed_cheat_root =
+        make_cand_root("p3a_mixed_cheat", 192, CompositionStyle::Fused, &mut store);
+    let mixed_cheat_c = attach_measurement(
+        &mixed_cheat_root,
+        host_prof,
+        now - 5,
+        1,
+        Some(620),
+        Some(907),
+        None,
+        BTreeMap::from([
+            (
+                MetricAxis::LatencyNs,
+                mk_bundle(MetricAxis::LatencyNs, "ns", 620, [620; 8]),
+            ),
+            (
+                MetricAxis::PeakMemoryBytes,
+                mk_bundle(
+                    MetricAxis::PeakMemoryBytes,
+                    "bytes",
+                    400,
+                    [150, 1_015, 1_015, 1_015, 1_015, 1_015, 1_015, 1_015],
+                ),
+            ),
+        ]),
+    );
+    let mut arch_mixed = CompatibilityMapElitesArchive::new(beh);
+    let rep_mixed = rank_candidates(
+        &store,
+        &[inc_c, mixed_cheat_c],
+        &ctx,
+        &pol_3a,
+        &basis,
+        &limits,
+        None,
+        Some(inc_root.candidate.admission_root_id),
+        &mut arch_mixed,
+    )
+    .expect("rank mixed cheat");
+    assert!(matches!(
+        rep_mixed.outcome,
+        RankingOutcome::RetainIncumbent {
+            incumbent_root_id,
+            ..
+        } if incumbent_root_id == inc_root.candidate.admission_root_id
+    ));
+    assert!(matches!(
+        rep_mixed.statistical_verdicts[&mixed_cheat_root.candidate.admission_root_id].rejection,
+        Some(StatisticalGateRejection::LuckySeedOverfitting { .. })
+    ));
+
+    // --- PROBE 3B: genuine 8/8-seed winner MUST be promoted even when lucky_overfitter beats
+    //     both incumbent AND genuine_winner on raw point estimate and code bytes! ---
+    let inc_3b = make_cand_root("p3b_incumbent", 256, CompositionStyle::Modular, &mut store);
+    let lucky_shadow = make_cand_root("p3b_lucky_shadow", 128, CompositionStyle::Fused, &mut store);
+    let genuine_3b = make_cand_root(
+        "p3b_genuine_winner",
+        200,
+        CompositionStyle::Fused,
+        &mut store,
+    );
+
+    // lucky_shadow: 5 seeds @ 200, 3 seeds @ 1010 -> pooled mean = (5*200 + 3*1010)/8 = 504 < 620,
+    // code = 128 < 200 -> raw-Pareto-dominates genuine_3b (620, 200), yet wins only 5/8 = 625_000 ppm < 750_000 ppm!
+    let lucky_shadow_bundle = mk_bundle(
+        MetricAxis::LatencyNs,
+        "ns",
+        300,
+        [200, 200, 200, 200, 200, 1_010, 1_010, 1_010],
+    );
+    let genuine_bundle = mk_bundle(MetricAxis::LatencyNs, "ns", 620, [620; 8]);
+
+    let inc_3b_c = attach_measurement(
+        &inc_3b,
+        host_prof,
+        now - 5,
+        1,
+        Some(1_000),
+        None,
+        None,
+        BTreeMap::from([(MetricAxis::LatencyNs, inc_lat)]),
+    );
+    let lucky_shadow_c = attach_measurement(
+        &lucky_shadow,
+        host_prof,
+        now - 5,
+        1,
+        Some(504),
+        None,
+        None,
+        BTreeMap::from([(MetricAxis::LatencyNs, lucky_shadow_bundle)]),
+    );
+    let genuine_3b_c = attach_measurement(
+        &genuine_3b,
+        host_prof,
+        now - 5,
+        1,
+        Some(620),
+        None,
+        None,
+        BTreeMap::from([(MetricAxis::LatencyNs, genuine_bundle)]),
+    );
+
+    let mut pol_3b = RankingPolicy::new(
+        "probe3b_stat_latency",
+        1,
+        RankingObjective::MinimizeLatency {
+            require_proved: false,
+        },
+    );
+    pol_3b.statistical_protocol = Some(stat_cfg);
+
+    let mut arch_3b = CompatibilityMapElitesArchive::new(beh);
+    let rep_3b = rank_candidates(
+        &store,
+        &[inc_3b_c, lucky_shadow_c, genuine_3b_c],
+        &ctx,
+        &pol_3b,
+        &basis,
+        &limits,
+        None,
+        Some(inc_3b.candidate.admission_root_id),
+        &mut arch_3b,
+    )
+    .expect("rank probe 3b");
+    assert_eq!(
+        rep_3b.outcome.recommended_root_id(),
+        Some(genuine_3b.candidate.admission_root_id),
+        "PROBE_3B failed: genuine 8/8 winner was shadowed by lucky_overfitter: {:?}",
+        rep_3b.outcome
+    );
+    assert!(matches!(
+        rep_3b.statistical_verdicts[&lucky_shadow.candidate.admission_root_id].rejection,
+        Some(StatisticalGateRejection::LuckySeedOverfitting {
+            winning_seeds: 5,
+            total_seeds: 8,
+            ..
+        })
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// PROBE 4A & 4B: MinimizeProvedStepCost { eval_n } evaluates Pareto at eval_n
+// + enforces [min_n, max_n]; compare_axis_pareto rejects mismatched rep_n!
+// ---------------------------------------------------------------------------
+#[test]
+fn probe_4a_and_4b_proved_step_cost_eval_n_and_representative_n_mismatch() {
+    let limits = GraphLimits::default();
+    let basis = make_basis();
+    let mut store = BTreeMap::new();
+    let beh = BehaviorId(d("beh:probe_4_eval_n"));
+    let host_prof = d("host:probe_4");
+    let now = 1_700_000_000;
+
+    // Candidate A: 10*n steps, code 128 B -> at rep_n=256: (2560, 128); at eval_n=1024: (10240, 128)
+    let cand_a = build_root(
+        RootSpec {
+            label: "probe4_cand_a".into(),
+            behavior_id: beh,
+            target_desc: TargetDescriptor::rv64im_default(),
+            cost_model_override: None,
+            plan_kind: PlanKind::Serial,
+            memory_mode: EvMemoryMode::Private,
+            worker_min: 1,
+            worker_max: 1,
+            executable_len: 128,
+            cost_axes: vec![step_axis(10, 0), proved_mem_axis(4_096)],
+            unresolved_assumptions: vec![],
+            include_plan_soundness: false,
+            break_plan_premise: false,
+            missing_component_realization: false,
+            include_supplier_discharge: None,
+            is_refutation: false,
+            niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Small),
+        },
+        &mut store,
+        &basis,
+        &limits,
+    );
+
+    // Candidate B: 1*n + 3000 steps, code 256 B -> at rep_n=256: (3256, 256) [dominated by A!];
+    // at eval_n=1024: (4024, 256) [beats A's 10240!]
+    let cand_b = build_root(
+        RootSpec {
+            label: "probe4_cand_b".into(),
+            behavior_id: beh,
+            target_desc: TargetDescriptor::rv64im_default(),
+            cost_model_override: None,
+            plan_kind: PlanKind::Serial,
+            memory_mode: EvMemoryMode::Private,
+            worker_min: 1,
+            worker_max: 1,
+            executable_len: 256,
+            cost_axes: vec![step_axis(1, 3_000), proved_mem_axis(8_192)],
+            unresolved_assumptions: vec![],
+            include_plan_soundness: false,
+            break_plan_premise: false,
+            missing_component_realization: false,
+            include_supplier_discharge: None,
+            is_refutation: false,
+            niche: rv64_niche(CompositionStyle::Fused, SizeBucket::Medium),
+        },
+        &mut store,
+        &basis,
+        &limits,
+    );
+
+    let ctx = HostEligibilityContext::new(beh, host_prof, HostCapabilities::rv64_default(), now);
+    let pol_1024 = RankingPolicy::new(
+        "probe4a_steps_1024",
+        1,
+        RankingObjective::MinimizeProvedStepCost { eval_n: 1_024 },
+    );
+    let mut arch = CompatibilityMapElitesArchive::new(beh);
+    let rep_1024 = rank_candidates(
+        &store,
+        &[cand_a.candidate.clone(), cand_b.candidate.clone()],
+        &ctx,
+        &pol_1024,
+        &basis,
+        &limits,
+        None,
+        None,
+        &mut arch,
+    )
+    .expect("rank at eval_n=1024");
+    assert_eq!(
+        rep_1024.outcome.recommended_root_id(),
+        Some(cand_b.candidate.admission_root_id),
+        "PROBE_4A failed: Candidate B (4024) MUST beat Candidate A (10240) at eval_n=1024"
+    );
+
+    // Out-of-range eval_n = 2048 > max_n = 1024 MUST fail closed!
+    let pol_oob = RankingPolicy::new(
+        "probe4a_steps_oob",
+        2,
+        RankingObjective::MinimizeProvedStepCost { eval_n: 2_048 },
+    );
+    let entry_a = arch
+        .get_retained(cand_a.candidate.admission_root_id)
+        .expect("retained a");
+    assert!(matches!(
+        pol_oob.objective.score_candidate(entry_a),
+        Err(RankingError::AxisUnavailable {
+            axis: MetricAxis::ProvedStepCost,
+            ..
+        })
+    ));
+    let mut arch_oob = CompatibilityMapElitesArchive::new(beh);
+    let rep_oob = rank_candidates(
+        &store,
+        &[cand_a.candidate.clone(), cand_b.candidate.clone()],
+        &ctx,
+        &pol_oob,
+        &basis,
+        &limits,
+        None,
+        None,
+        &mut arch_oob,
+    )
+    .expect("rank oob");
+    assert!(matches!(
+        rep_oob.outcome,
+        RankingOutcome::NoEligibleCandidate { .. }
+    ));
+
+    // PROBE 4B: compare_axis_pareto with mismatched representative_n (1 vs 1000) MUST fail closed!
+    let mut c_rep1 = cand_a.candidate.clone();
+    c_rep1.representative_n = 1;
+    let mut c_rep1000 = cand_b.candidate.clone();
+    c_rep1000.representative_n = 1_000;
+    let elig = evaluate_eligibility_exhaustive(&store, &[c_rep1, c_rep1000], &ctx, &basis, &limits)
+        .expect("elig mismatch rep_n");
+    assert_eq!(elig.eligible.len(), 2);
+    let ea = &elig.eligible[0].entry;
+    let eb = &elig.eligible[1].entry;
+    assert_ne!(
+        ea.proved_cost.representative_n,
+        eb.proved_cost.representative_n
+    );
+    assert!(matches!(
+        compare_axis_pareto(
+            ea,
+            eb,
+            &[MetricAxis::ProvedStepCost],
+            &BTreeMap::from([(MetricAxis::ProvedStepCost, true)])
+        ),
+        Err(RankingError::IncompatibleComparison { .. })
+    ));
+    assert!(matches!(
+        compare_axis_pareto(
+            ea,
+            eb,
+            &[MetricAxis::PeakMemoryBytes],
+            &BTreeMap::from([(MetricAxis::PeakMemoryBytes, true)])
+        ),
+        Err(RankingError::IncompatibleComparison { .. })
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// PROBE 5 (Fake supplier discharge): Pointing mark_discharged at a Refinement
+// node or a SupplierDischarge for a different assumption MUST be rejected!
+// ---------------------------------------------------------------------------
+#[test]
+fn probe_5_fake_supplier_discharge_claim_kind_and_wrong_assumption_rejected() {
+    let limits = GraphLimits::default();
+    let basis = make_basis();
+    let mut store = BTreeMap::new();
+    let beh = BehaviorId(d("beh:probe_5_supplier"));
+    let now = 1_700_000_000;
+    let assumption_a = d("assumption:supplier_a");
+    let assumption_b = d("assumption:supplier_b");
+
+    // Root has unresolved assumptions [assumption_a, assumption_b], with a valid SupplierDischarge
+    // ONLY for assumption_a!
+    let built = build_root(
+        RootSpec {
+            label: "probe5_root".into(),
+            behavior_id: beh,
+            target_desc: TargetDescriptor::rv64im_default(),
+            cost_model_override: None,
+            plan_kind: PlanKind::Serial,
+            memory_mode: EvMemoryMode::Private,
+            worker_min: 1,
+            worker_max: 1,
+            executable_len: 160,
+            cost_axes: vec![step_axis(2, 20)],
+            unresolved_assumptions: vec![assumption_a, assumption_b],
+            include_plan_soundness: false,
+            break_plan_premise: false,
+            missing_component_realization: false,
+            include_supplier_discharge: Some(assumption_a),
+            is_refutation: false,
+            niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Medium),
+        },
+        &mut store,
+        &basis,
+        &limits,
+    );
+
+    let ref_eid = built.refinement_ev.expect("refinement evidence id");
+    let sup_a_eid = built.supplier_discharge_ev.expect("supplier discharge id");
+
+    // 5a: Pointing mark_discharged at a verified Refinement EvidenceId in closure MUST fail!
+    let mut ctx_ref_kind =
+        HostEligibilityContext::new(beh, d("host:p5"), HostCapabilities::rv64_default(), now);
+    ctx_ref_kind
+        .residual_policy
+        .mark_discharged(assumption_a, ref_eid);
+    ctx_ref_kind
+        .residual_policy
+        .approve(assumption_b, "org-ok", None);
+    let rep_5a = evaluate_eligibility_exhaustive(
+        &store,
+        std::slice::from_ref(&built.candidate),
+        &ctx_ref_kind,
+        &basis,
+        &limits,
+    )
+    .expect("elig 5a");
+    assert!(rep_5a.eligible.is_empty());
+    assert_eq!(
+        rep_5a.rejected[0].reason,
+        IneligibilityReason::UnverifiedSupplierDischarge {
+            assumption_digest: assumption_a,
+            supplier_evidence_id: ref_eid,
+        }
+    );
+
+    // 5b: Reusing SupplierDischarge(assumption_a) to discharge assumption_b MUST fail!
+    let mut ctx_wrong_assump =
+        HostEligibilityContext::new(beh, d("host:p5"), HostCapabilities::rv64_default(), now);
+    ctx_wrong_assump
+        .residual_policy
+        .mark_discharged(assumption_a, sup_a_eid);
+    ctx_wrong_assump
+        .residual_policy
+        .mark_discharged(assumption_b, sup_a_eid);
+    let rep_5b = evaluate_eligibility_exhaustive(
+        &store,
+        std::slice::from_ref(&built.candidate),
+        &ctx_wrong_assump,
+        &basis,
+        &limits,
+    )
+    .expect("elig 5b");
+    assert!(rep_5b.eligible.is_empty());
+    assert_eq!(
+        rep_5b.rejected[0].reason,
+        IneligibilityReason::UnverifiedSupplierDischarge {
+            assumption_digest: assumption_b,
+            supplier_evidence_id: sup_a_eid,
+        }
+    );
+
+    // 5c: Valid SupplierDischarge(assumption_a) + Approved(assumption_b) MUST succeed!
+    let mut ctx_valid =
+        HostEligibilityContext::new(beh, d("host:p5"), HostCapabilities::rv64_default(), now);
+    ctx_valid
+        .residual_policy
+        .mark_discharged(assumption_a, sup_a_eid);
+    ctx_valid
+        .residual_policy
+        .approve(assumption_b, "org-ok", None);
+    let rep_5c = evaluate_eligibility_exhaustive(
+        &store,
+        std::slice::from_ref(&built.candidate),
+        &ctx_valid,
+        &basis,
+        &limits,
+    )
+    .expect("elig 5c");
+    assert_eq!(rep_5c.eligible.len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// PROBE 6A, 6B, 6C: Symlinked index -> .cas/, mutated reverse_evidence_index,
+// and unkeyed hash-recomputed poisoning MUST all fail closed / fallback cleanly!
+// ---------------------------------------------------------------------------
+#[test]
+fn probe_6_experimental_index_symlink_reverse_mutation_and_hmac_poisoning() {
+    let limits = GraphLimits::default();
+    let basis = make_basis();
+    let mut store = BTreeMap::new();
+    let beh = BehaviorId(d("beh:probe_6_index_hardening"));
+    let host_prof = d("host:probe_6");
+    let now = 1_700_000_000;
+
+    let slow = build_root(
+        RootSpec {
+            label: "p6_slow".into(),
+            behavior_id: beh,
+            target_desc: TargetDescriptor::rv64im_default(),
+            cost_model_override: None,
+            plan_kind: PlanKind::Serial,
+            memory_mode: EvMemoryMode::Private,
+            worker_min: 1,
+            worker_max: 1,
+            executable_len: 128,
+            cost_axes: vec![step_axis(5, 50)],
+            unresolved_assumptions: vec![],
+            include_plan_soundness: false,
+            break_plan_premise: false,
+            missing_component_realization: false,
+            include_supplier_discharge: None,
+            is_refutation: false,
+            niche: rv64_niche(CompositionStyle::Modular, SizeBucket::Medium),
+        },
+        &mut store,
+        &basis,
+        &limits,
+    );
+    let winner = build_root(
+        RootSpec {
+            label: "p6_winner".into(),
+            behavior_id: beh,
+            target_desc: TargetDescriptor::rv64im_default(),
+            cost_model_override: None,
+            plan_kind: PlanKind::Serial,
+            memory_mode: EvMemoryMode::Private,
+            worker_min: 1,
+            worker_max: 1,
+            executable_len: 128,
+            cost_axes: vec![step_axis(1, 10)],
+            unresolved_assumptions: vec![],
+            include_plan_soundness: false,
+            break_plan_premise: false,
+            missing_component_realization: false,
+            include_supplier_discharge: None,
+            is_refutation: false,
+            niche: rv64_niche(CompositionStyle::Fused, SizeBucket::Medium),
+        },
+        &mut store,
+        &basis,
+        &limits,
+    );
+
+    let cands = vec![slow.candidate.clone(), winner.candidate.clone()];
+    let ctx = HostEligibilityContext::new(beh, host_prof, HostCapabilities::rv64_default(), now);
+    let pol = RankingPolicy::new(
+        "probe6_steps",
+        1,
+        RankingObjective::MinimizeProvedStepCost { eval_n: 256 },
+    );
+
+    let idx =
+        ExperimentalCompatibilityIndex::build(&store, &cands, &basis, &limits).expect("build idx");
+    let mut arch_ref = CompatibilityMapElitesArchive::new(beh);
+    let rep_ref = rank_candidates(
+        &store,
+        &cands,
+        &ctx,
+        &pol,
+        &basis,
+        &limits,
+        Some(&idx),
+        None,
+        &mut arch_ref,
+    )
+    .expect("rank ref");
+    assert_eq!(rep_ref.lookup_mode, LookupMode::IndexedPrefilterVerified);
+    assert_eq!(
+        rep_ref.outcome.recommended_root_id(),
+        Some(winner.candidate.admission_root_id)
+    );
+
+    // PROBE 6A: symlinked `compatibility_index.json -> fake_cas/...` MUST return CasPathOverlap!
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let root_tmp = unique_temp_dir("probe_6a_symlink");
+        let fake_cas = root_tmp.join("verified_cas");
+        let exp_dir = root_tmp.join("exp_index");
+        fs::create_dir_all(&fake_cas).expect("mkdir fake_cas");
+        fs::create_dir_all(&exp_dir).expect("mkdir exp_dir");
+
+        let cas_target = fake_cas.join("poisoned_cas_file.json");
+        let link_path = exp_dir.join("compatibility_index.json");
+        symlink(&cas_target, &link_path).expect("create dangling symlink into cas");
+
+        // Dangling symlink into CAS: both save_to_dir and load_from_dir MUST return CasPathOverlap!
+        assert!(matches!(
+            idx.save_to_dir(&exp_dir, &fake_cas),
+            Err(RankingError::CasPathOverlap(_))
+        ));
+        assert!(matches!(
+            ExperimentalCompatibilityIndex::load_from_dir(&exp_dir, &fake_cas),
+            Err(RankingError::CasPathOverlap(_))
+        ));
+        assert!(
+            !cas_target.exists(),
+            "save_to_dir leaked into .cas/ through symlink!"
+        );
+
+        // Existing target inside CAS: both save_to_dir and load_from_dir MUST return CasPathOverlap!
+        fs::write(&cas_target, b"{}").expect("write cas target");
+        assert!(matches!(
+            idx.save_to_dir(&exp_dir, &fake_cas),
+            Err(RankingError::CasPathOverlap(_))
+        ));
+        assert!(matches!(
+            ExperimentalCompatibilityIndex::load_from_dir(&exp_dir, &fake_cas),
+            Err(RankingError::CasPathOverlap(_))
+        ));
+        let _ = fs::remove_dir_all(&root_tmp);
+    }
+
+    // PROBE 6B: Mutating `reverse_evidence_index` (framing winner with wrong CoreKernelId) MUST
+    // trigger ExhaustiveFallbackCorruptIndex and preserve winner!
+    let mut mut_rev = idx.clone();
+    mut_rev
+        .reverse_evidence_index
+        .as_mut()
+        .expect("has reverse index")
+        .root_core_kernel
+        .insert(
+            winner.candidate.admission_root_id,
+            CoreKernelId(d("ck:poisoned_frame")),
+        );
+    let mut arch_6b = CompatibilityMapElitesArchive::new(beh);
+    let rep_6b = rank_candidates(
+        &store,
+        &cands,
+        &ctx,
+        &pol,
+        &basis,
+        &limits,
+        Some(&mut_rev),
+        None,
+        &mut arch_6b,
+    )
+    .expect("rank probe 6b");
+    assert!(matches!(
+        rep_6b.lookup_mode,
+        LookupMode::ExhaustiveFallbackCorruptIndex { .. }
+    ));
+    assert_eq!(
+        rep_6b.outcome.recommended_root_id(),
+        Some(winner.candidate.admission_root_id)
+    );
+
+    // PROBE 6C: Flipping `is_refutation = true` on winner AND recomputing unkeyed `integrity_sha256`
+    // (both in-memory AND after disk round-trip) MUST fail HMAC-SHA256, trigger
+    // ExhaustiveFallbackCorruptIndex, and preserve winner!
+    let mut poisoned = idx.clone();
+    poisoned
+        .entries
+        .get_mut(&winner.candidate.admission_root_id)
+        .expect("winner entry")
+        .is_refutation = true;
+    poisoned.integrity_sha256 = poisoned.compute_integrity_digest();
+
+    let root_tmp = unique_temp_dir("probe_6c_disk_poison");
+    let fake_cas = root_tmp.join("verified_cas");
+    let exp_dir = root_tmp.join("exp_index");
+    fs::create_dir_all(&fake_cas).expect("mkdir cas");
+    poisoned
+        .save_to_dir(&exp_dir, &fake_cas)
+        .expect("save poisoned index");
+    let loaded_poisoned = ExperimentalCompatibilityIndex::load_from_dir(&exp_dir, &fake_cas)
+        .expect("load poisoned json")
+        .expect("some poisoned index");
+    let mut arch_6c = CompatibilityMapElitesArchive::new(beh);
+    let rep_6c = rank_candidates(
+        &store,
+        &cands,
+        &ctx,
+        &pol,
+        &basis,
+        &limits,
+        Some(&loaded_poisoned),
+        None,
+        &mut arch_6c,
+    )
+    .expect("rank probe 6c");
+    assert!(matches!(
+        rep_6c.lookup_mode,
+        LookupMode::ExhaustiveFallbackCorruptIndex { .. }
+    ));
+    assert_eq!(
+        rep_6c.outcome.recommended_root_id(),
+        Some(winner.candidate.admission_root_id)
+    );
+    let _ = fs::remove_dir_all(&root_tmp);
+}
+
+// ---------------------------------------------------------------------------
+// PROBE 7 (Decoupled held-out axis/unit/scalar): Mismatched map key vs bundle
+// axis/unit OR conflicting scalar vs held-out pooled mean MUST fail closed!
+// ---------------------------------------------------------------------------
+#[test]
+fn probe_7_decoupled_held_out_axis_key_unit_and_scalar_mismatch_rejected() {
+    let limits = GraphLimits::default();
+    let basis = make_basis();
+    let mut store = BTreeMap::new();
+    let beh = BehaviorId(d("beh:probe_7_held_out_binding"));
+    let host_prof = d("host:probe_7");
+    let now = 1_700_000_000;
+    let search_ds = d("dataset:p7_search");
+    let held_out_ds = d("dataset:p7_held_out");
+
+    let built = build_root(
+        RootSpec {
+            label: "p7_cand".into(),
+            behavior_id: beh,
+            target_desc: TargetDescriptor::rv64im_default(),
+            cost_model_override: None,
+            plan_kind: PlanKind::Serial,
+            memory_mode: EvMemoryMode::Private,
+            worker_min: 1,
+            worker_max: 1,
+            executable_len: 128,
+            cost_axes: vec![step_axis(2, 16)],
+            unresolved_assumptions: vec![],
+            include_plan_soundness: false,
+            break_plan_premise: false,
+            missing_component_realization: false,
+            include_supplier_discharge: None,
+            is_refutation: false,
+            niche: rv64_niche(CompositionStyle::Fused, SizeBucket::Medium),
+        },
+        &mut store,
+        &basis,
+        &limits,
+    );
+
+    let seeds_500: Vec<SeedMeasurement> = (1..=8)
+        .map(|s| SeedMeasurement {
+            seed_id: s,
+            sample_count: 25,
+            mean_value: 500,
+            variance_scaled: Some(100),
+            p99_value: Some(530),
+        })
+        .collect();
+    let valid_lat_bundle = HeldOutEvaluationBundle {
+        protocol_version: 1,
+        axis: MetricAxis::LatencyNs,
+        unit: "ns".into(),
+        search_dataset_digest: Some(search_ds),
+        held_out_dataset_digest: held_out_ds,
+        search_seed_samples: vec![],
+        held_out_seed_samples: seeds_500,
+        look_number: 1,
+    };
+
+    let ctx = HostEligibilityContext::new(beh, host_prof, HostCapabilities::rv64_default(), now);
+
+    // 7a: Map key `LatencyNs` with bundle.axis == `PeakMemoryBytes` -> rejected!
+    let mut bad_axis_bundle = valid_lat_bundle.clone();
+    bad_axis_bundle.axis = MetricAxis::PeakMemoryBytes;
+    let c_7a = attach_measurement(
+        &built,
+        host_prof,
+        now - 5,
+        1,
+        Some(500),
+        None,
+        None,
+        BTreeMap::from([(MetricAxis::LatencyNs, bad_axis_bundle)]),
+    );
+    let r_7a =
+        evaluate_eligibility_exhaustive(&store, &[c_7a], &ctx, &basis, &limits).expect("elig 7a");
+    assert!(r_7a.eligible.is_empty());
+    assert!(matches!(
+        r_7a.rejected[0].reason,
+        IneligibilityReason::HostMeasurementBindingMismatch { .. }
+    ));
+
+    // 7b: Map key `LatencyNs` with wrong physical unit `"ms"` (expected `"ns"`) -> rejected!
+    let mut bad_unit_bundle = valid_lat_bundle.clone();
+    bad_unit_bundle.unit = "ms".into();
+    let c_7b = attach_measurement(
+        &built,
+        host_prof,
+        now - 5,
+        1,
+        Some(500),
+        None,
+        None,
+        BTreeMap::from([(MetricAxis::LatencyNs, bad_unit_bundle)]),
+    );
+    let r_7b =
+        evaluate_eligibility_exhaustive(&store, &[c_7b], &ctx, &basis, &limits).expect("elig 7b");
+    assert!(r_7b.eligible.is_empty());
+    assert!(matches!(
+        r_7b.rejected[0].reason,
+        IneligibilityReason::HostMeasurementBindingMismatch { .. }
+    ));
+
+    // 7c: Non-empirical key `ProvedStepCost` in held_out_evals -> rejected!
+    let mut non_emp_bundle = valid_lat_bundle.clone();
+    non_emp_bundle.axis = MetricAxis::ProvedStepCost;
+    let c_7c = attach_measurement(
+        &built,
+        host_prof,
+        now - 5,
+        1,
+        Some(500),
+        None,
+        None,
+        BTreeMap::from([(MetricAxis::ProvedStepCost, non_emp_bundle)]),
+    );
+    let r_7c =
+        evaluate_eligibility_exhaustive(&store, &[c_7c], &ctx, &basis, &limits).expect("elig 7c");
+    assert!(r_7c.eligible.is_empty());
+    assert!(matches!(
+        r_7c.rejected[0].reason,
+        IneligibilityReason::HostMeasurementBindingMismatch { .. }
+    ));
+
+    // 7d: Conflicting scalar `latency_ns = Some(1)` vs held-out pooled mean `500` -> rejected!
+    let c_7d = attach_measurement(
+        &built,
+        host_prof,
+        now - 5,
+        1,
+        Some(1),
+        None,
+        None,
+        BTreeMap::from([(MetricAxis::LatencyNs, valid_lat_bundle.clone())]),
+    );
+    let r_7d =
+        evaluate_eligibility_exhaustive(&store, &[c_7d], &ctx, &basis, &limits).expect("elig 7d");
+    assert!(r_7d.eligible.is_empty());
+    assert!(matches!(
+        r_7d.rejected[0].reason,
+        IneligibilityReason::HostMeasurementBindingMismatch { .. }
+    ));
+
+    // 7e: `latency_ns = None` with valid held-out bundle (pooled mean 500) -> derives Measured(500)!
+    let c_7e = attach_measurement(
+        &built,
+        host_prof,
+        now - 5,
+        1,
+        None,
+        None,
+        None,
+        BTreeMap::from([(MetricAxis::LatencyNs, valid_lat_bundle.clone())]),
+    );
+    let r_7e =
+        evaluate_eligibility_exhaustive(&store, &[c_7e], &ctx, &basis, &limits).expect("elig 7e");
+    assert_eq!(r_7e.eligible.len(), 1);
+    assert_eq!(
+        r_7e.eligible[0]
+            .entry
+            .axis_value(MetricAxis::LatencyNs)
+            .unwrap()
+            .value,
+        Some(500)
+    );
+
+    // 7f: Exact matching scalar `latency_ns = Some(500)` with held-out pooled mean 500 -> accepted!
+    let c_7f = attach_measurement(
+        &built,
+        host_prof,
+        now - 5,
+        1,
+        Some(500),
+        None,
+        None,
+        BTreeMap::from([(MetricAxis::LatencyNs, valid_lat_bundle)]),
+    );
+    let r_7f =
+        evaluate_eligibility_exhaustive(&store, &[c_7f], &ctx, &basis, &limits).expect("elig 7f");
+    assert_eq!(r_7f.eligible.len(), 1);
 }

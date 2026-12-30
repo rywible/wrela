@@ -269,6 +269,16 @@ impl RankingObjective {
     pub fn score_candidate(&self, entry: &NicheCandidateEntry) -> Result<Vec<u128>, RankingError> {
         match self {
             Self::MinimizeProvedStepCost { eval_n } => {
+                if *eval_n < entry.proved_cost.min_n || *eval_n > entry.proved_cost.max_n {
+                    return Err(RankingError::AxisUnavailable {
+                        candidate_root_id: entry.admission_root_id,
+                        axis: MetricAxis::ProvedStepCost,
+                        reason: format!(
+                            "eval_n ({eval_n}) outside candidate proved domain [{}..={}]",
+                            entry.proved_cost.min_n, entry.proved_cost.max_n
+                        ),
+                    });
+                }
                 let steps = entry
                     .proved_cost
                     .total_step_cost_u128(*eval_n)
@@ -854,6 +864,7 @@ fn cmp_ranked_candidates(
     b: (&NicheCandidateEntry, &[u128]),
     rule: TieBreakRule,
     incumbent_root_id: Option<AdmissionRootId>,
+    common_step_n: Option<u64>,
 ) -> Ordering {
     let (ea, sa) = a;
     let (eb, sb) = b;
@@ -862,20 +873,24 @@ fn cmp_ranked_candidates(
         ord => return ord,
     }
     match rule.preference {
-        TieBreakPreference::PreferSmallerCodeBytes => (
-            ea.executable_len,
-            ea.proved_cost
-                .total_step_cost_u128(ea.proved_cost.representative_n)
-                .unwrap_or(u128::MAX),
-            ea.admission_root_id,
-        )
-            .cmp(&(
-                eb.executable_len,
-                eb.proved_cost
-                    .total_step_cost_u128(eb.proved_cost.representative_n)
+        TieBreakPreference::PreferSmallerCodeBytes => match common_step_n {
+            Some(step_n) => (
+                ea.executable_len,
+                ea.proved_cost
+                    .total_step_cost_u128(step_n)
                     .unwrap_or(u128::MAX),
-                eb.admission_root_id,
-            )),
+                ea.admission_root_id,
+            )
+                .cmp(&(
+                    eb.executable_len,
+                    eb.proved_cost
+                        .total_step_cost_u128(step_n)
+                        .unwrap_or(u128::MAX),
+                    eb.admission_root_id,
+                )),
+            None => (ea.executable_len, ea.admission_root_id)
+                .cmp(&(eb.executable_len, eb.admission_root_id)),
+        },
         TieBreakPreference::PreferIncumbentOnTie => {
             let a_inc = incumbent_root_id == Some(ea.admission_root_id);
             let b_inc = incumbent_root_id == Some(eb.admission_root_id);
@@ -964,20 +979,39 @@ pub fn rank_candidates(
         {
             continue;
         }
-        // Refuse to rank any candidate missing a policy-required axis or required Proved provenance.
+        // Refuse to rank any candidate missing a policy-required axis, required Proved provenance,
+        // or valid proved domain covering `eval_n`.
         let mut axis_ok = true;
-        for &ax in &pareto_axes {
-            let need_proved = req_proved.get(&ax).copied().unwrap_or(false);
-            if let Err(RankingError::AxisUnavailable { reason, .. }) =
-                ec.entry.require_axis_u128(ax, need_proved)
-            {
-                rejected.push(IneligibleCandidate {
-                    admission_root_id: rid,
-                    rejected_at_stage: "policy_axis_check",
-                    reason: IneligibilityReason::RequiredAxisUnavailable { axis: ax, reason },
-                });
-                axis_ok = false;
-                break;
+        if let RankingObjective::MinimizeProvedStepCost { eval_n } = policy.objective
+            && (eval_n < ec.entry.proved_cost.min_n || eval_n > ec.entry.proved_cost.max_n)
+        {
+            rejected.push(IneligibleCandidate {
+                admission_root_id: rid,
+                rejected_at_stage: "policy_axis_check",
+                reason: IneligibilityReason::RequiredAxisUnavailable {
+                    axis: MetricAxis::ProvedStepCost,
+                    reason: format!(
+                        "eval_n ({eval_n}) outside candidate proved domain [{}..={}]",
+                        ec.entry.proved_cost.min_n, ec.entry.proved_cost.max_n
+                    ),
+                },
+            });
+            axis_ok = false;
+        }
+        if axis_ok {
+            for &ax in &pareto_axes {
+                let need_proved = req_proved.get(&ax).copied().unwrap_or(false);
+                if let Err(RankingError::AxisUnavailable { reason, .. }) =
+                    ec.entry.require_axis_u128(ax, need_proved)
+                {
+                    rejected.push(IneligibleCandidate {
+                        admission_root_id: rid,
+                        rejected_at_stage: "policy_axis_check",
+                        reason: IneligibilityReason::RequiredAxisUnavailable { axis: ax, reason },
+                    });
+                    axis_ok = false;
+                    break;
+                }
             }
         }
         if !axis_ok {
@@ -1034,116 +1068,182 @@ pub fn rank_candidates(
         });
     }
 
-    // Build per-partition Pareto & MAP-Elites summaries strictly within each compatible partition.
-    let mut partition_reports = Vec::new();
-    for (partition, ids) in &rankable_partitions {
-        let proved_frontier = archive.proved_pareto_frontier_for_partition(partition)?;
-        let obj_frontier = archive.axis_pareto_frontier_for_partition(
-            partition,
-            &pareto_axes,
-            &req_proved,
-            Some(ids),
-        )?;
-        let niche_cells_populated = archive
-            .niche_cells()
-            .keys()
-            .filter(|k| k.partition == *partition)
-            .count();
-        let composition_styles_present: BTreeSet<String> = ids
-            .iter()
-            .filter_map(|rid| eligible_by_id.get(rid))
-            .map(|ec| {
-                ec.entry
-                    .structural_niche
-                    .niche
-                    .composition_style
-                    .as_str()
-                    .to_string()
-            })
-            .collect();
-        partition_reports.push(PartitionFrontierReport {
-            partition: partition.clone(),
-            total_candidates: ids.len(),
-            niche_cells_populated,
-            proved_pareto_roots: proved_frontier
-                .iter()
-                .map(|c| c.admission_root_id)
-                .collect(),
-            objective_pareto_roots: obj_frontier.iter().map(|c| c.admission_root_id).collect(),
-            composition_styles_present,
-        });
-    }
-
-    // Rank nondominated objective Pareto frontier candidates deterministically within the single
-    // compatible partition.
     let active_partition = rankable_partitions.keys().next().unwrap().clone();
     let active_ids = &rankable_partitions[&active_partition];
-    let frontier_entries = archive.axis_pareto_frontier_for_partition(
-        &active_partition,
-        &pareto_axes,
-        &req_proved,
-        Some(active_ids),
-    )?;
-
-    let mut scored_frontier: Vec<(&NicheCandidateEntry, Vec<u128>)> = Vec::new();
-    for entry in frontier_entries {
-        let score = policy.objective.score_candidate(entry)?;
-        scored_frontier.push((entry, score));
-    }
-    scored_frontier.sort_by(|a, b| {
-        cmp_ranked_candidates(
-            (a.0, &a.1),
-            (b.0, &b.1),
-            policy.tie_break_rule,
-            incumbent_root_id,
-        )
-    });
-
     let primary_axis = policy.objective.primary_axis();
+
+    // Shared input size for deterministic step-cost tie-breaking (strict total order).
+    let common_step_n = match policy.objective {
+        RankingObjective::MinimizeProvedStepCost { eval_n } => Some(eval_n),
+        _ => {
+            let mut rep_iter = active_ids
+                .iter()
+                .filter_map(|rid| eligible_by_id.get(rid))
+                .map(|ec| ec.entry.proved_cost.representative_n);
+            rep_iter
+                .next()
+                .filter(|&first| rep_iter.all(|n| n == first))
+        }
+    };
+
+    let compute_obj_frontier =
+        |ids: &BTreeSet<AdmissionRootId>| -> Result<Vec<&NicheCandidateEntry>, RankingError> {
+            match policy.objective {
+                RankingObjective::MinimizeProvedStepCost { eval_n } => archive
+                    .proved_step_cost_pareto_frontier_at_n(&active_partition, eval_n, Some(ids)),
+                _ => archive.axis_pareto_frontier_for_partition(
+                    &active_partition,
+                    &pareto_axes,
+                    &req_proved,
+                    Some(ids),
+                ),
+            }
+        };
+
     let mut statistical_verdicts: BTreeMap<AdmissionRootId, StatisticalGateVerdict> =
         BTreeMap::new();
 
-    // If an eligible incumbent exists AND a statistical protocol is configured, gate empirical
-    // challengers via exact float-free multi-seed held-out statistical promotion checks.
-    let outcome = if let (Some(stat_cfg), Some(inc_id)) =
+    // If an eligible incumbent exists AND a statistical protocol is configured:
+    // (a) Explicitly score incumbent and NEVER consider/promote any challenger unless it strictly
+    //     beats incumbent under `cmp_ranked_candidates`.
+    // (b) Evaluate held-out statistical promotion gates across ALL `active_ids` (covering every
+    //     measured axis in `pareto_axes`) BEFORE allowing unvalidated challengers to Pareto-dominate
+    //     incumbent or other challengers. Then compute the objective Pareto frontier and winner
+    //     strictly over `{incumbent} U {statistically_accepted_challengers}`!
+    let (objective_frontier_roots, outcome) = if let (Some(stat_cfg), Some(inc_id)) =
         (policy.statistical_protocol, incumbent_root_id)
         && let Some(inc_ec) = eligible_by_id.get(&inc_id)
         && active_ids.contains(&inc_id)
     {
-        let mut selected_challenger: Option<(
-            &NicheCandidateEntry,
-            Vec<u128>,
-            StatisticalGateVerdict,
-        )> = None;
-        let inc_bundle = inc_ec.held_out_evals.get(&primary_axis);
-
-        for (cand_entry, cand_score) in &scored_frontier {
-            if cand_entry.admission_root_id == inc_id {
-                // Frontier is ordered strictly by policy objective; no subsequent candidate
-                // outperforms the incumbent on the objective.
-                break;
-            }
-            let Some(cand_ec) = eligible_by_id.get(&cand_entry.admission_root_id) else {
-                continue;
-            };
-            let Some(inc_b) = inc_bundle else {
-                return Err(RankingError::InvalidMeasurement(format!(
-                    "incumbent {inc_id} missing held-out evaluation bundle for axis '{}'",
-                    primary_axis.as_str()
-                )));
-            };
-            let Some(cand_b) = cand_ec.held_out_evals.get(&primary_axis) else {
-                continue;
-            };
-            let verdict = evaluate_statistical_promotion(cand_b, inc_b, &stat_cfg)?;
-            statistical_verdicts.insert(cand_entry.admission_root_id, verdict.clone());
-            if verdict.accepted {
-                selected_challenger = Some((*cand_entry, cand_score.clone(), verdict));
-                break;
+        let inc_score = policy.objective.score_candidate(&inc_ec.entry)?;
+        let mut measured_axes = Vec::new();
+        for &ax in &pareto_axes {
+            let is_measured = active_ids
+                .iter()
+                .filter_map(|rid| eligible_by_id.get(rid))
+                .any(|ec| {
+                    ec.entry
+                        .axis_value(ax)
+                        .is_some_and(|av| av.provenance.is_measured())
+                });
+            if is_measured && !measured_axes.contains(&ax) {
+                measured_axes.push(ax);
             }
         }
 
-        if let Some((winner, score, verdict)) = selected_challenger {
+        let mut accepted_challengers: BTreeMap<AdmissionRootId, Option<StatisticalGateVerdict>> =
+            BTreeMap::new();
+
+        for &cand_id in active_ids {
+            if cand_id == inc_id {
+                continue;
+            }
+            let Some(cand_ec) = eligible_by_id.get(&cand_id) else {
+                continue;
+            };
+            let cand_score = policy.objective.score_candidate(&cand_ec.entry)?;
+
+            // (a) Strictly require challenger to outperform incumbent under policy objective + tie-break.
+            if cmp_ranked_candidates(
+                (&cand_ec.entry, &cand_score),
+                (&inc_ec.entry, &inc_score),
+                policy.tie_break_rule,
+                Some(inc_id),
+                common_step_n,
+            ) != Ordering::Less
+            {
+                continue;
+            }
+
+            // (b) Gate every measured objective axis where challenger claims improvement (or all
+            //     measured objective axes if challenger tied on every measured axis).
+            let mut axes_to_gate: Vec<MetricAxis> = Vec::new();
+            for &ax in &measured_axes {
+                let req_p = req_proved.get(&ax).copied().unwrap_or(false);
+                let (cv, _) = cand_ec.entry.require_axis_u128(ax, req_p)?;
+                let (iv, _) = inc_ec.entry.require_axis_u128(ax, req_p)?;
+                if cv < iv {
+                    axes_to_gate.push(ax);
+                }
+            }
+            if axes_to_gate.is_empty() && !measured_axes.is_empty() {
+                axes_to_gate = measured_axes.clone();
+            }
+
+            let mut all_axes_passed = true;
+            let mut chosen_verdict: Option<StatisticalGateVerdict> = None;
+
+            for &ax in &axes_to_gate {
+                let Some(inc_b) = inc_ec.held_out_evals.get(&ax) else {
+                    return Err(RankingError::InvalidMeasurement(format!(
+                        "incumbent {inc_id} missing held-out evaluation bundle for axis '{}'",
+                        ax.as_str()
+                    )));
+                };
+                let Some(cand_b) = cand_ec.held_out_evals.get(&ax) else {
+                    all_axes_passed = false;
+                    break;
+                };
+                let verdict = evaluate_statistical_promotion(cand_b, inc_b, &stat_cfg)?;
+                if !verdict.accepted {
+                    statistical_verdicts.insert(cand_id, verdict);
+                    all_axes_passed = false;
+                    break;
+                }
+                if ax == primary_axis || chosen_verdict.is_none() {
+                    chosen_verdict = Some(verdict);
+                }
+            }
+
+            if all_axes_passed {
+                if let Some(ref v) = chosen_verdict {
+                    statistical_verdicts.insert(cand_id, v.clone());
+                }
+                accepted_challengers.insert(cand_id, chosen_verdict);
+            }
+        }
+
+        let mut post_gate_ids = BTreeSet::from([inc_id]);
+        post_gate_ids.extend(accepted_challengers.keys().copied());
+
+        let post_gate_frontier = compute_obj_frontier(&post_gate_ids)?;
+        let obj_roots: Vec<AdmissionRootId> = post_gate_frontier
+            .iter()
+            .map(|c| c.admission_root_id)
+            .collect();
+
+        let mut scored_post_gate: Vec<(&NicheCandidateEntry, Vec<u128>)> = Vec::new();
+        for entry in post_gate_frontier {
+            let score = policy.objective.score_candidate(entry)?;
+            scored_post_gate.push((entry, score));
+        }
+        scored_post_gate.sort_by(|a, b| {
+            cmp_ranked_candidates(
+                (a.0, &a.1),
+                (b.0, &b.1),
+                policy.tie_break_rule,
+                Some(inc_id),
+                common_step_n,
+            )
+        });
+
+        let selected = scored_post_gate.into_iter().find(|(entry, score)| {
+            entry.admission_root_id != inc_id
+                && accepted_challengers.contains_key(&entry.admission_root_id)
+                && cmp_ranked_candidates(
+                    (entry, score),
+                    (&inc_ec.entry, &inc_score),
+                    policy.tie_break_rule,
+                    Some(inc_id),
+                    common_step_n,
+                ) == Ordering::Less
+        });
+
+        let outcome = if let Some((winner, score)) = selected {
+            let verdict = accepted_challengers
+                .get(&winner.admission_root_id)
+                .cloned()
+                .flatten();
             let prov = winner
                 .axis_value(primary_axis)
                 .map(|a| a.provenance.clone())
@@ -1156,7 +1256,7 @@ pub fn rank_candidates(
                 score,
                 primary_axis,
                 prov,
-                Some(verdict),
+                verdict,
             )))
         } else {
             let reason = if statistical_verdicts.is_empty() {
@@ -1181,8 +1281,28 @@ pub fn rank_candidates(
                 reason,
                 challenger_verdicts: statistical_verdicts.clone(),
             }
-        }
+        };
+        (obj_roots, outcome)
     } else {
+        let frontier_entries = compute_obj_frontier(active_ids)?;
+        let obj_roots: Vec<AdmissionRootId> = frontier_entries
+            .iter()
+            .map(|c| c.admission_root_id)
+            .collect();
+        let mut scored_frontier: Vec<(&NicheCandidateEntry, Vec<u128>)> = Vec::new();
+        for entry in frontier_entries {
+            let score = policy.objective.score_candidate(entry)?;
+            scored_frontier.push((entry, score));
+        }
+        scored_frontier.sort_by(|a, b| {
+            cmp_ranked_candidates(
+                (a.0, &a.1),
+                (b.0, &b.1),
+                policy.tie_break_rule,
+                incumbent_root_id,
+                common_step_n,
+            )
+        });
         let (winner, score) = &scored_frontier[0];
         let prov = winner
             .axis_value(primary_axis)
@@ -1190,15 +1310,47 @@ pub fn rank_candidates(
             .unwrap_or_else(|| AxisProvenance::Unavailable {
                 reason: "missing provenance".into(),
             });
-        RankingOutcome::Recommended(Box::new(RankingRecommendation::build(
+        let outcome = RankingOutcome::Recommended(Box::new(RankingRecommendation::build(
             policy,
             winner,
             score.clone(),
             primary_axis,
             prov,
             None,
-        )))
+        )));
+        (obj_roots, outcome)
     };
+
+    // Build per-partition Pareto & MAP-Elites summary strictly within the active compatible partition.
+    let proved_frontier = archive.proved_pareto_frontier_for_partition(&active_partition)?;
+    let niche_cells_populated = archive
+        .niche_cells()
+        .keys()
+        .filter(|k| k.partition == active_partition)
+        .count();
+    let composition_styles_present: BTreeSet<String> = active_ids
+        .iter()
+        .filter_map(|rid| eligible_by_id.get(rid))
+        .map(|ec| {
+            ec.entry
+                .structural_niche
+                .niche
+                .composition_style
+                .as_str()
+                .to_string()
+        })
+        .collect();
+    let partition_reports = vec![PartitionFrontierReport {
+        partition: active_partition,
+        total_candidates: active_ids.len(),
+        niche_cells_populated,
+        proved_pareto_roots: proved_frontier
+            .iter()
+            .map(|c| c.admission_root_id)
+            .collect(),
+        objective_pareto_roots: objective_frontier_roots,
+        composition_styles_present,
+    }];
 
     Ok(RankingReport {
         schema_version: RANKING_SCHEMA_VERSION,
