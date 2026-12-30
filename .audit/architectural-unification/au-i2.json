@@ -6,9 +6,9 @@
   "owner": "interactions_durable_owner",
   "status": "passed",
   "base_sha": "37c40d37dcacbe0b5ad2dcdcc72ee5f14598954a3dbcbf4232e64833796865e1",
-  "candidate_sha": "6c3430fe2fafb6b89b2397ebd928ae9a847c5754b74d6dfe0b422a526faf4a50",
+  "candidate_sha": "10354bbe534a36d466ecdabf8b7e484697759958fda50368b92c770156eee0a8",
   "branch": "t3/au-i2-durable-interaction-profile-wal",
-  "timestamp_utc": "2026-12-30T03:33:00Z",
+  "timestamp_utc": "2026-12-30T03:58:00Z",
   "depends_on": [
     "AU-I1"
   ],
@@ -29,7 +29,7 @@
     {
       "name": "tier1_durable_profile",
       "path": "runtime/wrela-serve-core/src/profiles/durable.rs",
-      "sha256": "047030aced39ae8c965009fb855772170cf965c34cf5611ec117c8d3dd3ee522"
+      "sha256": "6d498d01a68b2cb95591f5be6d1086740d8e5b8e3936e3e47cf92b7ab26095bd"
     },
     {
       "name": "i2_scenarios",
@@ -50,42 +50,49 @@
       "id": "rust_fmt_check",
       "command": "cargo fmt --all -- --check",
       "expected": "exit_code=0, zero formatting diffs",
-      "observed": "exit_code=0 (wall=2.172s, rss=92.52MiB)",
+      "observed": "exit_code=0 (wall=1.90s, rss=93.25MiB)",
       "passed": true
     },
     {
       "id": "rust_clippy_workspace_deny_warnings",
-      "command": "bash scripts/run_guarded.sh cargo clippy --workspace --all-targets -- -D warnings",
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
       "expected": "exit_code=0, zero warnings",
-      "observed": "exit_code=0 (wall=0.289s, rss=147.38MiB)",
+      "observed": "exit_code=0 (wall=4.66s, rss=268.74MiB)",
       "passed": true
     },
     {
       "id": "rust_durable_profile_live_fault_and_measurement_tests",
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core --test durable_profile_tests --no-capture",
-      "expected": "7/7 live zero-mock tests pass: deterministic identity & scenarios.json parity, real funded_ledger boundary + sync rejection, crash before commit & after commit before dispatch, crash after receiver action before ACK + real rmq_pg_worker redelivery dedup, partial/torn WAL bounded truncation + fail-closed corruption, stalled adapter FIFO + 0600 secret isolation, and zero full-state copy + zero mandatory sidecar wait on rv64im & wasm_int",
-      "observed": "7 tests run: 7 passed, 0 skipped (wall=7.928s, rss=225.97MiB); rv64im delta=29B wal_1024_max=261B wal_4096_max=261B identical=true full_snap_4096=66141B wall_4096=478ms sidecar_dropped=63; wasm_int delta=29B wal_1024_max=261B wal_4096_max=261B identical=true full_snap_4096=66141B wall_4096=444ms sidecar_dropped=191",
+      "expected": "11/11 live zero-mock tests pass: 7 baseline identity/fault/measurement tests plus 4 adversarial audit regression probes (PROBE1 secret isolation & sub-word div_ceil(8), PROBE2 required non-durable rejection & optional drop accounting, PROBE3 tighter 256B/16B durable bounds & exact denied_effect attribution, PROBE4 behavior_id/authority/epoch/uncommitted-seq/unregistered-port enforcement)",
+      "observed": "11 tests run: 11 passed, 0 skipped (wall=10.55s, rss=231.52MiB); rv64im delta=29B wal_1024_max=261B wal_4096_max=261B identical=true full_snap_4096=66141B wall_4096=344ms sidecar_dropped=63; wasm_int delta=29B wal_1024_max=261B wal_4096_max=261B identical=true full_snap_4096=66141B wall_4096=281ms sidecar_dropped=159",
       "passed": true
     },
     {
       "id": "rust_serve_core_nextest_ci",
-      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core --test-threads 8",
       "expected": "all wrela-serve-core tests pass with 0 failures",
-      "observed": "87 tests run: 87 passed, 0 skipped (wall=37.078s, rss=493.05MiB)",
+      "observed": "91 tests run: 91 passed, 0 skipped (wall=37.03s, rss=496.76MiB)",
       "passed": true
     },
     {
       "id": "tcb_boundaries_and_self_test",
       "command": "python3 scripts/check_tcb_boundaries.py --strict && python3 scripts/check_tcb_boundaries.py --self-test",
       "expected": "violations=0 and all self-tests pass",
-      "observed": "PASS total_kernel_id_loc=73949 violations=0 (wall=2.704s, rss=92.31MiB), self-test PASS (wall=1.966s, rss=38.32MiB)",
+      "observed": "PASS total_kernel_id_loc=73949 violations=0 (wall=2.41s, rss=92.95MiB), self-test PASS (wall=1.78s, rss=38.30MiB)",
       "passed": true
     },
     {
       "id": "complexity_ledger_incremental_vs_base",
       "command": "python3 scripts/au_complexity_ledger.py --json",
-      "expected": "incremental Tier 1 non-test LOC vs base 37c40d3 (20919) <= 250, Tier 0A/0B deltas = 0, recovery edges delta = 0, total Tier 1 LOC <= F5 ceiling 22572",
-      "observed": "tier_1_rust_non_test_loc=21166 (+247 incremental vs 37c40d3 <= 250; <= 22572 F5 ceiling), tier_0a_rust=28189 (+0), tier_0a_lean_defs=1632 (+0), tier_0b_lean_defs=2286 (+0), tier_1_recovery_edges=22 (+0), t1_enum_variants=33, t1_recovery_fns=6, covering_tests=55 (wall=2.255s, rss=31.91MiB)",
+      "expected": "incremental Tier 1 non-test LOC vs base 37c40d3 (20919) <= 250, Tier 0A/0B deltas = 0, recovery edges delta = 0, 0 unregistered variants/fns, total Tier 1 LOC <= F5 ceiling 22572",
+      "observed": "tier_1_rust_non_test_loc=21167 (+248 incremental vs 37c40d3 <= 250; <= 22572 F5 ceiling), tier_0a_rust=28189 (+0), tier_0a_lean_defs=1632 (+0), tier_0b_lean_defs=2286 (+0), tier_1_recovery_edges=22 (+0), unregistered_enum_variants=[], unregistered_recovery_fns=[], discovered_tests=91 (wall=2.28s, rss=31.71MiB)",
+      "passed": true
+    },
+    {
+      "id": "live_tcb_identities_cross_check",
+      "command": "target/debug/wrela-admit kernel-id --root . --json",
+      "expected": "core_kernel_id unchanged vs base 37c40d3 and matches scripts/generate_hub_handoff.py; runtime_id recomputed live on CODE_SHA",
+      "observed": "core_kernel_id=3c2f1cb7884ef75103a1154879ea8914ac6800812657db6dedc9be24615504ee (file_count=55, unchanged vs 37c40d3, wall=0.01s, rss=4.16MiB); runtime_id=2427c08a3c4d6ff146145a3ac89f4b25063c1d8595140939c2b1d3126078e1f8 (base_runtime_id=5410c51801d6b459f08d73429b009a0893d96decda71c883c5458786b6e4ce8f)",
       "passed": true
     }
   ],
@@ -109,7 +116,7 @@
       "expected_first_rejection_boundary": "interaction_profile_compatibility",
       "observed_first_rejection_boundary": "interaction_profile_compatibility",
       "rejected": true,
-      "diagnostic": "DurableProfileDispatcher::preflight_all rejects BestEffort substitution for required Durable port 'transferred' before commit with EventOutcome::CapabilityDenied containing LossySubstituteForRequired"
+      "diagnostic": "DurableProfileDispatcher::preflight_all rejects BestEffort substitution for required Durable port before commit with EventOutcome::CapabilityDenied containing LossySubstituteForRequired and exact offending port attribution"
     },
     {
       "id": "neg_invalid_authority_and_missing_receiver_rejected_pre_commit",
@@ -138,56 +145,90 @@
       "observed_first_rejection_boundary": "durable_wal_integrity_gate",
       "rejected": true,
       "diagnostic": "Bit-flipped committed delta.wal checksum fails closed on ResidentDeltaStore::open_existing, and truncated outbox.wal JSON fails closed on ServeCoreRuntime::load leaving DurableStateFile intact"
+    },
+    {
+      "id": "neg_probe1_secret_present_durable_effect_rejected_pre_commit",
+      "expected_first_rejection_boundary": "interaction_secret_isolation_gate",
+      "observed_first_rejection_boundary": "interaction_secret_isolation_gate",
+      "rejected": true,
+      "diagnostic": "PROBE1_SECRET_LEAK: ProposedEffect with secret_present=true on ScopedSecretIsolated durable port 'vault_secret' fails closed pre-commit with ResidentDeltaOutcome::Rejected(0, \"secret 'vault_secret'\", &[Observe, Transition]), 0 bytes written to delta.wal/outbox.wal, 0 canary leaks, and 0 receiver calls"
+    },
+    {
+      "id": "neg_probe2_required_non_durable_effect_rejected_atomically",
+      "expected_first_rejection_boundary": "interaction_required_effect_gate",
+      "observed_first_rejection_boundary": "interaction_required_effect_gate",
+      "rejected": true,
+      "diagnostic": "PROBE2_SILENT_REQUIRED_DROP: Mixed resident transitions containing Required Expiring ('deadline_cmd') or Required Supersedable ('live_frame') ports reject atomically pre-commit with 0 WAL bytes written; Optional BestEffort ('kv_metrics') is explicitly recorded in dropped_optional for both optional_sink_ready=true and false"
+    },
+    {
+      "id": "neg_probe3_tight_payload_bound_and_second_effect_attribution",
+      "expected_first_rejection_boundary": "interaction_payload_bound_gate",
+      "observed_first_rejection_boundary": "interaction_payload_bound_gate",
+      "rejected": true,
+      "diagnostic": "PROBE3_TIGHT_BOUND: Live funded_ledger.bin passes on a tighter 256B durable port with fixed_initialized=false, rejects 24B transfer on a 16B durable port with payload exceeds bound, and multi-effect preflight_all attributes denied_effect to the actual offending second port ('port_tiny', 'port_lossy', 'port_exp', 'port_no_rx')"
+    },
+    {
+      "id": "neg_probe4_behavior_authority_epoch_uncommitted_and_unregistered_bypasses",
+      "expected_first_rejection_boundary": "durable_dispatch_authority_fence",
+      "observed_first_rejection_boundary": "durable_dispatch_authority_fence",
+      "rejected": true,
+      "diagnostic": "PROBE4_BYPASSES: Wrong behavior_id, authority_valid=false, mismatched owner_epoch/store epoch, uncommitted entry.seq > active_seq, and unregistered ports all fail closed across commit_resident_delta, dispatch_resident_outbox, and dispatch_single without mutating WAL, acking outbox, or invoking receiver"
     }
   ],
   "commands": [
     {
       "command": "cargo fmt --all -- --check",
       "exit_code": 0,
-      "wall_seconds": 2.172,
-      "peak_rss_mib": 92.52
+      "wall_seconds": 1.9,
+      "peak_rss_mib": 93.25
     },
     {
-      "command": "bash scripts/run_guarded.sh cargo clippy --workspace --all-targets -- -D warnings",
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
       "exit_code": 0,
-      "wall_seconds": 0.289,
-      "peak_rss_mib": 147.38
+      "wall_seconds": 4.66,
+      "peak_rss_mib": 268.74
     },
     {
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core --test durable_profile_tests --no-capture",
       "exit_code": 0,
-      "wall_seconds": 7.928,
-      "peak_rss_mib": 225.97
+      "wall_seconds": 10.55,
+      "peak_rss_mib": 231.52
     },
     {
-      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core --test-threads 8",
       "exit_code": 0,
-      "wall_seconds": 37.078,
-      "peak_rss_mib": 493.05
+      "wall_seconds": 37.03,
+      "peak_rss_mib": 496.76
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --strict",
       "exit_code": 0,
-      "wall_seconds": 2.704,
-      "peak_rss_mib": 92.31
+      "wall_seconds": 2.41,
+      "peak_rss_mib": 92.95
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --self-test",
       "exit_code": 0,
-      "wall_seconds": 1.966,
-      "peak_rss_mib": 38.32
+      "wall_seconds": 1.78,
+      "peak_rss_mib": 38.3
     },
     {
       "command": "python3 scripts/au_complexity_ledger.py --json",
       "exit_code": 0,
-      "wall_seconds": 2.255,
-      "peak_rss_mib": 31.91
+      "wall_seconds": 2.28,
+      "peak_rss_mib": 31.71
+    },
+    {
+      "command": "target/debug/wrela-admit kernel-id --root . --json",
+      "exit_code": 0,
+      "wall_seconds": 0.01,
+      "peak_rss_mib": 4.16
     }
   ],
   "proof_scope": {
-    "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+    "core_kernel_id": "3c2f1cb7884ef75103a1154879ea8914ac6800812657db6dedc9be24615504ee",
     "core_kernel_id_unchanged": true,
-    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+    "runtime_id": "2427c08a3c4d6ff146145a3ac89f4b25063c1d8595140939c2b1d3126078e1f8",
     "runtime_id_unchanged": false,
     "base_runtime_id": "5410c51801d6b459f08d73429b009a0893d96decda71c883c5458786b6e4ce8f",
     "axioms_allowed": [
@@ -195,7 +236,7 @@
       "Quot.sound",
       "propext"
     ],
-    "tier_1_incremental_non_test_loc_delta_vs_base": 247,
+    "tier_1_incremental_non_test_loc_delta_vs_base": 248,
     "live_measurements": {
       "rv64im": {
         "encoded_delta_bytes": 29,
@@ -205,8 +246,8 @@
         "full_snapshot_1024_keys_bytes": 16989,
         "full_snapshot_4096_keys_bytes": 66141,
         "delta_vs_full_snapshot_4096_ratio": 0.003946,
-        "wall_ms_32_commits_1024_keys": 494,
-        "wall_ms_32_commits_4096_keys": 478,
+        "wall_ms_32_commits_1024_keys": 313,
+        "wall_ms_32_commits_4096_keys": 344,
         "stalled_sidecar_sleep_ms": 2000,
         "sidecar_frames_dropped_nonblocking": 63,
         "durable_outbox_drops": 0
@@ -219,14 +260,14 @@
         "full_snapshot_1024_keys_bytes": 16989,
         "full_snapshot_4096_keys_bytes": 66141,
         "delta_vs_full_snapshot_4096_ratio": 0.003946,
-        "wall_ms_32_commits_1024_keys": 456,
-        "wall_ms_32_commits_4096_keys": 444,
+        "wall_ms_32_commits_1024_keys": 339,
+        "wall_ms_32_commits_4096_keys": 281,
         "stalled_sidecar_sleep_ms": 2000,
-        "sidecar_frames_dropped_nonblocking": 191,
+        "sidecar_frames_dropped_nonblocking": 159,
         "durable_outbox_drops": 0
       }
     },
-    "notes": "AU-I2 touches zero Tier 0A or Tier 0B files (core_kernel_id strictly unchanged at 106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043). DurableProfileDispatcher composes cleanly over existing ServeCoreRuntime (EffectDispatcher), OutboxWal, 0600 OpaqueSecretBlob, and ResidentDeltaStore without adding a second authority, with +247 incremental Tier 1 non-test LOC vs base 37c40d3 (<= 250 budget; 21166 total <= 22572 F5 containment ceiling) and 0 new Tier 1 recovery edges."
+    "notes": "AU-I2 touches zero Tier 0A or Tier 0B files (core_kernel_id strictly unchanged vs base 37c40d3 at 3c2f1cb7884ef75103a1154879ea8914ac6800812657db6dedc9be24615504ee). DurableProfileDispatcher composes cleanly over ServeCoreRuntime (EffectDispatcher), OutboxWal, 0600 OpaqueSecretBlob, and ResidentDeltaStore without adding a second authority, failing closed on secret_present resident effects, required non-durable effects, tighter durable payload bounds, wrong behavior_id, stale authority/epoch, uncommitted outbox seqs, and unregistered ports, with +248 incremental Tier 1 non-test LOC vs base 37c40d3 (<= 250 budget; 21167 total <= 22572 F5 containment ceiling) and 0 new Tier 1 recovery edges."
   },
   "complexity_delta": {
     "tier_0a_rust_non_test_delta": 0,
@@ -234,50 +275,55 @@
     "tier_0a_lean_theorems_delta": 0,
     "tier_0b_lean_defs_delta": 0,
     "tier_0b_lean_theorems_delta": 0,
-    "tier_1_rust_non_test_delta": 247,
+    "tier_1_rust_non_test_delta": 248,
     "tier_1_recovery_edges_delta": 0,
     "within_budget": true
   },
   "resource_samples": [
     {
       "command": "cargo fmt --all -- --check",
-      "wall_seconds": 2.172,
-      "peak_rss_mib": 92.52
+      "wall_seconds": 1.9,
+      "peak_rss_mib": 93.25
     },
     {
-      "command": "bash scripts/run_guarded.sh cargo clippy --workspace --all-targets -- -D warnings",
-      "wall_seconds": 0.289,
-      "peak_rss_mib": 147.38
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "wall_seconds": 4.66,
+      "peak_rss_mib": 268.74
     },
     {
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core --test durable_profile_tests --no-capture",
-      "wall_seconds": 7.928,
-      "peak_rss_mib": 225.97
+      "wall_seconds": 10.55,
+      "peak_rss_mib": 231.52
     },
     {
-      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core",
-      "wall_seconds": 37.078,
-      "peak_rss_mib": 493.05
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core --test-threads 8",
+      "wall_seconds": 37.03,
+      "peak_rss_mib": 496.76
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --strict",
-      "wall_seconds": 2.704,
-      "peak_rss_mib": 92.31
+      "wall_seconds": 2.41,
+      "peak_rss_mib": 92.95
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --self-test",
-      "wall_seconds": 1.966,
-      "peak_rss_mib": 38.32
+      "wall_seconds": 1.78,
+      "peak_rss_mib": 38.3
     },
     {
       "command": "python3 scripts/au_complexity_ledger.py --json",
-      "wall_seconds": 2.255,
-      "peak_rss_mib": 31.91
+      "wall_seconds": 2.28,
+      "peak_rss_mib": 31.71
+    },
+    {
+      "command": "target/debug/wrela-admit kernel-id --root . --json",
+      "wall_seconds": 0.01,
+      "peak_rss_mib": 4.16
     }
   ],
   "unresolved_assumptions": [
     "AU-I2 preserves durable semantics, outbox WAL commit-before-dispatch, 0600 secret isolation, bounded resident deltas, deterministic effect identity, and idempotent receiver correlation across ServeCoreRuntime and ResidentDeltaStore; supersedable/best-effort streaming sinks (AU-I3), expiring loopback receiver (AU-I4), and shared CLI/runner default profile dispatch cutover (AU-X3) remain scoped to downstream packages.",
-    "scripts/au_complexity_ledger.py --check compares against the pre-Wave-1 G4 baseline in docs/unification/complexity_ledger_g4.json (which predates merged Wave 1 packages AU-I1/AU-R1/AU-T1/AU-A1 on base 37c40d3); incremental delta vs base 37c40d3 is verified via au_complexity_ledger.py --json (+247 Tier 1 non-test LOC <= 250, 0 Tier 0A/0B deltas, 0 new recovery edges, and 21166 total Tier 1 LOC <= 22572 F5 containment ceiling)."
+    "scripts/au_complexity_ledger.py --check compares against the pre-Wave-1 G4 baseline in docs/unification/complexity_ledger_g4.json (which predates merged Wave 1 packages AU-I1/AU-R1/AU-T1/AU-A1 on base 37c40d3); incremental delta vs base 37c40d3 is verified via au_complexity_ledger.py --json (+248 Tier 1 non-test LOC <= 250, 0 Tier 0A/0B deltas, 0 new recovery edges, 0 unregistered enum variants or recovery fns, and 21167 total Tier 1 LOC <= 22572 F5 containment ceiling)."
   ],
   "host_context": {
     "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
